@@ -1,0 +1,149 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import { config } from './config.js';
+import { pool } from './db.js';
+import { login, logout, currentUser, requireAuth, authConfigured } from './auth.js';
+import scrapeRoutes from './routes/scrape.js';
+import leadRoutes from './routes/leads.js';
+import campaignRoutes from './routes/campaigns.js';
+import gmailRoutes, { gmailPublic } from './routes/gmail.js';
+import settingsRoutes from './routes/settings.js';
+import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email/unsubscribe.js';
+import { getSettings } from './settings.js';
+import { getAccount } from './email/gmail.js';
+import { startJobRunner, stopJobRunner } from './jobs/runner.js';
+import { startSender, stopSender } from './email/sender.js';
+import { startInboxSync, stopInboxSync } from './email/inbox.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const distDir = process.env.FRONTEND_DIST || path.resolve(here, '../../frontend/dist');
+
+export function createApp() {
+  const app = express();
+  app.set('trust proxy', 1); // Railway / Render terminate TLS in front of the app
+  app.disable('x-powered-by');
+  app.use(helmet({
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        'img-src': ["'self'", 'data:'],
+        'style-src': ["'self'", "'unsafe-inline'"],
+        'connect-src': ["'self'"],
+        'form-action': ["'self'"],
+        'frame-ancestors': ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    referrerPolicy: { policy: 'same-origin' },
+  }));
+  app.use(cookieParser());
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '64kb' }));
+
+  app.get('/healthz', async (_req, res) => {
+    try {
+      await pool.query('SELECT 1');
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(503).json({ ok: false, error: err.message });
+    }
+  });
+
+  // ---- One-click unsubscribe (public). GET shows a confirm page; POST unsubscribes.
+  // RFC 8058: mailbox providers POST "List-Unsubscribe=One-Click" to the same URL.
+  const senderName = async () => {
+    const [settings, account] = await Promise.all([getSettings(), getAccount().catch(() => null)]);
+    return settings.sender.from_name || account?.display_name || 'Human Studios';
+  };
+  app.get('/u/:token', async (req, res) => {
+    const t = readUnsubscribeToken(req.params.token);
+    res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex');
+    res.type('html').send(unsubscribePage({ email: t?.email, state: t ? 'confirm' : 'invalid', token: req.params.token, senderName: await senderName() }));
+  });
+  app.post('/u/:token', async (req, res) => {
+    const t = readUnsubscribeToken(req.params.token);
+    res.set('Cache-Control', 'no-store');
+    if (!t) return res.status(400).type('html').send(unsubscribePage({ state: 'invalid', senderName: await senderName() }));
+    await unsubscribeEmail(t.email, { source: req.body?.['List-Unsubscribe'] === 'One-Click' ? 'one_click' : 'link' });
+    return res.type('html').send(unsubscribePage({ email: t.email, state: 'done', senderName: await senderName() }));
+  });
+
+  // ---- Auth
+  app.get('/api/auth/me', (req, res) => {
+    res.json({ user: currentUser(req), authConfigured: authConfigured() });
+  });
+  app.post('/api/auth/login', login);
+  app.post('/api/auth/logout', logout);
+
+  // ---- API
+  app.use('/api', gmailPublic); // OAuth callback (validated by signed state + cookie)
+  app.use('/api', requireAuth);
+  app.use('/api', scrapeRoutes);
+  app.use('/api', leadRoutes);
+  app.use('/api', campaignRoutes);
+  app.use('/api', gmailRoutes);
+  app.use('/api', settingsRoutes);
+  app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
+
+  // ---- Frontend (built React app) with SPA fallback
+  if (fs.existsSync(path.join(distDir, 'index.html'))) {
+    app.use(express.static(distDir, { index: false, maxAge: '1h', setHeaders: (res, file) => {
+      if (/\/assets\//.test(file)) res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    } }));
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      res.set('Cache-Control', 'no-cache');
+      return res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    app.get('/', (_req, res) => res.type('text').send('API is running. Build the frontend (npm run build) to use the app.'));
+  }
+
+  // ---- Errors
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, _next) => {
+    const status = err.status || err.statusCode || 500;
+    if (status >= 500) console.error(`[api] ${req.method} ${req.path}:`, err);
+    if (res.headersSent) return;
+    res.status(status).json({ message: status >= 500 ? 'Something went wrong on the server.' : err.message });
+  });
+  return app;
+}
+
+function checkConfig() {
+  const warnings = [];
+  if (!config.databaseUrl) warnings.push('DATABASE_URL is not set.');
+  if (!config.auth.password) warnings.push('AUTH_PASSWORD is not set: nobody can log in.');
+  if (!process.env.SESSION_SECRET) warnings.push('SESSION_SECRET is not set: sessions and links reset on every restart.');
+  if (!process.env.ENCRYPTION_KEY) warnings.push('ENCRYPTION_KEY is not set: the Gmail connection will be lost on restart.');
+  if (!config.publicBaseUrl) warnings.push('PUBLIC_BASE_URL is not set: one-click unsubscribe links are disabled until it is.');
+  for (const w of warnings) console.warn(`[config] ${w}`);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  checkConfig();
+  const app = createApp();
+  const server = app.listen(config.port, () => {
+    console.log(`[server] listening on :${config.port}`);
+    if (!config.workers.disabled) {
+      startJobRunner().catch((err) => console.error('[jobs] failed to start:', err.message));
+      startSender();
+      startInboxSync();
+    }
+  });
+  const shutdown = () => {
+    console.log('[server] shutting down');
+    stopJobRunner();
+    stopSender();
+    stopInboxSync();
+    server.close(() => pool.end().finally(() => process.exit(0)));
+    setTimeout(() => process.exit(0), 10000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}

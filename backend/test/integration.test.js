@@ -1,0 +1,332 @@
+// End-to-end: login → connect Gmail (OAuth) → campaign → send → follow-up in thread →
+// reply / bounce / unsubscribe handling. Uses a real Postgres and a mock Google server.
+// Runs only when TEST_DATABASE_URL points at a throwaway database (its name must contain "test").
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startMockGoogle } from './helpers/mockGoogle.js';
+
+const DB = process.env.TEST_DATABASE_URL;
+const skip = !DB || !/test/i.test(DB) ? 'set TEST_DATABASE_URL to a throwaway Postgres database (name containing "test")' : false;
+
+let mock;
+let server;
+let base;
+let mods;
+const jar = new Map();
+
+function cookieHeader() {
+  return [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+}
+function storeCookies(res) {
+  for (const c of res.headers.getSetCookie?.() || []) {
+    const [pair] = c.split(';');
+    const i = pair.indexOf('=');
+    const name = pair.slice(0, i);
+    const value = pair.slice(i + 1);
+    if (!value || /Expires=Thu, 01 Jan 1970/i.test(c)) jar.delete(name); else jar.set(name, value);
+  }
+}
+async function api(method, path, body, { raw = false, headers = {} } = {}) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    redirect: 'manual',
+    headers: { Cookie: cookieHeader(), ...(body && !raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: body ? (raw ? body : JSON.stringify(body)) : undefined,
+  });
+  storeCookies(res);
+  const type = res.headers.get('content-type') || '';
+  const data = type.includes('json') ? await res.json() : await res.text();
+  return { status: res.status, data, headers: res.headers };
+}
+const header = (msg, name) => msg.headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value;
+
+before(async () => {
+  if (skip) return;
+  mock = await startMockGoogle();
+  Object.assign(process.env, {
+    DATABASE_URL: DB,
+    AUTH_USER: 'studio',
+    AUTH_PASSWORD: 'correct horse battery',
+    SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+    ENCRYPTION_KEY: 'test-encryption-key-0123456789abcdef',
+    PUBLIC_BASE_URL: 'https://outreach.example.test',
+    SENDER_EMAIL: 'hello@humanstudios.co',
+    DISABLE_WORKERS: 'true',
+    GMAIL_API_BASE: mock.base,
+    GOOGLE_TOKEN_URL: `${mock.base}/token`,
+    GOOGLE_REVOKE_URL: `${mock.base}/revoke`,
+    GOOGLE_CLIENT_ID: '',
+    GOOGLE_CLIENT_SECRET: '',
+  });
+  const db = await import('../src/db.js');
+  await db.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
+  const { migrate } = await import('../src/migrate.js');
+  await migrate();
+  const { createApp } = await import('../src/index.js');
+  mods = {
+    db,
+    sender: await import('../src/email/sender.js'),
+    inbox: await import('../src/email/inbox.js'),
+    settings: await import('../src/settings.js'),
+  };
+  const app = createApp();
+  server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  if (skip) return;
+  server?.close();
+  await mock?.close();
+  await mods?.db.pool.end();
+});
+
+async function tick() {
+  // Each tick sends at most one email, then spaces out the next. Clear spacing for the test.
+  await mods.settings.setState('sender:next_send_after', null);
+  return mods.sender.senderTick();
+}
+
+test('auth protects the API', { skip }, async () => {
+  assert.equal((await api('GET', '/api/leads')).status, 401);
+  assert.equal((await api('POST', '/api/auth/login', { username: 'studio', password: 'nope' })).status, 401);
+  const ok = await api('POST', '/api/auth/login', { username: 'Studio', password: 'correct horse battery' });
+  assert.equal(ok.status, 200);
+  assert.ok(jar.get('hs_session'));
+  assert.equal((await api('GET', '/api/auth/me')).data.user, 'studio');
+  assert.equal((await api('GET', '/api/leads/abc')).status, 404);
+});
+
+test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
+  let s = (await api('GET', '/api/gmail/status')).data;
+  assert.equal(s.connected, false);
+  assert.equal(s.clientConfigured, false);
+  assert.equal(s.redirectUri, 'https://outreach.example.test/api/gmail/oauth/callback');
+  assert.equal(s.expectedEmail, 'hello@humanstudios.co');
+
+  assert.equal((await api('POST', '/api/gmail/connect')).status, 400);
+  assert.equal((await api('POST', '/api/gmail/client', { client_id: 'not-a-client', client_secret: 'x' })).status, 400);
+  assert.equal((await api('POST', '/api/gmail/client', { client_id: mock.state.clientId, client_secret: mock.state.clientSecret })).status, 200);
+  s = (await api('GET', '/api/gmail/status')).data;
+  assert.equal(s.clientConfigured, true);
+  // The secret is stored encrypted, never as plain text, and never exposed through settings.
+  const stored = await mods.db.one(`SELECT value FROM settings WHERE key = 'state:google_oauth_client'`);
+  assert.ok(!JSON.stringify(stored.value).includes(mock.state.clientSecret));
+  const settings = (await api('GET', '/api/settings')).data;
+  assert.ok(!JSON.stringify(settings).includes('google_oauth_client'));
+
+  const connectOnce = async (code, stateOverride) => {
+    const c = await api('POST', '/api/gmail/connect');
+    assert.equal(c.status, 200);
+    const url = new URL(c.data.url);
+    assert.equal(url.origin + url.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.equal(url.searchParams.get('login_hint'), 'hello@humanstudios.co');
+    assert.equal(url.searchParams.get('hd'), 'humanstudios.co');
+    assert.equal(url.searchParams.get('access_type'), 'offline');
+    assert.match(url.searchParams.get('scope'), /gmail\.send/);
+    const state = stateOverride || url.searchParams.get('state');
+    const cb = await api('GET', `/api/gmail/oauth/callback?${new URLSearchParams({ state, code })}`);
+    assert.equal(cb.status, 302);
+    return new URL(cb.headers.get('location'), 'https://x');
+  };
+
+  let loc = await connectOnce('good-code', 'forged-state');
+  assert.equal(loc.searchParams.get('gmail'), 'error');
+
+  loc = await connectOnce('wrong-account');
+  assert.equal(loc.pathname, '/settings/email');
+  assert.equal(loc.searchParams.get('gmail'), 'error');
+  assert.match(loc.searchParams.get('message'), /someone\.else@gmail\.com/);
+  assert.ok(mock.state.revoked.includes('rt-wrong'), 'tokens for the wrong account are revoked');
+
+  loc = await connectOnce('no-send-scope');
+  assert.equal(loc.searchParams.get('gmail'), 'error');
+
+  loc = await connectOnce('good-code');
+  assert.equal(loc.searchParams.get('gmail'), 'connected');
+  s = (await api('GET', '/api/gmail/status')).data;
+  assert.equal(s.connected, true);
+  assert.equal(s.email, 'hello@humanstudios.co');
+  const acct = await mods.db.one('SELECT refresh_token_enc FROM gmail_account WHERE id = 1');
+  assert.ok(acct.refresh_token_enc && !acct.refresh_token_enc.includes('rt-good'), 'refresh token is encrypted at rest');
+});
+
+test('test email is a plain, single-part message from hello@humanstudios.co', { skip }, async () => {
+  const r = await api('POST', '/api/gmail/test', {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const msg = mock.state.sent.at(-1);
+  assert.match(header(msg, 'From'), /<hello@humanstudios\.co>$/);
+  assert.equal(header(msg, 'To'), 'hello@humanstudios.co');
+  assert.match(header(msg, 'Content-Type'), /^text\/plain; charset=utf-8/i);
+  assert.equal(header(msg, 'X-Mailer'), undefined);
+  assert.equal(header(msg, 'Precedence'), undefined);
+});
+
+let campaignId;
+const leadIds = {};
+
+test('leads + campaign setup: skips leads without email, lints and previews', { skip }, async () => {
+  for (const [key, body] of Object.entries({
+    a: { company: 'Maison Aurelle', email: 'info@maisonaurelle.com.au', website: 'https://maisonaurelle.com.au', suburb: 'Paddington', vertical: 'fashion' },
+    b: { company: 'Oud & Ember', email: 'hello@oudandember.com', website: 'https://oudandember.com', suburb: 'Surry Hills', vertical: 'fragrance' },
+    c: { company: 'No Email Label', website: 'https://noemaillabel.com.au' },
+    d: { company: 'Studio Quorra', email: 'press@studioquorra.com.au', website: 'https://studioquorra.com.au', vertical: 'beauty' },
+  })) {
+    const r = await api('POST', '/api/leads', body);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    leadIds[key] = r.data.lead.id;
+  }
+  // Pretend MX lookups succeed for these made-up domains.
+  for (const d of ['maisonaurelle.com.au', 'oudandember.com', 'studioquorra.com.au']) {
+    await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [d]);
+  }
+
+  const created = await api('POST', '/api/campaigns', { template: 'brands', name: 'Sydney brands' });
+  assert.equal(created.status, 201);
+  campaignId = created.data.campaign.id;
+  assert.equal(created.data.campaign.format, 'plain', 'plain text is the default');
+
+  const add = await api('POST', `/api/campaigns/${campaignId}/leads`, { lead_ids: [leadIds.a, leadIds.b, leadIds.c] });
+  assert.equal(add.data.added, 2);
+  assert.equal(add.data.skipped['no email'], 1);
+
+  const preview = await api('POST', `/api/campaigns/${campaignId}/preview`, { step_order: 1, lead_id: leadIds.a });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  assert.match(preview.data.subject, /Maison Aurelle/);
+  assert.ok(preview.data.text.includes('unsubscribe'), 'opt-out line is always present');
+  assert.notEqual(preview.data.lint.level, 'risky', JSON.stringify(preview.data.lint));
+  assert.equal(preview.data.html, null);
+
+  const lint = await api('POST', '/api/lint', { subject: 'FREE!!! Act now', body_text: 'Click here {{first_name}} https://bit.ly/x', step_order: 1 });
+  assert.equal(lint.data.level, 'risky');
+
+  // Sending window: always open for the test.
+  await api('PUT', '/api/settings', { sending: { days: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '23:59' } });
+  const start = await api('POST', `/api/campaigns/${campaignId}/start`);
+  assert.equal(start.status, 200, JSON.stringify(start.data));
+});
+
+let firstToA;
+
+test('sender: one email per tick, unsubscribe headers, follow-up threads with the real Message-ID', { skip }, async () => {
+  const before = mock.state.sent.length;
+  assert.equal(await tick(), 'sent');
+  assert.equal(await mods.sender.senderTick(), 'spacing', 'the next email waits for the spacing gap');
+  assert.equal(await tick(), 'sent');
+  assert.equal(mock.state.sent.length, before + 2);
+
+  firstToA = mock.state.sent.slice(before).find((m) => header(m, 'To') === 'info@maisonaurelle.com.au');
+  assert.ok(firstToA);
+  assert.match(header(firstToA, 'Subject'), /Maison Aurelle/);
+  assert.match(header(firstToA, 'Content-Type'), /^text\/plain; charset=utf-8/i);
+  assert.match(header(firstToA, 'List-Unsubscribe'), /<https:\/\/outreach\.example\.test\/u\/[^>]+>, <mailto:hello@humanstudios\.co\?subject=unsubscribe>/);
+  assert.equal(header(firstToA, 'List-Unsubscribe-Post'), 'List-Unsubscribe=One-Click');
+  assert.ok(!/https?:\/\//.test(firstToA.body.replace(/=\r\n/g, '').replace(/humanstudios\.co/g, '')), 'no links in the body of a first plain email');
+
+  const cl = await mods.db.one('SELECT * FROM campaign_leads WHERE lead_id = $1', [leadIds.a]);
+  assert.equal(cl.status, 'in_progress');
+  assert.equal(cl.next_step, 2);
+  assert.equal(cl.last_rfc_message_id, firstToA.gmailMessageId, 'stores the Message-ID Gmail actually used');
+  assert.ok(new Date(cl.next_send_at) > new Date(Date.now() + 2 * 86400000), 'follow-up waits ~3 days');
+  const lead = await mods.db.one('SELECT status FROM leads WHERE id = $1', [leadIds.a]);
+  assert.equal(lead.status, 'contacted');
+
+  // Fast-forward to the follow-up.
+  await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [cl.id]);
+  assert.equal(await tick(), 'sent');
+  const follow = mock.state.sent.at(-1);
+  assert.equal(header(follow, 'To'), 'info@maisonaurelle.com.au');
+  assert.equal(header(follow, 'Subject'), `Re: ${header(firstToA, 'Subject')}`);
+  assert.equal(header(follow, 'In-Reply-To'), firstToA.gmailMessageId);
+  assert.ok(header(follow, 'References').includes(firstToA.gmailMessageId));
+  assert.equal(follow.threadId, firstToA.threadId, 'follow-up stays in the same Gmail thread');
+  const body = follow.body.replace(/=\r\n/g, '');
+  assert.match(body, /wrote:/);
+  assert.match(body, /^> /m);
+});
+
+test('inbox sync: reply stops the sequence, bounce suppresses, auto-reply delays', { skip }, async () => {
+  mods.inbox.syncInbox && await mods.inbox.syncInbox(); // initialise history
+  mock.receive({
+    from: 'Claire <info@maisonaurelle.com.au>',
+    subject: `Re: ${header(firstToA, 'Subject')}`,
+    text: 'Hi, thanks - this is timely. Could you send through a few recent projects?\n\nOn Tue, 1 Dec 2026 at 10:02, Human Studios <hello@humanstudios.co> wrote:\n> Hi there',
+    threadId: firstToA.threadId,
+  });
+  const toB = mock.state.sent.find((m) => header(m, 'To') === 'hello@oudandember.com');
+  mock.receive({
+    from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>',
+    subject: 'Delivery Status Notification (Failure)',
+    text: "Address not found\n\nYour message wasn't delivered to hello@oudandember.com because the address couldn't be found, or is unable to receive mail.",
+    threadId: toB.threadId,
+    headers: [{ name: 'X-Failed-Recipients', value: 'hello@oudandember.com' }],
+  });
+  mock.receive({ from: 'Someone <friend@example.com>', subject: 'Lunch?', text: 'Lunch on Friday?' });
+
+  const result = await mods.inbox.syncInbox();
+  assert.ok(!result.error, result.error);
+  assert.equal(result.counts.reply, 1);
+  assert.equal(result.counts.bounce, 1);
+
+  const clA = await mods.db.one('SELECT status FROM campaign_leads WHERE lead_id = $1', [leadIds.a]);
+  assert.equal(clA.status, 'replied');
+  const clB = await mods.db.one('SELECT status FROM campaign_leads WHERE lead_id = $1', [leadIds.b]);
+  assert.equal(clB.status, 'bounced');
+  const sup = await mods.db.one(`SELECT reason FROM suppressions WHERE email = 'hello@oudandember.com'`);
+  assert.ok(sup);
+  const personal = await mods.db.one(`SELECT 1 AS x FROM messages WHERE from_email = 'friend@example.com'`);
+  assert.equal(personal, null, 'personal mail is never stored');
+
+  const replies = (await api('GET', '/api/replies')).data;
+  assert.ok(replies.replies.some((m) => m.kind === 'reply' && m.company === 'Maison Aurelle'));
+});
+
+test('one-click unsubscribe (RFC 8058) suppresses the address', { skip }, async () => {
+  const url = header(firstToA, 'List-Unsubscribe').match(/<(https:[^>]+)>/)[1];
+  const path = new URL(url).pathname;
+  const page = await api('GET', path);
+  assert.equal(page.status, 200);
+  assert.match(page.data, /Unsubscribe/);
+  const post = await api('POST', path, 'List-Unsubscribe=One-Click', { raw: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  assert.equal(post.status, 200);
+  const sup = await mods.db.one(`SELECT reason, source FROM suppressions WHERE email = 'info@maisonaurelle.com.au'`);
+  assert.equal(sup.reason, 'unsubscribed');
+  assert.equal(sup.source, 'one_click');
+  const bad = await api('GET', '/u/not-a-token');
+  assert.match(bad.data, /Link expired/);
+  // A suppressed lead can't be added to another campaign.
+  const c2 = await api('POST', '/api/campaigns', { template: 'stockists', name: 'Second' });
+  const add = await api('POST', `/api/campaigns/${c2.data.campaign.id}/leads`, { lead_ids: [leadIds.a] });
+  assert.equal(add.data.added, 0);
+});
+
+test('Gmail daily limit holds sending instead of failing the lead', { skip }, async () => {
+  await api('POST', `/api/campaigns/${campaignId}/leads`, { lead_ids: [leadIds.d] });
+  mock.state.failNextSend = { status: 403, reason: 'dailyLimitExceeded', message: 'Daily user sending limit exceeded.' };
+  await tick();
+  const cl = await mods.db.one('SELECT status FROM campaign_leads WHERE lead_id = $1', [leadIds.d]);
+  assert.equal(cl.status, 'pending');
+  assert.equal(await tick(), 'gmail_limit');
+  await mods.settings.setState('sender:blocked_until', null);
+});
+
+test('dashboard, lists, export and disconnect', { skip }, async () => {
+  const dash = await api('GET', '/api/dashboard');
+  assert.equal(dash.status, 200, JSON.stringify(dash.data));
+  assert.ok(dash.data.leads.total >= 4);
+  assert.equal(dash.data.gmail.connected, true);
+  assert.equal((await api('GET', '/api/campaigns')).status, 200);
+  const leads = await api('GET', '/api/leads?search=aurelle');
+  assert.equal(leads.data.rows.length, 1);
+  const csv = await api('GET', '/api/leads/export.csv');
+  assert.match(csv.data, /Maison Aurelle/);
+  assert.equal((await api('GET', '/api/sending/status')).status, 200);
+  const sup = await api('POST', '/api/suppressions', { value: 'blocked-brand.com, someone@else.com, ???' });
+  assert.equal(sup.data.added, 2);
+  assert.deepEqual(sup.data.invalid, ['???']);
+
+  assert.equal((await api('POST', '/api/gmail/disconnect')).status, 200);
+  assert.ok(mock.state.revoked.includes('rt-good'));
+  assert.equal((await api('GET', '/api/gmail/status')).data.connected, false);
+  assert.equal(await tick(), 'not_connected');
+});

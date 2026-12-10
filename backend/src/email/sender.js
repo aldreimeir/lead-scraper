@@ -1,0 +1,331 @@
+// The sending loop. One email at a time, inside Sydney business hours, under daily/hourly caps
+// with a warm-up ramp, spaced out naturally, and re-checked against suppressions at send time.
+import { config } from '../config.js';
+import { pool, query, one, tx } from '../db.js';
+import { getSettings, updateSettings, getState, setState } from '../settings.js';
+import { getAccount, sendRaw, GmailError } from './gmail.js';
+import { buildMime, makeMessageId } from './mime.js';
+import { renderStep } from './compose.js';
+import { lintEmail } from './lint.js';
+import {
+  windowInfo, effectiveDailyCap, nextGapSeconds, followUpTime, zonedParts, zonedTimeToUtc,
+} from './policy.js';
+import { unsubscribeUrl } from './unsubscribe.js';
+import { isSuppressed, addSuppression } from './suppress.js';
+import { domainAcceptsMail } from './verify.js';
+
+const LOCK_KEY = 72_401; // pg advisory lock: only one sender loop even if two app instances run
+const OUT_KINDS = "('campaign', 'direct')";
+
+function todayStart(tz, now = new Date()) {
+  const p = zonedParts(now, tz);
+  return zonedTimeToUtc(p.year, p.month, p.day, 0, 0, tz);
+}
+
+export async function sendStats(settings, now = new Date()) {
+  const tz = settings.sending.timezone;
+  const start = todayStart(tz, now);
+  const row = await one(
+    `SELECT
+       COUNT(*) FILTER (WHERE created_at >= $1) AS sent_today,
+       COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS sent_last_hour,
+       COUNT(DISTINCT (created_at AT TIME ZONE $2)::date) FILTER (WHERE created_at < $1) AS sending_days
+     FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS}`,
+    [start, tz],
+  );
+  return {
+    sentToday: Number(row.sent_today),
+    sentLastHour: Number(row.sent_last_hour),
+    sendingDays: Number(row.sending_days),
+    todayStart: start,
+  };
+}
+
+async function bounceGuard(settings) {
+  const row = await one(
+    `SELECT COUNT(*) FILTER (WHERE kind = 'bounce') AS bounces,
+            COUNT(*) FILTER (WHERE direction = 'out' AND kind IN ${OUT_KINDS}) AS sent
+     FROM messages WHERE created_at > NOW() - INTERVAL '7 days'`,
+  );
+  const sent = Number(row.sent);
+  const bounces = Number(row.bounces);
+  const rate = sent ? bounces / sent : 0;
+  if (sent >= 20 && rate >= settings.sending.bounce_pause_rate) {
+    const reason = `Paused automatically: ${(rate * 100).toFixed(1)}% of emails bounced in the last 7 days (limit ${(settings.sending.bounce_pause_rate * 100).toFixed(0)}%). High bounce rates damage the domain's reputation. Clean the list, then resume.`;
+    await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
+    console.warn(`[sender] ${reason}`);
+    return true;
+  }
+  return false;
+}
+
+export async function senderStatus() {
+  const settings = await getSettings({ fresh: true });
+  const account = await getAccount();
+  const stats = await sendStats(settings);
+  const win = windowInfo(new Date(), settings.sending);
+  const cap = effectiveDailyCap(settings.sending, stats.sendingDays);
+  const due = await one(
+    `SELECT COUNT(*) AS n FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
+     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()`,
+  );
+  const nextAfter = await getState('sender:next_send_after');
+  const blockedUntil = await getState('sender:blocked_until');
+  return {
+    paused: Boolean(settings.sending.paused),
+    pausedReason: settings.sending.auto_paused_reason || null,
+    connected: Boolean(account?.refresh_token_enc) && account?.status === 'connected',
+    windowOpen: win.open,
+    nextWindowOpen: win.nextOpen,
+    sentToday: stats.sentToday,
+    dailyCap: cap,
+    configuredDailyCap: settings.sending.daily_cap,
+    warmupDay: stats.sendingDays + 1,
+    warmupEnabled: settings.sending.warmup_enabled,
+    sentLastHour: stats.sentLastHour,
+    hourlyCap: settings.sending.hourly_cap,
+    dueNow: Number(due.n),
+    nextSendAfter: nextAfter && new Date(nextAfter) > new Date() ? nextAfter : null,
+    blockedUntil: blockedUntil && new Date(blockedUntil) > new Date() ? blockedUntil : null,
+  };
+}
+
+async function setItem(id, fields) {
+  const keys = Object.keys(fields);
+  await query(`UPDATE campaign_leads SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...keys.map((k) => fields[k])]);
+}
+
+export function senderIdentity(settings, account) {
+  return {
+    name: (settings.sender.from_name || account?.display_name || 'Human Studios').trim(),
+    firstName: settings.sender.first_name || null,
+    email: account?.email || config.sender.expectedEmail,
+  };
+}
+
+/**
+ * Renders + sends one email through Gmail and returns { gmailId, threadId, rfcId, rendered }.
+ * Used by the campaign loop, one-off sends and test sends.
+ */
+export async function composeAndSend({ step, lead, campaign, settings, account, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '' }) {
+  const sender = senderIdentity(settings, account);
+  const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html')
+    ? unsubscribeUrl(config.publicBaseUrl, to, campaignLeadId) : null;
+  const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
+  const lint = lintEmail({
+    subject: rendered.subject, text: rendered.text, html: rendered.html, format: campaign.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing,
+  });
+  const errors = lint.issues.filter((i) => i.level === 'error');
+  if (errors.length && kind !== 'test') {
+    const err = new Error(errors.map((e) => e.message).join(' '));
+    err.contentError = true;
+    throw err;
+  }
+  const messageId = makeMessageId(sender.email.split('@')[1]);
+  const raw = await buildMime({
+    from: { name: sender.name, address: sender.email },
+    to,
+    subject: `${subjectPrefix}${rendered.subject}`,
+    text: rendered.text,
+    html: rendered.html,
+    replyTo: settings.sender.reply_to || undefined,
+    inReplyTo,
+    references,
+    messageId,
+    listUnsubscribe: settings.compliance.list_unsubscribe_header ? { url: unsub, mailto: sender.email } : null,
+  });
+  const sent = await sendRaw(raw, { threadId });
+  return { gmailId: sent.id, threadId: sent.threadId, rfcId: sent.messageId || messageId, rendered, lint };
+}
+
+async function handleSendError(item, err, settings) {
+  if (err instanceof GmailError && err.reconnect) {
+    const reason = 'Paused automatically: Gmail access stopped working. Reconnect hello@humanstudios.co in Settings → Email, then resume.';
+    await query(`UPDATE gmail_account SET status = 'error', last_error = $1 WHERE id = 1`, [err.message]);
+    await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
+    return;
+  }
+  if (err instanceof GmailError && /daily|limit exceeded|quota/i.test(`${err.code} ${err.message}`) && err.status !== 429) {
+    const tomorrow = new Date(Date.now() + 20 * 3600 * 1000);
+    await setState('sender:blocked_until', tomorrow.toISOString());
+    console.warn('[sender] Gmail daily sending limit reached; holding until', tomorrow.toISOString());
+    return;
+  }
+  const attempts = (item.attempts || 0) + 1;
+  if ((err instanceof GmailError && err.retryable) && attempts < 4) {
+    await setItem(item.id, { attempts, error: err.message, next_send_at: new Date(Date.now() + 15 * 60000 * attempts) });
+    return;
+  }
+  await setItem(item.id, { status: 'failed', attempts, error: err.message });
+}
+
+async function pickNext(settings, stats) {
+  const { rows } = await query(
+    `SELECT cl.*, c.name AS campaign_name, c.format, c.stop_on_reply, c.quote_previous, c.branding, c.daily_limit
+     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
+     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()
+     ORDER BY (cl.next_step > 1) DESC, cl.next_send_at ASC, cl.id ASC
+     LIMIT 200`,
+  );
+  if (!rows.length) return null;
+  const perCampaign = new Map((await query(
+    `SELECT campaign_id, COUNT(*) AS n FROM messages WHERE direction = 'out' AND kind = 'campaign' AND created_at >= $1 GROUP BY campaign_id`,
+    [stats.todayStart],
+  )).rows.map((r) => [r.campaign_id, Number(r.n)]));
+  const perDomain = new Map((await query(
+    `SELECT LOWER(SPLIT_PART(to_email, '@', 2)) AS d, COUNT(*) AS n FROM messages
+     WHERE direction = 'out' AND kind IN ${OUT_KINDS} AND created_at >= $1 GROUP BY 1`,
+    [stats.todayStart],
+  )).rows.map((r) => [r.d, Number(r.n)]));
+  const domainCap = settings.sending.per_domain_daily_cap || 2;
+  return rows.find((r) => {
+    if (r.daily_limit && (perCampaign.get(r.campaign_id) || 0) >= r.daily_limit) return false;
+    const d = String(r.email).split('@')[1]?.toLowerCase();
+    return (perDomain.get(d) || 0) < domainCap;
+  }) || null;
+}
+
+async function processItem(item, settings, account) {
+  const lead = await one('SELECT * FROM leads WHERE id = $1', [item.lead_id]);
+  if (!lead) return setItem(item.id, { status: 'skipped', error: 'Lead was deleted' });
+  if (lead.status === 'unsubscribed') return setItem(item.id, { status: 'unsubscribed' });
+  if (lead.status === 'bounced') return setItem(item.id, { status: 'bounced' });
+  if (item.stop_on_reply && lead.replied_at) return setItem(item.id, { status: 'replied' });
+  if (await isSuppressed(item.email)) return setItem(item.id, { status: 'unsubscribed', error: 'On the suppression list' });
+  if (lead.no_solicit && settings.compliance.skip_no_solicit) return setItem(item.id, { status: 'skipped', error: 'Their website asks for no unsolicited email (Spam Act)' });
+
+  const step = await one('SELECT * FROM campaign_steps WHERE campaign_id = $1 AND step_order = $2', [item.campaign_id, item.next_step]);
+  if (!step) return setItem(item.id, { status: 'completed' });
+
+  if (item.next_step === 1) {
+    const mx = await domainAcceptsMail(String(item.email).split('@')[1]);
+    if (mx.ok === false) {
+      await query(`UPDATE leads SET email_status = 'no_mx', updated_at = NOW() WHERE id = $1`, [lead.id]);
+      await addSuppression({ email: item.email, reason: 'invalid_domain', source: 'mx_check' });
+      return setItem(item.id, { status: 'skipped', error: `Email domain can't receive mail (${mx.detail})` });
+    }
+  }
+
+  const isFollowUp = item.next_step > 1 && item.thread_id;
+  const previous = item.next_step > 1 ? { text: item.last_body_text, sentAt: item.last_sent_at, subject: item.first_subject } : null;
+  const references = [item.first_rfc_message_id, item.last_rfc_message_id].filter(Boolean);
+  const campaign = { format: item.format, quote_previous: item.quote_previous, branding: item.branding };
+
+  // Mark as being sent first, so a crash mid-send can't produce a duplicate on the next tick.
+  await setItem(item.id, { next_send_at: new Date(Date.now() + 30 * 60000) });
+  let sent;
+  try {
+    sent = await composeAndSend({
+      step, lead, campaign, settings, account, to: item.email, previous, campaignLeadId: item.id,
+      threadId: isFollowUp ? item.thread_id : undefined,
+      inReplyTo: isFollowUp ? item.last_rfc_message_id : undefined,
+      references: isFollowUp && references.length ? [...new Set(references)] : undefined,
+    });
+  } catch (err) {
+    if (err.contentError) return setItem(item.id, { status: 'failed', error: err.message });
+    await handleSendError(item, err, settings);
+    throw err;
+  }
+
+  const now = new Date();
+  await tx(async (db) => {
+    await db.query(
+      `INSERT INTO messages (campaign_id, campaign_lead_id, lead_id, step_order, direction, kind, to_email, from_email, subject,
+         snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
+       VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11)`,
+      [item.campaign_id, item.id, lead.id, step.step_order, item.email, account.email, sent.rendered.subject,
+        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+    );
+    const next = (await db.query(
+      'SELECT step_order, delay_days FROM campaign_steps WHERE campaign_id = $1 AND step_order > $2 ORDER BY step_order LIMIT 1',
+      [item.campaign_id, step.step_order],
+    )).rows[0];
+    await db.query(
+      `UPDATE campaign_leads SET
+         status = $2, next_step = $3, next_send_at = $4, attempts = 0, error = NULL,
+         thread_id = COALESCE(thread_id, $5), first_rfc_message_id = COALESCE(first_rfc_message_id, $6),
+         last_rfc_message_id = $6, first_subject = COALESCE(first_subject, $7), last_body_text = $8, last_sent_at = $9
+       WHERE id = $1`,
+      [item.id, next ? 'in_progress' : 'completed', next ? next.step_order : step.step_order + 1,
+        next ? followUpTime(now, next.delay_days, settings.sending) : now, sent.threadId, sent.rfcId,
+        sent.rendered.subject, sent.rendered.text, now],
+    );
+    await db.query(
+      `UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, last_contacted_at = NOW(), updated_at = NOW() WHERE id = $1`,
+      [lead.id],
+    );
+  });
+  console.log(`[sender] sent step ${step.step_order} of “${item.campaign_name}” to ${item.email}`);
+  return sent;
+}
+
+async function completeFinishedCampaigns() {
+  await query(
+    `UPDATE campaigns SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+     WHERE status = 'active' AND NOT EXISTS (
+       SELECT 1 FROM campaign_leads cl WHERE cl.campaign_id = campaigns.id AND cl.status IN ('pending', 'in_progress'))
+     AND EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.campaign_id = campaigns.id)`,
+  );
+}
+
+let busy = false;
+
+/** One tick: sends at most one email. Returns a short reason for logging/tests. */
+export async function senderTick({ now = new Date() } = {}) {
+  if (busy) return 'busy';
+  busy = true;
+  const client = await pool.connect().catch(() => null);
+  if (!client) { busy = false; return 'no_db'; }
+  let locked = false;
+  try {
+    locked = (await client.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_KEY])).rows[0].ok;
+    if (!locked) return 'locked';
+    await completeFinishedCampaigns();
+    const settings = await getSettings({ fresh: true });
+    if (settings.sending.paused) return 'paused';
+    const account = await getAccount();
+    if (!account?.refresh_token_enc || account.status !== 'connected') return 'not_connected';
+    const blockedUntil = await getState('sender:blocked_until');
+    if (blockedUntil && new Date(blockedUntil) > now) return 'gmail_limit';
+    const win = windowInfo(now, settings.sending);
+    if (!win.open) return 'outside_window';
+    const nextAfter = await getState('sender:next_send_after');
+    if (nextAfter && new Date(nextAfter) > now) return 'spacing';
+    const stats = await sendStats(settings, now);
+    const cap = effectiveDailyCap(settings.sending, stats.sendingDays);
+    if (stats.sentToday >= cap) return 'daily_cap';
+    if (stats.sentLastHour >= settings.sending.hourly_cap) return 'hourly_cap';
+    if (await bounceGuard(settings)) return 'bounce_pause';
+
+    const item = await pickNext(settings, stats);
+    if (!item) return 'idle';
+    let outcome;
+    try {
+      outcome = (await processItem(item, settings, account)) ? 'sent' : 'skipped';
+    } catch (err) {
+      outcome = 'send_failed';
+      console.error(`[sender] ${item.email}: ${err.message}`);
+    }
+    // Space the next email out across the rest of today's window (a skipped lead sent nothing,
+    // so the next one can go straight away; a failed attempt still waits).
+    if (outcome !== 'skipped') {
+      const gap = nextGapSeconds(settings.sending, { remainingToday: Math.max(1, cap - stats.sentToday - 1), minutesLeft: win.minutesLeft });
+      await setState('sender:next_send_after', new Date(Date.now() + gap * 1000).toISOString());
+    }
+    return outcome;
+  } catch (err) {
+    console.error('[sender] tick failed:', err.message);
+    return 'error';
+  } finally {
+    if (locked) await client.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => {});
+    client.release();
+    busy = false;
+  }
+}
+
+let timer = null;
+export function startSender() {
+  timer = setInterval(() => { senderTick().catch(() => {}); }, config.workers.senderTickMs);
+  setTimeout(() => senderTick().catch(() => {}), 5000);
+}
+export function stopSender() { clearInterval(timer); }

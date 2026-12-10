@@ -1,0 +1,357 @@
+// The scrape pipeline: discovery tasks feed a priority queue of candidate websites that a
+// pool of crawl workers evaluates concurrently, stopping as soon as the target is reached.
+import { config } from '../config.js';
+import { query } from '../db.js';
+import { getSettings } from '../settings.js';
+import { planDiscovery } from './discovery.js';
+import { mineEditorial } from './sources/editorial.js';
+import { resolveWebsite } from './sources/resolve.js';
+import { crawlSite } from './crawl/site.js';
+import { evaluateCrawl, insertLead, Rejection } from './evaluate.js';
+import { hostOf, rootDomain, normalizeWebsite, isBlockedHost } from './filters.js';
+import { loadSuppressions } from '../email/suppress.js';
+import { sleep } from '../utils/pool.js';
+
+export const REJECT_LABELS = {
+  no_website: 'No website',
+  unreachable: 'Website unreachable',
+  parked: 'Parked / empty site',
+  not_a_brand_site: 'Not a brand website',
+  mass_market: 'Mass-market / chain',
+  off_vertical: 'Different sector',
+  off_type: 'Different lead type',
+  not_sydney: 'Not in Sydney',
+  not_sydney_hq: 'No Sydney head office',
+  no_email: 'No public email',
+  no_solicit: 'Asks for no unsolicited email',
+  suppressed: 'Suppressed / unsubscribed',
+  low_score: 'Below minimum score',
+  seen_recently: 'Checked recently',
+  blocked: 'On your blocked list',
+};
+
+// Outcomes worth remembering so repeat scrapes don't re-crawl the same dead ends.
+const CACHEABLE = { not_sydney: 30, no_email: 21, parked: 60, mass_market: 90, no_solicit: 90, not_a_brand_site: 90, unreachable: 3 };
+
+class PriorityQueue {
+  constructor() { this.items = []; }
+
+  push(item) {
+    // Binary insert, highest priority first; FIFO within a priority.
+    let lo = 0;
+    let hi = this.items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.items[mid].priority >= item.priority) lo = mid + 1; else hi = mid;
+    }
+    this.items.splice(lo, 0, item);
+  }
+
+  shift() { return this.items.shift(); }
+
+  get size() { return this.items.length; }
+}
+
+function candidatePriority(c, base) {
+  let p = base;
+  if (c.maps?.priceLevel === 'PRICE_LEVEL_VERY_EXPENSIVE') p += 12;
+  else if (c.maps?.priceLevel === 'PRICE_LEVEL_EXPENSIVE') p += 8;
+  if (c.maps?.rating >= 4.5 && c.maps?.ratingCount >= 30) p += 4;
+  if (!c.website) p -= 25; // needs a lookup first
+  return p;
+}
+
+function crawlFailureReason(r) {
+  if (['parked_domain', 'empty_site', 'store_password_protected'].includes(r.reason)) return 'parked';
+  if (['not_a_brand_site', 'redirects_to_platform'].includes(r.reason)) return 'not_a_brand_site';
+  if (r.reason === 'no_website') return 'no_website';
+  return 'unreachable';
+}
+
+/**
+ * Runs one scrape job to completion. `job` is a scrape_jobs row. Progress is written to the
+ * row every ~1.5s so the UI can poll it.
+ */
+export async function runScrapeJob(job, { signal } = {}) {
+  const settings = await getSettings();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; abort(); }, config.scraper.jobTimeoutMs);
+  const sig = controller.signal;
+
+  const target = Math.max(1, Math.min(1000, job.target_count || 50));
+  const stats = {
+    discovered: 0, crawled: 0, qualified: 0, emails_found: 0, rejected: 0, duplicates: 0,
+  };
+  const sourceStats = {};
+  const rejectStats = {};
+  const log = Array.isArray(job.log) ? [...job.log] : [];
+  let stage = 'Planning searches';
+  let dirty = true;
+
+  // Keeps every success/warning; rejections ("skip") are trimmed first when the log grows.
+  const note = (level, msg) => {
+    log.push({ t: new Date().toISOString(), level, msg: String(msg).slice(0, 300) });
+    if (log.length > 400) {
+      const i = log.findIndex((e) => e.level === 'skip');
+      log.splice(i >= 0 ? i : 0, 1);
+    }
+    dirty = true;
+  };
+  const bumpSource = (source, key, n = 1) => {
+    sourceStats[source] = sourceStats[source] || { found: 0, new: 0, qualified: 0, errors: 0 };
+    sourceStats[source][key] += n;
+    dirty = true;
+  };
+  const reject = (reason) => {
+    rejectStats[reason] = (rejectStats[reason] || 0) + 1;
+    stats.rejected += 1;
+    dirty = true;
+  };
+
+  const flush = async (final = {}) => {
+    if (!dirty && !Object.keys(final).length) return;
+    dirty = false;
+    const sets = {
+      stage, ...stats, source_stats: JSON.stringify(sourceStats), reject_stats: JSON.stringify(rejectStats), log: JSON.stringify(log), ...final,
+    };
+    const keys = Object.keys(sets);
+    await query(
+      `UPDATE scrape_jobs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`,
+      [job.id, ...keys.map((k) => sets[k])],
+    ).catch((err) => console.error('[scrape] progress update failed:', err.message));
+  };
+  let flushing = false;
+  const flusher = setInterval(async () => {
+    if (flushing) return;
+    flushing = true;
+    await flush().finally(() => { flushing = false; });
+    // Cancellation requested from the UI (works across restarts of the poll loop too).
+    const { rows } = await query('SELECT cancel_requested FROM scrape_jobs WHERE id = $1', [job.id]).catch(() => ({ rows: [] }));
+    if (rows[0]?.cancel_requested) { note('warn', 'Cancelled'); abort(); }
+  }, 1500);
+
+  // ---- Existing state: leads we already have, suppressed addresses, recently rejected domains.
+  const [existingRows, cacheRows, suppressions] = await Promise.all([
+    query('SELECT domain, LOWER(email) AS email FROM leads'),
+    query(`SELECT domain, reason, crawled_at FROM domain_cache WHERE outcome = 'rejected' AND crawled_at > NOW() - INTERVAL '90 days'`),
+    loadSuppressions(),
+  ]);
+  const existingDomains = new Set(existingRows.rows.map((r) => r.domain).filter(Boolean));
+  const existingEmails = new Set(existingRows.rows.map((r) => r.email).filter(Boolean));
+  const recentRejects = new Map();
+  for (const r of cacheRows.rows) {
+    const days = CACHEABLE[r.reason];
+    if (days && Date.now() - new Date(r.crawled_at).getTime() < days * 86400000) recentRejects.set(r.domain, r.reason);
+  }
+  const blocked = settings.scraper?.blocked_domains || [];
+
+  const queue = new PriorityQueue();
+  const claimed = new Set(); // root domains seen in this job
+  const namedSeen = new Set();
+
+  const enqueue = (c, basePriority) => {
+    if (sig.aborted) return;
+    if (!c.website) {
+      const key = String(c.name || '').toLowerCase();
+      if (!key || namedSeen.has(key)) return;
+      namedSeen.add(key);
+      queue.push({ ...c, priority: candidatePriority(c, basePriority) });
+      stats.discovered += 1;
+      bumpSource(c.source, 'found');
+      return;
+    }
+    const website = normalizeWebsite(c.website);
+    const host = website && hostOf(website);
+    if (!host) return;
+    const root = rootDomain(host);
+    bumpSource(c.source, 'found');
+    if (claimed.has(root)) return;
+    claimed.add(root);
+    stats.discovered += 1;
+    if (isBlockedHost(host, blocked)) { reject('blocked'); return; }
+    if (existingDomains.has(root)) { stats.duplicates += 1; return; }
+    if (recentRejects.has(root)) { reject('seen_recently'); return; }
+    bumpSource(c.source, 'new');
+    queue.push({ ...c, website, priority: candidatePriority(c, basePriority) });
+  };
+
+  const { tasks, sources, verticals } = planDiscovery(job);
+  note('info', `Searching ${verticals.length} sector${verticals.length > 1 ? 's' : ''} with ${sources.join(', ') || 'no sources'} — target ${target} leads`);
+  if (!tasks.length) note('warn', 'No discovery sources are available. Add an API key or enable OpenStreetMap/editorial sources.');
+
+  let inserting = 0;
+  const done = () => stats.qualified >= target || sig.aborted;
+  const minedArticles = new Set();
+  let discoveryFinished = false;
+
+  // ---- Discovery: up to 3 tasks at a time, pausing while the crawl queue is full.
+  const discovery = (async () => {
+    const pending = [...tasks];
+    const runTask = async (t) => {
+      try {
+        const res = await t.run(sig);
+        if (res?.error) {
+          bumpSource(t.source, 'errors');
+          note('warn', res.error);
+          if (res.blocked) pending.splice(0, pending.length, ...pending.filter((x) => x.source !== t.source));
+        }
+        for (const c of res?.candidates || []) enqueue(c, t.priority);
+        for (const n of res?.named || []) enqueue({ ...n, source: 'editorial', website: null }, 55);
+        const fresh = (res?.articles || []).filter((u) => !minedArticles.has(u)).slice(0, 4);
+        if (fresh.length) {
+          fresh.forEach((u) => minedArticles.add(u));
+          pending.unshift({
+            source: 'editorial',
+            label: `Listicles from ${t.label}`,
+            priority: 68,
+            run: (s) => mineEditorial({ articles: fresh, signal: s, extra: { vertical: res?.candidates?.[0]?.vertical } }),
+          });
+        }
+      } catch (err) {
+        bumpSource(t.source, 'errors');
+        note('warn', `${t.label}: ${err.message}`);
+      }
+    };
+    const runners = Array.from({ length: 3 }, async () => {
+      while (pending.length && !done()) {
+        while (queue.size > config.scraper.concurrency * 8 && !done()) {
+          // eslint-disable-next-line no-await-in-loop
+          await sleep(250, sig);
+        }
+        const t = pending.shift();
+        if (!t) break;
+        stage = `Searching — ${t.label}`;
+        // eslint-disable-next-line no-await-in-loop
+        await runTask(t);
+      }
+    });
+    await Promise.all(runners);
+    discoveryFinished = true;
+  })();
+
+  // ---- Crawl workers
+  const evalOpts = {
+    job,
+    suppressed: (email) => suppressions.has(email) || existingEmails.has(String(email).toLowerCase()),
+    skipNoSolicit: settings.compliance?.skip_no_solicit !== false,
+    checkMx: true,
+  };
+
+  const processCandidate = async (c) => {
+    let candidate = c;
+    if (!candidate.website) {
+      const res = await resolveWebsite(candidate.name, { address: candidate.address, signal: sig, fashion: candidate.vertical === 'fashion' });
+      if (!res?.website) { reject('no_website'); return; }
+      const root = rootDomain(hostOf(res.website));
+      if (claimed.has(root)) return;
+      claimed.add(root);
+      if (existingDomains.has(root)) { stats.duplicates += 1; return; }
+      if (recentRejects.has(root)) { reject('seen_recently'); return; }
+      candidate = { ...candidate, website: res.website, maps: candidate.maps || res.maps || null };
+    }
+
+    const crawl = await crawlSite(candidate.website, { signal: sig, respectRobots: settings.scraper?.respect_robots });
+    if (sig.aborted && !crawl.ok) return;
+    stats.crawled += 1;
+    dirty = true;
+    const cacheReject = (domain, reason, detail) => {
+      if (!domain || !CACHEABLE[reason]) return;
+      query(
+        `INSERT INTO domain_cache (domain, outcome, reason, data, crawled_at) VALUES ($1, 'rejected', $2, $3, NOW())
+         ON CONFLICT (domain) DO UPDATE SET outcome = 'rejected', reason = EXCLUDED.reason, data = EXCLUDED.data, crawled_at = NOW()`,
+        [domain, reason, JSON.stringify({ detail })],
+      ).catch(() => {});
+    };
+
+    if (!crawl.ok) {
+      const reason = crawlFailureReason(crawl);
+      reject(reason);
+      cacheReject(rootDomain(hostOf(candidate.website)), reason, crawl.reason);
+      return;
+    }
+    const root = rootDomain(crawl.domain);
+    if (root !== rootDomain(hostOf(candidate.website))) {
+      // Redirected to another domain (e.g. brand.com.au -> brand.com): dedupe on the real one.
+      if (existingDomains.has(root) || claimed.has(root)) { stats.duplicates += 1; return; }
+      claimed.add(root);
+    }
+    if (crawl.emails.length) stats.emails_found += 1;
+
+    let lead;
+    try {
+      lead = await evaluateCrawl(candidate, crawl, evalOpts);
+    } catch (err) {
+      if (!(err instanceof Rejection)) throw err;
+      reject(err.reason);
+      cacheReject(root, err.reason, err.detail);
+      note('skip', `✗ ${crawl.name || root} — ${REJECT_LABELS[err.reason] || err.reason}${err.detail ? ` (${err.detail})` : ''}`);
+      return;
+    }
+    // Reserve a slot first so parallel workers can't overshoot the target.
+    if (done() || stats.qualified + inserting >= target) return;
+    if (lead.email && existingEmails.has(lead.email.toLowerCase())) { stats.duplicates += 1; return; }
+    lead.scrape_job_id = job.id;
+    inserting += 1;
+    let id;
+    try {
+      id = await insertLead({ query }, lead);
+    } finally {
+      inserting -= 1;
+    }
+    if (!id) { stats.duplicates += 1; return; }
+    existingDomains.add(root);
+    if (lead.email) existingEmails.add(lead.email.toLowerCase());
+    stats.qualified += 1;
+    bumpSource(candidate.source, 'qualified');
+    note('ok', `✓ ${lead.company} — ${lead.email || 'contact form'} · ${lead.suburb || 'Sydney'} · score ${lead.quality_score}`);
+  };
+
+  const workers = Array.from({ length: config.scraper.concurrency }, async () => {
+    while (!done()) {
+      const c = queue.shift();
+      if (!c) {
+        if (discoveryFinished) break; // only discovery adds work
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(150, sig);
+        continue;
+      }
+      if (discoveryFinished) stage = `Checking websites — ${queue.size} left in queue`;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await processCandidate(c);
+      } catch (err) {
+        note('error', `${c.website || c.name}: ${err.message}`);
+      }
+    }
+  });
+
+  let finalStatus = 'done';
+  let error = null;
+  try {
+    await Promise.all(workers);
+  } catch (err) {
+    finalStatus = 'failed';
+    error = err.message;
+    note('error', err.message);
+  } finally {
+    clearInterval(flusher);
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+  controller.abort(); // stop discovery requests still in flight (target reached / time limit)
+  await discovery.catch(() => {});
+
+  const cancelled = (await query('SELECT cancel_requested FROM scrape_jobs WHERE id = $1', [job.id])).rows[0]?.cancel_requested;
+  if (cancelled) finalStatus = 'cancelled';
+  else if (timedOut) note('warn', `Stopped at the ${Math.round(config.scraper.jobTimeoutMs / 60000)}-minute limit for one scrape.`);
+  const summary = stats.qualified >= target
+    ? `Done — found ${stats.qualified} new Sydney leads`
+    : `Finished — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (all sources searched)`;
+  if (finalStatus === 'done') note('info', summary);
+  stage = finalStatus === 'done' ? summary : (finalStatus === 'cancelled' ? 'Cancelled' : 'Failed');
+  await flush({ status: finalStatus, error, finished_at: new Date().toISOString() });
+  return { status: finalStatus, ...stats };
+}

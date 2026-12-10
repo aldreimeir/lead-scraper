@@ -1,0 +1,334 @@
+import { config } from '../../config.js';
+import { fetchText, fetchJson, robotsAllows } from './fetcher.js';
+import { extractPage } from './extract.js';
+import { hostOf, normalizeWebsite, isNonBrandHost, looksParked, detectNoSolicit } from '../filters.js';
+import { rankEmails, isGoodPrimary, aliasDomainsOf, median } from '../score.js';
+import { parseAuAddresses, sydneyStatement, otherCityStatement, isSydneyLandline } from '../sydney.js';
+import { cleanCompanyName } from '../../utils/text.js';
+
+// Which internal pages are worth fetching, matched against a whole path segment or the
+// whole link text (so "/pages/ovaries-talk-about-them" is not mistaken for an About page).
+const INTENTS = [
+  {
+    intent: 'contact', weight: 100,
+    seg: /^(contact|contact-?us|contactus|contact-?information|get-?in-?touch|enquir(e|y|ies)|inquir(e|y|ies)|say-?hello|reach-?us|talk-?to-?us|customer-?(care|service)s?|client-?services?)$/,
+    text: /^(contact|contact us|get in touch|enquiries|enquire|inquiries|say hello|reach us|talk to us|customer care|client services)$/,
+  },
+  {
+    intent: 'press', weight: 60,
+    seg: /^(press|media|newsroom|press-?room|media-?(centre|center|room|office|enquiries|kit)|press-?(enquiries|kit)|pr)$/,
+    text: /^(press|media|newsroom|press room|media centre|media center|media room|media office|press enquiries|media enquiries|press kit)$/,
+  },
+  {
+    intent: 'about', weight: 55,
+    seg: /^(about|about-?us|about-[a-z0-9]{2,24}|our-?story|the-?story|story|who-?we-?are|our-?studio|the-?studio|studio|philosophy|our-?founders?|founders?|the-?brand|ethos|our-?world|the-?house|maison|heritage|team|our-?team)$/,
+    text: /^(about|about us|our story|the story|who we are|studio|the studio|our studio|philosophy|our founders?|founders?|the brand|ethos|our world|the house|heritage|team|our team)$/,
+  },
+  {
+    intent: 'stockists', weight: 50,
+    seg: /^(stockists?|store-?locator|stores|our-?stores|boutiques?|find-?(us|a-?store|a-?boutique)|visit-?us|visit|showrooms?|locations?|flagship|where-?to-?(find|buy)(-?us)?|locate-?boutique)$/,
+    text: /^(stockists?|store locator|stores|our stores|boutiques?|find us|find a store|find a boutique|visit us|showroom|locations?|where to buy|where to find us)$/,
+  },
+  {
+    intent: 'partners', weight: 45,
+    seg: /^(wholesale|trade|(corporate-?)?partners?(hips?)?|collab(oration)?s?|b2b|corporate(-?gifting)?|sponsorships?|work-?with-?us|venue-?hire|hire)$/,
+    text: /^(wholesale|trade|partners?|partnerships?|collaborations?|corporate|corporate gifting|sponsorship|work with us|venue hire)$/,
+  },
+  {
+    intent: 'faq', weight: 25,
+    seg: /^(faqs?|help|support|help-?centre|help-?center)$/,
+    text: /^(faqs?|help|support|help centre|help center|frequently asked questions)$/,
+  },
+  {
+    intent: 'policy', weight: 12,
+    seg: /^(privacy|privacy-?policy|terms|terms-?(and|&)-?conditions|terms-?conditions|terms-?of-?(service|use)|legal|imprint)$/,
+    text: /^(privacy|privacy policy|terms|terms and conditions|terms & conditions|terms of service|legal)$/,
+  },
+];
+const STORE_PAGE_RE = /stockist|stores|boutique|locator|location|visit|find-?us|find-?a|where-?to|showroom|flagship/i;
+const SKIP_PATH = /\/(products?|collections?|cart|checkout|account|login|register|search|wishlist|tags?|category|categories|blogs?|journal|news|recipes?|events?)\/.+|\.(pdf|jpe?g|png|gif|webp|zip|mp4|mov|docx?)$/i;
+
+// Locale prefixes that geo-redirects add ("/us", "/en-us", "/en-gb"...). We prefer the Australian site.
+const LOCALE_RE = /^\/((?:en|fr|de|it|es|ja|zh|ko)[-_](?:us|gb|uk|eu|ca|nz|au|sg|hk|ae|int|row)|us|uk|gb|eu|ca|nz|au|int|intl|row|global|ww|en)(?=\/|$)/i;
+const AU_LOCALE = { us: 'au', uk: 'au', gb: 'au', eu: 'au', ca: 'au', nz: 'au', int: 'au', intl: 'au', row: 'au', global: 'au', ww: 'au', en: 'en-au' };
+
+function auLocaleFor(prefix) {
+  const p = prefix.toLowerCase();
+  if (/^[a-z]{2}[-_][a-z]{2,4}$/.test(p)) return `en${p[2]}au`;
+  return AU_LOCALE[p] || null;
+}
+
+function normPath(u) {
+  return u.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+}
+
+function scoreLink(link, siteHost, localePrefix) {
+  let u;
+  try { u = new URL(link.href); } catch { return null; }
+  if (u.host.toLowerCase().replace(/^www\./, '') !== siteHost) return null;
+  let path = normPath(u);
+  if (path === '/' || SKIP_PATH.test(path)) return null;
+  if (localePrefix && path.startsWith(`/${localePrefix.toLowerCase()}`)) path = path.slice(localePrefix.length + 1) || '/';
+  const segs = path.split('/').filter(Boolean).map((s) => s.replace(/\.(html?|php|aspx?)$/, ''));
+  const text = String(link.text || link.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  for (const it of INTENTS) {
+    const segIdx = segs.findIndex((s) => it.seg.test(s));
+    const segHit = segIdx >= 0 && segIdx >= segs.length - 2; // matched segment must be at (or next to) the end
+    if (segHit || it.text.test(text)) {
+      const depthPenalty = Math.max(0, segs.length - 2) * 8;
+      return { url: `${u.origin}${u.pathname}`, intent: it.intent, weight: it.weight - depthPenalty + (segHit && it.text.test(text) ? 5 : 0) };
+    }
+  }
+  return null;
+}
+
+function pickPages(links, siteHost, localePrefix) {
+  const best = new Map();
+  for (const l of links) {
+    const s = scoreLink(l, siteHost, localePrefix);
+    if (!s) continue;
+    const key = s.url.replace(/\/+$/, '');
+    const prev = best.get(key);
+    if (!prev || prev.weight < s.weight) best.set(key, s);
+  }
+  const sorted = [...best.values()].sort((a, b) => b.weight - a.weight);
+  const perIntent = {};
+  return sorted.filter((p) => {
+    perIntent[p.intent] = (perIntent[p.intent] || 0) + 1;
+    return perIntent[p.intent] <= 2;
+  });
+}
+
+const NON_PRODUCT_RE = /gift ?card|e-?gift|voucher|sample|discovery|tester|\bmini\b|travel size|refill|deposit|shipping|insurance|swatch|donation|packaging|gift ?wrap|bag charge|repair|alteration|appointment|booking/i;
+
+function shopifyInsights(meta, productsJson, brandName) {
+  const out = {};
+  if (meta && typeof meta === 'object') {
+    out.meta = {
+      name: meta.name, city: meta.city, province: meta.province, country: meta.country,
+      currency: meta.currency, description: meta.description,
+    };
+    if (Number.isFinite(meta.published_products_count)) out.productsCount = meta.published_products_count;
+  }
+  const products = Array.isArray(productsJson?.products) ? productsJson.products : [];
+  if (products.length) {
+    const prices = [];
+    const vendors = new Map();
+    for (const p of products) {
+      const v = String(p.vendor || '').trim().toLowerCase();
+      if (v) vendors.set(v, (vendors.get(v) || 0) + 1);
+      if (NON_PRODUCT_RE.test(`${p.title} ${p.product_type}`)) continue;
+      // The full-size price: the most expensive variant (perfume 100ml vs 10ml; apparel sizes cost the same).
+      const vp = (p.variants || []).map((x) => Number.parseFloat(x.price)).filter((n) => n > 0);
+      if (vp.length) prices.push(Math.max(...vp));
+    }
+    out.priceMedian = prices.length >= 3 ? median(prices) : null;
+    out.productsCount = out.productsCount || products.length;
+    const ownKey = String(brandName || meta?.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const others = [...vendors.entries()].filter(([v]) => {
+      const k = v.replace(/[^a-z0-9]/g, '');
+      return k && ownKey && !k.includes(ownKey) && !ownKey.includes(k);
+    });
+    const otherShare = others.reduce((s, [, n]) => s + n, 0) / products.length;
+    out.vendorCount = vendors.size;
+    out.externalVendors = others.length;
+    out.multiBrand = others.length >= 5 && otherShare >= 0.4;
+    out.topVendors = others.sort((a, b) => b[1] - a[1]).slice(0, 8).map(([v]) => v);
+  }
+  return out;
+}
+
+/**
+ * Crawl a brand website and return everything needed to qualify the lead.
+ * Fast path: homepage, then the best 3 pages (plus Shopify endpoints) in parallel,
+ * then a second wave only if no good contact email was found.
+ */
+export async function crawlSite(websiteUrl, {
+  signal,
+  budgetMs = 25000,
+  maxPages = config.scraper.maxPagesPerSite,
+  respectRobots = false,
+} = {}) {
+  const started = Date.now();
+  const start = normalizeWebsite(websiteUrl);
+  if (!start) return { ok: false, reason: 'no_website' };
+  if (isNonBrandHost(hostOf(start))) return { ok: false, reason: 'not_a_brand_site' };
+
+  const budget = AbortSignal.timeout(budgetMs);
+  const sig = signal ? AbortSignal.any([budget, signal]) : budget;
+  const allow = async (u) => (!respectRobots || robotsAllows(u, { signal: sig }));
+  if (!(await allow(start))) return { ok: false, reason: 'robots_disallowed' };
+
+  let home = await fetchText(start, { signal: sig });
+  if (!home.ok && !/^https?:\/\/www\./i.test(start) && !sig.aborted) {
+    const retry = await fetchText(start.replace(/^(https?:\/\/)/i, '$1www.'), { signal: sig });
+    if (retry.ok) home = retry;
+  }
+  if (!home.ok || !home.text) return { ok: false, reason: home.error || 'unreachable', status: home.status };
+
+  let finalUrl = home.url || start;
+  const domain = hostOf(finalUrl);
+  if (isNonBrandHost(domain)) return { ok: false, reason: 'redirects_to_platform', domain };
+  if (/\/password\/?$/i.test(new URL(finalUrl).pathname)) return { ok: false, reason: 'store_password_protected', domain };
+
+  // Geo-redirected to an overseas store ("/us", "/en-us")? Switch to the Australian one if it exists.
+  let localePrefix = LOCALE_RE.exec(new URL(finalUrl).pathname)?.[1] || null;
+  if (localePrefix && !/au$/i.test(localePrefix)) {
+    const au = auLocaleFor(localePrefix);
+    if (au) {
+      const auUrl = `${new URL(finalUrl).origin}/${au}`;
+      const r = await fetchText(auUrl, { signal: sig, headers: { Cookie: 'localization=AU; cart_currency=AUD' } });
+      if (r.ok && r.text && new RegExp(`/${au}(/|$)`, 'i').test(new URL(r.url || auUrl).pathname)) {
+        home = r;
+        finalUrl = r.url || auUrl;
+        localePrefix = au;
+      }
+    }
+  }
+
+  const homePage = extractPage(home.text, finalUrl);
+  const pages = [homePage];
+  if (looksParked(homePage.text)) return { ok: false, reason: 'parked_domain', domain };
+  if (homePage.text.length < 80 && !homePage.links.length) return { ok: false, reason: 'empty_site', domain };
+
+  const origin = new URL(finalUrl).origin;
+  const base = localePrefix ? `${origin}/${localePrefix}` : origin;
+  const isShopify = homePage.platform === 'shopify';
+
+  const seen = new Set([normPath(new URL(finalUrl)), '/']);
+  const fetchPage = async (url) => {
+    let u;
+    try { u = new URL(url); } catch { return null; }
+    if (seen.has(normPath(u)) || pages.length >= maxPages || sig.aborted) return null;
+    seen.add(normPath(u));
+    if (!(await allow(url))) return null;
+    const r = await fetchText(url, { signal: sig });
+    if (!r.ok || !r.text) return null;
+    const landed = new URL(r.url || url);
+    // Redirected back to the homepage (common for a guessed /contact) or to a page we already have.
+    if (landed.host.replace(/^www\./, '') !== u.host.replace(/^www\./, '')) return null;
+    if (normPath(landed) !== normPath(u)) {
+      if (seen.has(normPath(landed)) || normPath(landed) === `/${(localePrefix || '').toLowerCase()}`) return null;
+      seen.add(normPath(landed));
+    }
+    if (pages.length >= maxPages) return null;
+    const p = extractPage(r.text, landed.toString());
+    pages.push(p);
+    return p;
+  };
+
+  // ---- Wave 1: best contact / press / about pages + Shopify endpoints, all in parallel.
+  const ranked = pickPages(homePage.links, domain, localePrefix);
+  const firstOf = (intent) => ranked.find((p) => p.intent === intent);
+  const wave1 = ['contact', 'press', 'about'].map(firstOf).filter(Boolean).map((p) => p.url);
+  if (!firstOf('contact')) wave1.push(isShopify ? `${origin}/pages/contact` : `${base}/contact`);
+  if (wave1.length < 3 && firstOf('stockists')) wave1.push(firstOf('stockists').url);
+
+  let shopMeta = null;
+  let shopProducts = null;
+  const shopifyTasks = isShopify ? [
+    fetchJson(`${origin}/meta.json`, { signal: sig, timeoutMs: 6000 }).then((r) => { shopMeta = r.json; }),
+    fetchJson(`${origin}/products.json?limit=120`, { signal: sig, timeoutMs: 8000, maxBytes: 4_000_000 }).then((r) => { shopProducts = r.json; }),
+    fetchPage(`${origin}/policies/contact-information`),
+  ] : [];
+  await Promise.all([...wave1.map((u) => fetchPage(u)), ...shopifyTasks]);
+
+  const allFound = () => pages.flatMap((p) => p.emails.map((e) => ({ ...e, source_url: p.url })));
+  let emails = rankEmails(allFound(), domain, aliasDomainsOf(allFound(), domain));
+
+  // ---- Wave 2: only when we still lack a good contact at the brand itself.
+  if (!isGoodPrimary(emails[0]) && !sig.aborted && pages.length < maxPages) {
+    const wave2 = ranked
+      .filter((p) => !wave1.includes(p.url) && ['contact', 'press', 'partners', 'stockists', 'about', 'faq'].includes(p.intent))
+      .map((p) => p.url);
+    if (isShopify) wave2.push(`${origin}/pages/contact-us`);
+    else if (!firstOf('contact')) wave2.push(`${base}/contact-us`);
+    const policy = ranked.find((p) => p.intent === 'policy' && /privacy/i.test(p.url))?.url
+      || (isShopify ? `${origin}/policies/privacy-policy` : null);
+    if (policy) wave2.push(policy);
+    await Promise.all([...new Set(wave2)].slice(0, maxPages - pages.length).map((u) => fetchPage(u)));
+    emails = rankEmails(allFound(), domain, aliasDomainsOf(allFound(), domain));
+  }
+
+  // ---- Aggregate signals across pages.
+  const textAll = pages.map((p) => p.text).join(' \n ');
+  const keyPages = pages.filter((p) => p === homePage || /contact|about|story|studio|stockist|store|boutique|visit|press|media|policies\/contact/i.test(p.url));
+
+  // Head-office-like addresses (footer, contact, about, policies) vs store lists (locator pages,
+  // or any page listing 3+ different postcodes).
+  const hqAddresses = [];
+  const hqStructured = [];
+  const storeAddresses = [];
+  for (const p of pages) {
+    const isStorePage = p !== homePage && STORE_PAGE_RE.test(p.url);
+    const found = parseAuAddresses(p === homePage ? p.footerText : p.text);
+    const structured = p.jsonLd.addresses || [];
+    const distinct = new Set([...found, ...structured].map((a) => a.postcode).filter(Boolean)).size;
+    if (isStorePage || distinct >= 3) {
+      storeAddresses.push(...structured, ...found);
+    } else {
+      hqStructured.push(...structured);
+      hqAddresses.push(...found);
+    }
+  }
+
+  const shopify = isShopify ? shopifyInsights(shopMeta, shopProducts, homePage.siteName) : {};
+  const ld = {
+    names: pages.flatMap((p) => p.jsonLd.names),
+    descriptions: pages.flatMap((p) => p.jsonLd.descriptions),
+  };
+  const socials = Object.assign({}, ...pages.map((p) => p.socials).reverse());
+  const phones = [...new Set(pages.flatMap((p) => p.phones))];
+
+  let noSolicit = null;
+  for (const p of pages) {
+    noSolicit = detectNoSolicit(p.text);
+    if (noSolicit) break;
+  }
+
+  const isContactUrl = (u) => /contact|enquir|inquir|get-?in-?touch/i.test(u);
+  const contactPage = pages.find((p) => p !== homePage && isContactUrl(p.url) && !/\/policies\//.test(p.url))
+    || pages.find((p) => p !== homePage && isContactUrl(p.url));
+  const formPage = pages.find((p) => p.hasContactForm && isContactUrl(p.url) && !/\/policies\//.test(p.url));
+
+  const nameCandidates = [
+    shopify.meta?.name, homePage.siteName, ld.names[0], homePage.title?.split(/\s[|–—:-]\s/)[0],
+  ].filter((n) => n && n.length >= 2 && n.length <= 60);
+
+  const pagePrices = pages.flatMap((p) => p.prices || []);
+  const priceMedian = shopify.priceMedian ?? (pagePrices.length >= 6 ? median(pagePrices) : null);
+  const description = shopify.meta?.description || homePage.description || ld.descriptions[0] || '';
+
+  return {
+    ok: true,
+    domain,
+    url: `${base}/`,
+    name: cleanCompanyName(nameCandidates[0] || domain),
+    description: description.replace(/\s+/g, ' ').trim().slice(0, 400),
+    title: homePage.title,
+    platform: homePage.platform,
+    emails,
+    phones,
+    socials,
+    abn: pages.map((p) => p.abn).find(Boolean) || null,
+    contactUrl: contactPage?.url || null,
+    contactFormUrl: formPage?.url || null,
+    shopify,
+    priceMedian,
+    productsCount: shopify.productsCount || null,
+    multiBrand: Boolean(shopify.multiBrand),
+    topVendors: shopify.topVendors || [],
+    structuredAddresses: hqStructured,
+    textAddresses: hqAddresses,
+    storeAddresses,
+    statement: sydneyStatement(textAll),
+    otherCity: otherCityStatement(textAll),
+    sydneyPhone: phones.some(isSydneyLandline),
+    sydneyMentions: (textAll.match(/\bsydney\b/gi) || []).length,
+    noSolicit,
+    classifyText: [homePage.title, description, homePage.text.slice(0, 6000), ...keyPages.map((p) => p.text.slice(0, 3000))].join(' '),
+    pagesFetched: pages.length,
+    pageUrls: pages.map((p) => p.url),
+    ms: Date.now() - started,
+  };
+}

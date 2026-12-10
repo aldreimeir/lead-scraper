@@ -1,0 +1,95 @@
+// Pre-send content checks. Errors block sending; warnings lower the "inbox readiness" score.
+import { listMergeTags } from '../utils/text.js';
+
+// Phrases that spam filters and Gmail's Promotions classifier associate with marketing mail.
+const SPAM_PHRASES = [
+  'act now', 'act fast', 'limited time', 'limited offer', 'offer expires', 'buy now', 'order now', 'shop now', 'click here',
+  'click below', 'free', 'free trial', '100% free', 'risk-free', 'risk free', 'no obligation', 'no cost', 'guarantee',
+  'guaranteed', 'winner', 'congratulations', 'you have been selected', 'cash', 'cheap', 'discount', 'lowest price',
+  'best price', 'special promotion', 'exclusive deal', 'save big', 'double your', 'increase sales', 'increase traffic',
+  'earn money', 'make money', 'urgent', 'once in a lifetime', 'dear friend', 'dear sir', 'dear madam', 'to whom it may concern',
+  'unsubscribe here', 'this is not spam', 'not spam', 'opt in', 'subscribe now', 'sign up now', 'call now', 'apply now',
+  'get started now', 'don\'t miss', 'last chance', 'what are you waiting for', 'incredible deal', 'miracle',
+  'seo services', 'rank #1', 'first page of google', 'boost your', 'skyrocket', '10x', 'crypto', 'investment opportunity',
+  'per cent off', '% off', 'sale ends', 'bonus', 'prize', 'gift card', 'voucher', 'promo code', 'coupon',
+];
+const SHORTENERS = /\b(bit\.ly|tinyurl\.com|goo\.gl|ow\.ly|t\.co|buff\.ly|rebrand\.ly|cutt\.ly|is\.gd|shorturl\.at|tiny\.cc|lnkd\.in)\//i;
+const PLACEHOLDER = /(\[(first ?name|name|company|brand|your name)\]|\{(first ?name|name|company)\}|<(first ?name|name|company)>|\bXXX\b|\bTODO\b|lorem ipsum)/i;
+
+/** Removes {{merge_tags}} (including nested ones) so they aren't mistaken for placeholders. */
+function withoutMergeTags(s) {
+  let out = String(s || '');
+  while (/\{\{[^{}]*\}\}/.test(out)) out = out.replace(/\{\{[^{}]*\}\}/g, ' ');
+  return out;
+}
+
+function countWords(s) {
+  return (String(s || '').match(/[A-Za-z0-9'’]+/g) || []).length;
+}
+
+/**
+ * input: { subject, text, html, format, isFollowUp, missingTags? , templateMode? }
+ * templateMode = true when linting a template (merge tags unrendered) rather than a final email.
+ * Returns { score, level: 'good'|'ok'|'risky', issues: [{ level, code, message }] }.
+ */
+export function lintEmail({ subject = '', text = '', html = '', format = 'plain', isFollowUp = false, missingTags = [], templateMode = false }) {
+  const issues = [];
+  const add = (level, code, message) => issues.push({ level, code, message });
+  const subj = String(subject || '');
+  const body = String(text || '');
+  // Judge only what the writer wrote: drop the quoted previous email and the opt-out line.
+  const ownText = body.split(/\nOn [^\n]{5,120} wrote:\n/)[0];
+  const lower = `${subj}\n${ownText}`.toLowerCase();
+
+  if (!subj.trim() && !isFollowUp) add('error', 'empty_subject', 'Add a subject line.');
+  if (!ownText.trim()) add('error', 'empty_body', 'The email has no text.');
+  if (!templateMode && /\{\{[^}]*\}\}/.test(`${subj}${body}`)) add('error', 'unrendered_tag', 'A merge tag was not filled in.');
+  for (const t of missingTags) add('error', 'missing_tag', `No value for {{${t}}} on this lead. Add a fallback like {{${t}|there}}.`);
+  if (PLACEHOLDER.test(withoutMergeTags(`${subj}\n${ownText}`))) add('error', 'placeholder', 'Looks like a placeholder was left in (e.g. [Name]).');
+  if (!isFollowUp && /^\s*(re|fwd?|fw)\s*:/i.test(subj)) {
+    add('error', 'fake_reply', 'A first email can’t start with “Re:” or “Fwd:”. It’s misleading (Spam Act) and a spam signal.');
+  }
+  if (templateMode) {
+    for (const t of listMergeTags(`${subj}\n${body}`)) {
+      if (t.key === 'first_name' && !t.hasFallback) {
+        add('warn', 'first_name_fallback', 'Most leads have a generic inbox (hello@, pr@). Use {{first_name|there}} so every email reads naturally.');
+      }
+    }
+  }
+
+  // ---- Subject line
+  if (subj.length > 70) add('warn', 'long_subject', 'Subject is long. 3–7 words reads like a personal email.');
+  if (/[!?]{2,}|!/.test(subj)) add('warn', 'subject_punctuation', 'Avoid exclamation marks in the subject.');
+  const capsWords = (`${subj} ${ownText}`.match(/\b[A-Z]{4,}\b/g) || []).filter((w) => !['HUMAN', 'STUDIOS', 'NSW', 'CBD', 'ASAP', 'NYFW', 'AFW', 'RSVP'].includes(w));
+  if (capsWords.length >= 2) add('warn', 'caps', `Avoid ALL-CAPS words (${capsWords.slice(0, 3).join(', ')}).`);
+  if (/\$\d|\d+\s?%|\bAUD\b/.test(subj)) add('warn', 'subject_money', 'Prices or percentages in the subject look promotional.');
+
+  // ---- Wording
+  const phraseText = lower.replace(/feel free|free to|free time|cruelty[- ]free|paraben[- ]free|plastic[- ]free/g, ' ');
+  const hits = SPAM_PHRASES.filter((p) => new RegExp(`(^|[^a-z])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`, 'i').test(phraseText));
+  if (hits.length) add('warn', 'spam_words', `Marketing-style phrases: ${hits.slice(0, 5).map((h) => `“${h}”`).join(', ')}. Say it the way you’d say it in person.`);
+  if ((ownText.match(/!/g) || []).length > 2) add('warn', 'exclamations', 'Too many exclamation marks.');
+
+  // ---- Links
+  const links = ownText.match(/https?:\/\/[^\s)>\]]+|www\.[^\s)>\]]+/gi) || [];
+  if (links.some((l) => SHORTENERS.test(l))) add('error', 'shortener', 'Link shorteners (bit.ly etc.) are a strong spam signal. Use the full link.');
+  if (links.length > 2) add('warn', 'many_links', `${links.length} links. One link (or none) in a first email is best for the Primary inbox.`);
+  else if (links.length === 2 && !isFollowUp) add('info', 'two_links', 'Two links is fine, but one is better for a first email.');
+  if (links.some((l) => /[?&]utm_/i.test(l))) add('info', 'utm', 'Tracking parameters (utm_) make links look like marketing.');
+
+  // ---- Length
+  const words = countWords(ownText);
+  if (words > 220) add('warn', 'long', `${words} words. Short emails (50–150 words) get more replies and land in Primary more often.`);
+  else if (words > 0 && words < 25 && !isFollowUp) add('info', 'short', 'Very short. Make sure it says who you are and why you’re writing.');
+
+  // ---- Format
+  if (format === 'html') {
+    add('info', 'html', 'Designed (HTML) emails are more likely to land in Gmail’s Promotions tab. Plain text is recommended.');
+    if (/<img/i.test(html || '')) add('warn', 'images', 'Images in a cold email push it towards Promotions/spam.');
+  }
+
+  const penalty = issues.reduce((s, i) => s + ({ error: 30, warn: 8, info: 2 }[i.level] || 0), 0);
+  const score = Math.max(0, 100 - penalty);
+  const level = issues.some((i) => i.level === 'error') ? 'risky' : (score >= 85 ? 'good' : (score >= 65 ? 'ok' : 'risky'));
+  return { score, level, issues };
+}

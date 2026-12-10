@@ -1,0 +1,207 @@
+// Decides whether one crawled website is a lead worth keeping, and builds the lead record.
+import { VERTICALS } from './taxonomy.js';
+import { assessSydney, canonicalSuburb } from './sydney.js';
+import { classifyVertical, luxurySignals, scoreLead } from './score.js';
+import { isLuxuryHouse, isMassMarket, rootDomain } from './filters.js';
+import { verifyEmail } from '../email/verify.js';
+import { cleanCompanyName } from '../utils/text.js';
+
+const CONCEPT_TEXT_RE = /\b(concept store|multi-?brand|curated (selection|edit|mix) of|brands we (stock|carry)|our brands|designers we stock|stockist of|independent designers from|shop by designer|shop by brand)\b/i;
+
+export class Rejection extends Error {
+  constructor(reason, detail) {
+    super(detail || reason);
+    this.reason = reason;
+    this.detail = detail || null;
+  }
+}
+
+function leadTypeFor({ vertical, domain, name, crawl, candidate, text }) {
+  if (vertical === 'gov_civic') return 'civic';
+  if (isLuxuryHouse({ domain, name })) return 'luxury_house';
+  if (crawl.multiBrand) return 'concept_store';
+  if (candidate.leadTypeHint === 'concept_store' && CONCEPT_TEXT_RE.test(text)) return 'concept_store';
+  if (CONCEPT_TEXT_RE.test(text) && (crawl.topVendors?.length || 0) >= 3) return 'concept_store';
+  return 'indie_brand';
+}
+
+/**
+ * Throws Rejection when the site doesn't qualify. `opts`:
+ *  job (verticals, lead_types, min_score, require_email, strict_hq), suppressed(email) -> bool,
+ *  skipNoSolicit, checkMx
+ */
+export async function evaluateCrawl(candidate, crawl, opts) {
+  const { job } = opts;
+  const domain = rootDomain(crawl.domain);
+  if (isMassMarket(crawl.domain)) throw new Rejection('mass_market');
+
+  const text = `${crawl.classifyText} ${candidate.maps?.category || ''} ${candidate.category || ''}`;
+  const name = cleanCompanyName(
+    (['google_places', 'serpapi_maps', 'osm', 'starter'].includes(candidate.source) && candidate.name) || crawl.name || candidate.name || domain,
+  );
+
+  // ---- Vertical: what the site is actually about (the search that found it is only a hint).
+  const { vertical: guessed, scores } = classifyVertical(text, candidate.vertical);
+  const raw = (v) => (scores[v] || 0) - (v === candidate.vertical ? 2 : 0);
+  let vertical = guessed;
+  const allowed = job.verticals?.length ? job.verticals : Object.keys(VERTICALS);
+  if (!allowed.includes(vertical)) {
+    const alt = allowed.filter((v) => raw(v) >= 1).sort((a, b) => raw(b) - raw(a))[0];
+    if (!alt) throw new Rejection('off_vertical', `looks like ${VERTICALS[vertical]?.label || 'something else'}`);
+    vertical = alt;
+  }
+  if (raw(vertical) < 1 && !candidate.seededSydney && candidate.source !== 'manual') {
+    throw new Rejection('off_vertical', 'no sign of the selected sectors on the site');
+  }
+
+  // ---- Luxury / mass-market positioning
+  const lux = luxurySignals(text);
+  const luxuryHouse = isLuxuryHouse({ domain: crawl.domain, name });
+  if (lux.mass.length >= 2 && !lux.luxury.length && !luxuryHouse) throw new Rejection('mass_market', `discount language: ${lux.mass.slice(0, 2).join(', ')}`);
+
+  // ---- Sydney: must be somewhere we can meet them.
+  const maps = candidate.maps || null;
+  const syd = assessSydney({
+    shopifyMeta: crawl.shopify?.meta,
+    structuredAddresses: crawl.structuredAddresses,
+    textAddresses: crawl.textAddresses,
+    storeAddresses: crawl.storeAddresses,
+    statement: crawl.statement,
+    otherCity: crawl.otherCity,
+    ignoreOtherCity: luxuryHouse,
+    sydneyPhone: crawl.sydneyPhone || /^\(02\) [789]/.test(maps?.phone || ''),
+    sydneyMentions: crawl.sydneyMentions,
+    mapsInSydney: Boolean(maps?.inSydney),
+    mapsAddress: maps?.address,
+    mapsSuburb: maps?.suburb ? canonicalSuburb(maps.suburb) || maps.suburb : null,
+    mapsPostcode: maps?.postcode,
+    seededSydney: candidate.seededSydney,
+  });
+  if (syd.confidence === 'low') throw new Rejection('not_sydney', syd.evidence.find((e) => /outside|Says/.test(e)) || 'no Sydney address, studio or store found');
+  if (job.strict_hq && syd.confidence !== 'high') throw new Rejection('not_sydney_hq', 'Sydney presence but no head office/studio evidence');
+
+  // ---- Lead type
+  const leadType = leadTypeFor({ vertical, domain: crawl.domain, name, crawl, candidate, text });
+  if (job.lead_types?.length && !job.lead_types.includes(leadType)) {
+    // Civic organisations come from the Government & civic sector; don't drop them for a type filter.
+    if (!(leadType === 'civic' && allowed.includes('gov_civic'))) throw new Rejection('off_type', `classified as ${leadType.replace('_', ' ')}`);
+  }
+
+  // ---- Spam Act: published "no unsolicited email" notices withdraw inferred consent.
+  if (crawl.noSolicit && opts.skipNoSolicit) throw new Rejection('no_solicit', crawl.noSolicit.slice(0, 120));
+
+  // ---- Contact email: best-ranked address at the brand that isn't suppressed and accepts mail.
+  let primary = null;
+  let suppressedHit = false;
+  for (const e of crawl.emails) {
+    if (e.role === 'third_party') continue;
+    if (opts.suppressed?.(e.email)) { suppressedHit = true; continue; }
+    let status = 'unchecked';
+    if (opts.checkMx !== false) {
+      // eslint-disable-next-line no-await-in-loop
+      const v = await verifyEmail(e.email);
+      if (v.status === 'invalid' || v.status === 'no_mx') continue;
+      status = v.status === 'ok' ? 'mx_ok' : 'unchecked';
+    }
+    primary = { ...e, status };
+    break;
+  }
+  if (!primary && job.require_email !== false) {
+    throw new Rejection(suppressedHit ? 'suppressed' : 'no_email', crawl.contactFormUrl ? 'contact form only' : 'no public email');
+  }
+
+  const scored = scoreLead({
+    primaryEmail: primary,
+    sydney: syd.confidence,
+    vertical,
+    domain: crawl.domain,
+    name,
+    category: maps?.category || candidate.category,
+    priceMedian: crawl.priceMedian,
+    priceLevel: maps?.priceLevel,
+    lux,
+    luxuryHouse,
+    instagram: crawl.socials?.instagram,
+    rating: maps?.rating,
+    ratingCount: maps?.ratingCount,
+    productsCount: crawl.productsCount,
+    description: crawl.description,
+    platform: crawl.platform,
+    noSolicit: Boolean(crawl.noSolicit),
+  });
+  if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`);
+
+  const phone = maps?.phone || crawl.phones.find((p) => /^\(02\)/.test(p)) || crawl.phones[0] || null;
+  const hqAddress = crawl.structuredAddresses?.[0] || crawl.textAddresses?.[0] || null;
+  const address = maps?.address
+    || (hqAddress ? (hqAddress.raw || [hqAddress.street, hqAddress.suburb, hqAddress.state, hqAddress.postcode].filter(Boolean).join(', ')) : null);
+
+  return {
+    company: name,
+    domain,
+    website_url: crawl.url,
+    contact_url: crawl.contactUrl,
+    contact_form_url: crawl.contactFormUrl,
+    vertical,
+    lead_type: leadType,
+    category: maps?.category || candidate.category || VERTICALS[vertical]?.label || null,
+    description: crawl.description || null,
+    email: primary?.email || null,
+    email_role: primary?.role || null,
+    email_source_url: primary?.source_url || null,
+    email_status: primary?.status || null,
+    emails: crawl.emails.slice(0, 8).map((e) => ({ email: e.email, role: e.role, source_url: e.source_url })),
+    contact_name: primary?.contactName || null,
+    first_name: primary?.firstName || null,
+    phone,
+    address,
+    suburb: syd.suburb || maps?.suburb || null,
+    postcode: syd.postcode || maps?.postcode || null,
+    state: 'NSW',
+    city: 'Sydney',
+    lat: Number.isFinite(maps?.lat) ? maps.lat : null,
+    lng: Number.isFinite(maps?.lng) ? maps.lng : null,
+    sydney_confidence: syd.confidence,
+    sydney_evidence: syd.evidence.join('; '),
+    instagram: crawl.socials?.instagram || null,
+    linkedin: crawl.socials?.linkedin || null,
+    tiktok: crawl.socials?.tiktok || null,
+    facebook: crawl.socials?.facebook || null,
+    platform: crawl.platform || null,
+    abn: crawl.abn || null,
+    vendors: crawl.topVendors || [],
+    price_median: crawl.priceMedian ? Math.round(crawl.priceMedian) : null,
+    price_level: maps?.priceLevel || null,
+    rating: maps?.rating ?? null,
+    rating_count: maps?.ratingCount ?? null,
+    products_count: crawl.productsCount || null,
+    quality_score: scored.score,
+    tier: scored.tier,
+    signals: scored.signals,
+    no_solicit: Boolean(crawl.noSolicit),
+    no_solicit_evidence: crawl.noSolicit || null,
+    source: candidate.source,
+    source_url: candidate.sourceUrl || null,
+  };
+}
+
+export const LEAD_COLUMNS = [
+  'company', 'domain', 'website_url', 'contact_url', 'contact_form_url', 'vertical', 'lead_type', 'category',
+  'description', 'email', 'email_role', 'email_source_url', 'email_status', 'emails', 'contact_name', 'first_name',
+  'phone', 'address', 'suburb', 'postcode', 'state', 'city', 'lat', 'lng', 'sydney_confidence', 'sydney_evidence',
+  'instagram', 'linkedin', 'tiktok', 'facebook', 'platform', 'abn', 'vendors', 'price_median', 'price_level',
+  'rating', 'rating_count', 'products_count', 'quality_score', 'tier', 'signals', 'no_solicit',
+  'no_solicit_evidence', 'source', 'source_url', 'scrape_job_id',
+];
+
+/** Inserts a lead; returns its id, or null if another lead already has this domain. */
+export async function insertLead(db, lead) {
+  const cols = LEAD_COLUMNS.filter((c) => lead[c] !== undefined);
+  const vals = cols.map((c) => (['emails', 'signals'].includes(c) ? JSON.stringify(lead[c] ?? []) : lead[c]));
+  const { rows } = await db.query(
+    `INSERT INTO leads (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})
+     ON CONFLICT (domain) WHERE domain IS NOT NULL DO NOTHING RETURNING id`,
+    vals,
+  );
+  return rows[0]?.id || null;
+}

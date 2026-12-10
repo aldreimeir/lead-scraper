@@ -1,0 +1,203 @@
+// Gmail connection (OAuth walkthrough), domain DNS check, sending controls and the replies inbox.
+import { Router } from 'express';
+import { config, publicBaseUrl } from '../config.js';
+import { query, one } from '../db.js';
+import { makeToken, readToken, randomId } from '../crypto.js';
+import { getSettings, updateSettings, getState, setState } from '../settings.js';
+import {
+  connectionStatus, getOAuthClient, saveOAuthClient, clearOAuthClient, authUrl, exchangeCode, completeConnection,
+  disconnect, getAccount, sendRaw,
+} from '../email/gmail.js';
+import { checkSenderDomain } from '../email/dns.js';
+import { buildMime, makeMessageId } from '../email/mime.js';
+import { senderStatus, senderIdentity } from '../email/sender.js';
+import { syncInbox } from '../email/inbox.js';
+
+const OAUTH_COOKIE = 'hs_oauth';
+const redirectUriFor = (req) => `${publicBaseUrl(req)}/api/gmail/oauth/callback`;
+
+// ---------------------------------------------------------------------------
+// Public: Google redirects the browser here after consent. Protected by a signed
+// state token bound to a short-lived cookie (standard OAuth CSRF protection).
+// ---------------------------------------------------------------------------
+export const gmailPublic = Router();
+
+gmailPublic.get('/gmail/oauth/callback', async (req, res) => {
+  const back = (params) => res.redirect(`/settings/email?${new URLSearchParams(params)}`);
+  const nonce = req.cookies?.[OAUTH_COOKIE];
+  res.clearCookie(OAUTH_COOKIE, { path: '/api/gmail' });
+  const state = readToken(String(req.query.state || ''), 'gmail_oauth');
+  if (!state?.n || !nonce || state.n !== nonce) {
+    return back({ gmail: 'error', message: 'The sign-in link expired or was opened in another browser. Click “Connect Gmail” again.' });
+  }
+  if (req.query.error) {
+    const msg = req.query.error === 'access_denied'
+      ? 'Google sign-in was cancelled, or this Google account isn’t allowed to use the app (check the consent screen is set to “Internal”).'
+      : `Google returned: ${req.query.error}`;
+    return back({ gmail: 'error', message: msg });
+  }
+  try {
+    const tokens = await exchangeCode(String(req.query.code || ''), redirectUriFor(req));
+    const granted = String(tokens.scope || '');
+    if (!granted.includes('gmail.send')) {
+      return back({ gmail: 'error', message: 'Gmail permission wasn’t granted. Connect again and tick every permission box on Google’s screen.' });
+    }
+    const account = await completeConnection(tokens);
+    // Clear an old "reconnect Gmail" auto-pause now that access works again.
+    const settings = await getSettings({ fresh: true });
+    if (/Gmail access stopped working/.test(settings.sending.auto_paused_reason || '')) {
+      await updateSettings({ sending: { paused: false, auto_paused_reason: '' } });
+    }
+    syncInbox().catch(() => {});
+    return back({ gmail: 'connected', email: account.email });
+  } catch (err) {
+    return back({ gmail: 'error', message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Authenticated API
+// ---------------------------------------------------------------------------
+const r = Router();
+r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+
+r.get('/gmail/status', async (req, res) => {
+  const status = await connectionStatus();
+  const base = publicBaseUrl(req);
+  res.json({
+    ...status,
+    expectedDomain: config.sender.domain,
+    redirectUri: redirectUriFor(req),
+    origin: base,
+    publicBaseUrlSet: Boolean(config.publicBaseUrl),
+    httpsOk: /^https:\/\//.test(base),
+    clientFromEnv: Boolean(config.google.clientId && config.google.clientSecret),
+  });
+});
+
+r.post('/gmail/client', async (req, res) => {
+  if (config.google.clientId && config.google.clientSecret) {
+    return res.status(400).json({ message: 'The OAuth client is set with GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET on the server. Change it there.' });
+  }
+  try {
+    await saveOAuthClient(req.body?.client_id, req.body?.client_secret);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(err.status || 400).json({ message: err.message });
+  }
+});
+
+r.delete('/gmail/client', async (_req, res) => {
+  await clearOAuthClient();
+  res.json({ ok: true });
+});
+
+r.post('/gmail/connect', async (req, res) => {
+  const client = await getOAuthClient();
+  if (!client) return res.status(400).json({ message: 'Add the OAuth Client ID and secret first (step 5).' });
+  const nonce = randomId(18);
+  res.cookie(OAUTH_COOKIE, nonce, {
+    httpOnly: true, sameSite: 'lax', secure: config.isProd, maxAge: 15 * 60 * 1000, path: '/api/gmail',
+  });
+  const state = makeToken({ n: nonce }, 'gmail_oauth', 15 * 60);
+  res.json({ url: authUrl({ clientId: client.clientId, redirectUri: redirectUriFor(req), state }) });
+});
+
+r.post('/gmail/disconnect', async (_req, res) => {
+  await disconnect();
+  res.json({ ok: true });
+});
+
+r.post('/gmail/test', async (req, res) => {
+  const account = await getAccount();
+  if (!account?.refresh_token_enc || account.status !== 'connected') return res.status(400).json({ message: 'Connect Gmail first.' });
+  const to = String(req.body?.to || account.email).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ message: 'Enter a valid email address.' });
+  const settings = await getSettings();
+  const sender = senderIdentity(settings, account);
+  const text = [
+    'Hi,',
+    '',
+    `This is a test from the Human Studios outreach app. It was sent through the Gmail API as ${sender.email}, exactly like campaign emails.`,
+    '',
+    'If it landed in your Primary inbox, the connection is working. In Gmail, open the message, click the three dots and "Show original" to confirm SPF, DKIM and DMARC all say PASS.',
+    '',
+    '-- ',
+    settings.sender.signature || sender.name,
+  ].join('\n');
+  try {
+    const raw = await buildMime({
+      from: { name: sender.name, address: sender.email }, to, subject: 'Gmail connection test',
+      text, messageId: makeMessageId(sender.email.split('@')[1]),
+    });
+    const sent = await sendRaw(raw);
+    await query(
+      `INSERT INTO messages (direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
+       VALUES ('out', 'test', $1, $2, 'Gmail connection test', $3, $4, $5, $6)`,
+      [to, sender.email, text.slice(0, 300), sent.id, sent.threadId, sent.messageId],
+    );
+    res.json({ ok: true, to });
+  } catch (err) {
+    res.status(err.status && err.status < 500 ? 400 : 502).json({ message: err.message });
+  }
+});
+
+r.get('/gmail/dns', async (req, res) => {
+  const cached = await getState('dns_check');
+  const fresh = req.query.fresh === '1';
+  if (!fresh && cached?.checkedAt && Date.now() - new Date(cached.checkedAt).getTime() < 30 * 60 * 1000) return res.json(cached);
+  const result = await checkSenderDomain(config.sender.domain);
+  await setState('dns_check', result);
+  res.json(result);
+});
+
+// ---------------------------------------------------------------------------
+// Sending controls
+// ---------------------------------------------------------------------------
+r.get('/sending/status', async (_req, res) => res.json(await senderStatus()));
+
+r.post('/sending/pause', async (_req, res) => {
+  await updateSettings({ sending: { paused: true } });
+  res.json(await senderStatus());
+});
+
+r.post('/sending/resume', async (_req, res) => {
+  await updateSettings({ sending: { paused: false, auto_paused_reason: '' } });
+  res.json(await senderStatus());
+});
+
+// ---------------------------------------------------------------------------
+// Replies inbox (replies, bounces, unsubscribes and auto-replies found by inbox sync)
+// ---------------------------------------------------------------------------
+r.get('/replies', async (req, res) => {
+  const where = [`m.direction = 'in'`];
+  const params = [];
+  const kinds = String(req.query.kind || '').split(',').filter(Boolean);
+  if (kinds.length) { params.push(kinds); where.push(`m.kind = ANY($${params.length})`); }
+  if (req.query.handled === 'false') where.push('m.handled = FALSE');
+  const { rows } = await query(
+    `SELECT m.*, l.company, l.domain, l.suburb, l.vertical, c.name AS campaign_name
+     FROM messages m LEFT JOIN leads l ON l.id = m.lead_id LEFT JOIN campaigns c ON c.id = m.campaign_id
+     WHERE ${where.join(' AND ')} ORDER BY m.created_at DESC LIMIT 300`,
+    params,
+  );
+  const { rows: counts } = await query(
+    `SELECT kind, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE NOT handled)::int AS unhandled
+     FROM messages WHERE direction = 'in' GROUP BY kind`,
+  );
+  const account = await getAccount();
+  res.json({ replies: rows, counts, lastSyncAt: account?.last_sync_at || null });
+});
+
+r.post('/replies/:id/handled', async (req, res) => {
+  await query(`UPDATE messages SET handled = $2 WHERE id = $1 AND direction = 'in'`, [req.params.id, req.body?.handled !== false]);
+  res.json({ ok: true });
+});
+
+r.post('/inbox/sync', async (_req, res) => {
+  const result = await syncInbox();
+  if (result.error) return res.status(502).json({ message: result.error });
+  res.json(result);
+});
+
+export default r;

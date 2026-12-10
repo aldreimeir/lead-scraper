@@ -1,0 +1,79 @@
+import crypto from 'node:crypto';
+import { config } from './config.js';
+
+let warned = false;
+function baseSecret() {
+  if (config.sessionSecret) return config.sessionSecret;
+  if (!warned) {
+    console.warn('[security] SESSION_SECRET is not set: using an insecure development secret.');
+    warned = true;
+  }
+  return 'dev-only-insecure-secret-change-me';
+}
+
+export function hmac(data, purpose = 'sig') {
+  return crypto.createHmac('sha256', `${purpose}:${baseSecret()}`).update(String(data)).digest();
+}
+
+export function sign(data, purpose) {
+  return hmac(data, purpose).toString('base64url');
+}
+
+export function safeEqual(a, b) {
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+// ---- Signed, expiring tokens (sessions, OAuth state) -----------------------
+
+export function makeToken(payload, purpose, ttlSeconds) {
+  const body = { ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+  const b64 = Buffer.from(JSON.stringify(body)).toString('base64url');
+  return `${b64}.${sign(b64, purpose)}`;
+}
+
+export function readToken(token, purpose) {
+  if (!token || typeof token !== 'string') return null;
+  const [b64, sig] = token.split('.');
+  if (!b64 || !sig || !safeEqual(sig, sign(b64, purpose))) return null;
+  try {
+    const body = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+    if (!body.exp || body.exp < Date.now() / 1000) return null;
+    return body;
+  } catch {
+    return null;
+  }
+}
+
+// ---- Encryption at rest for OAuth refresh tokens and client secrets -------
+
+function encKey() {
+  const material = config.encryptionKey || baseSecret();
+  return crypto.createHash('sha256').update(`enc:${material}`).digest();
+}
+
+export function encrypt(plain) {
+  if (plain == null || plain === '') return null;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encKey(), iv);
+  const ct = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${ct.toString('base64url')}`;
+}
+
+export function decrypt(blob) {
+  if (!blob) return null;
+  const [v, iv, tag, ct] = String(blob).split('.');
+  if (v !== 'v1' || !iv || !tag || !ct) return null;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encKey(), Buffer.from(iv, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(ct, 'base64url')), decipher.final()]).toString('utf8');
+  } catch {
+    return null; // wrong key (SESSION_SECRET changed) or tampered
+  }
+}
+
+export const randomId = (bytes = 16) => crypto.randomBytes(bytes).toString('base64url');

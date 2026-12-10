@@ -1,0 +1,226 @@
+-- Human Studios Outreach schema. Idempotent: safe to run on every boot.
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Single connected Gmail / Google Workspace mailbox.
+CREATE TABLE IF NOT EXISTS gmail_account (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  email TEXT,
+  display_name TEXT,
+  refresh_token_enc TEXT,
+  access_token_enc TEXT,
+  access_token_expires_at TIMESTAMPTZ,
+  scopes TEXT,
+  history_id TEXT,
+  connected_at TIMESTAMPTZ,
+  last_sync_at TIMESTAMPTZ,
+  status TEXT NOT NULL DEFAULT 'disconnected', -- connected | error | disconnected
+  last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS scrape_jobs (
+  id SERIAL PRIMARY KEY,
+  verticals TEXT[] NOT NULL DEFAULT '{}',
+  lead_types TEXT[] NOT NULL DEFAULT '{}',
+  areas TEXT[] NOT NULL DEFAULT '{}',
+  keywords TEXT,
+  seed_urls TEXT[] NOT NULL DEFAULT '{}',
+  sources TEXT[] NOT NULL DEFAULT '{}',
+  target_count INTEGER NOT NULL DEFAULT 50,
+  min_score INTEGER NOT NULL DEFAULT 40,
+  require_email BOOLEAN NOT NULL DEFAULT TRUE,
+  strict_hq BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL DEFAULT 'queued', -- queued | running | done | failed | cancelled
+  stage TEXT,
+  discovered INTEGER NOT NULL DEFAULT 0,
+  crawled INTEGER NOT NULL DEFAULT 0,
+  qualified INTEGER NOT NULL DEFAULT 0,
+  emails_found INTEGER NOT NULL DEFAULT 0,
+  rejected INTEGER NOT NULL DEFAULT 0,
+  duplicates INTEGER NOT NULL DEFAULT 0,
+  source_stats JSONB NOT NULL DEFAULT '{}'::JSONB,
+  reject_stats JSONB NOT NULL DEFAULT '{}'::JSONB,
+  log JSONB NOT NULL DEFAULT '[]'::JSONB,
+  error TEXT,
+  schedule TEXT, -- NULL | daily | weekly
+  parent_id INTEGER, -- scheduled runs point at the job that holds the schedule
+  next_run_at TIMESTAMPTZ,
+  last_run_at TIMESTAMPTZ,
+  cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_scrape_jobs_status ON scrape_jobs(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_scrape_jobs_schedule ON scrape_jobs(schedule, next_run_at);
+
+CREATE TABLE IF NOT EXISTS leads (
+  id SERIAL PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  company TEXT NOT NULL,
+  domain TEXT,
+  website_url TEXT,
+  contact_url TEXT,
+  contact_form_url TEXT,
+  vertical TEXT,
+  lead_type TEXT,
+  category TEXT,
+  description TEXT,
+  email TEXT,
+  email_role TEXT,
+  email_source_url TEXT,
+  email_status TEXT, -- mx_ok | no_mx | unchecked
+  emails JSONB NOT NULL DEFAULT '[]'::JSONB,
+  contact_name TEXT,
+  first_name TEXT,
+  phone TEXT,
+  address TEXT,
+  suburb TEXT,
+  postcode TEXT,
+  state TEXT,
+  city TEXT,
+  country TEXT NOT NULL DEFAULT 'Australia',
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  sydney_confidence TEXT,
+  sydney_evidence TEXT,
+  instagram TEXT,
+  linkedin TEXT,
+  tiktok TEXT,
+  facebook TEXT,
+  platform TEXT,
+  abn TEXT,
+  vendors TEXT[] NOT NULL DEFAULT '{}',
+  price_median NUMERIC,
+  price_level TEXT,
+  rating NUMERIC,
+  rating_count INTEGER,
+  products_count INTEGER,
+  quality_score INTEGER,
+  tier TEXT,
+  signals JSONB NOT NULL DEFAULT '[]'::JSONB,
+  no_solicit BOOLEAN NOT NULL DEFAULT FALSE,
+  no_solicit_evidence TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',
+  source_url TEXT,
+  scrape_job_id INTEGER REFERENCES scrape_jobs(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'new', -- new | contacted | replied | bounced | unsubscribed
+  last_contacted_at TIMESTAMPTZ,
+  replied_at TIMESTAMPTZ,
+  notes TEXT,
+  personal_line TEXT,
+  tags TEXT[] NOT NULL DEFAULT '{}'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_leads_domain ON leads(domain) WHERE domain IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
+CREATE INDEX IF NOT EXISTS idx_leads_vertical ON leads(vertical);
+CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(quality_score DESC);
+CREATE INDEX IF NOT EXISTS idx_leads_created ON leads(created_at DESC);
+
+-- Remembers every crawled domain so repeat jobs skip known rejects and stay fast.
+CREATE TABLE IF NOT EXISTS domain_cache (
+  domain TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL, -- qualified | rejected | error
+  reason TEXT,
+  data JSONB,
+  crawled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS campaigns (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  format TEXT NOT NULL DEFAULT 'plain', -- plain | html
+  status TEXT NOT NULL DEFAULT 'draft', -- draft | active | paused | completed
+  daily_limit INTEGER,
+  stop_on_reply BOOLEAN NOT NULL DEFAULT TRUE,
+  quote_previous BOOLEAN NOT NULL DEFAULT TRUE,
+  branding JSONB NOT NULL DEFAULT '{}'::JSONB,
+  paused_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_campaigns_status ON campaigns(status);
+
+CREATE TABLE IF NOT EXISTS campaign_steps (
+  id SERIAL PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  step_order INTEGER NOT NULL,
+  delay_days INTEGER NOT NULL DEFAULT 0,
+  subject TEXT NOT NULL DEFAULT '',
+  body_text TEXT NOT NULL DEFAULT '',
+  body_html TEXT NOT NULL DEFAULT '',
+  UNIQUE (campaign_id, step_order)
+);
+
+CREATE TABLE IF NOT EXISTS campaign_leads (
+  id SERIAL PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | in_progress | completed | replied | bounced | unsubscribed | skipped | failed
+  next_step INTEGER NOT NULL DEFAULT 1,
+  next_send_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  thread_id TEXT,
+  first_rfc_message_id TEXT,
+  last_rfc_message_id TEXT,
+  first_subject TEXT,
+  last_body_text TEXT,
+  last_sent_at TIMESTAMPTZ,
+  error TEXT,
+  added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (campaign_id, lead_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cl_due ON campaign_leads(status, next_send_at);
+CREATE INDEX IF NOT EXISTS idx_cl_thread ON campaign_leads(thread_id);
+CREATE INDEX IF NOT EXISTS idx_cl_lead ON campaign_leads(lead_id);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id SERIAL PRIMARY KEY,
+  campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+  campaign_lead_id INTEGER REFERENCES campaign_leads(id) ON DELETE SET NULL,
+  lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL,
+  step_order INTEGER,
+  direction TEXT NOT NULL DEFAULT 'out', -- out | in
+  kind TEXT NOT NULL DEFAULT 'campaign', -- campaign | direct | test | reply | negative | unsubscribe | bounce | soft_bounce | auto_reply
+  to_email TEXT,
+  from_email TEXT,
+  subject TEXT,
+  snippet TEXT,
+  gmail_message_id TEXT,
+  gmail_thread_id TEXT,
+  rfc_message_id TEXT,
+  handled BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_gmail_id ON messages(gmail_message_id) WHERE gmail_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(gmail_thread_id);
+CREATE INDEX IF NOT EXISTS idx_messages_out ON messages(direction, kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_lead ON messages(lead_id);
+
+-- Do-not-contact list: unsubscribes, hard bounces, "not interested" replies, manual blocks.
+CREATE TABLE IF NOT EXISTS suppressions (
+  id SERIAL PRIMARY KEY,
+  email TEXT,
+  domain TEXT,
+  reason TEXT NOT NULL,
+  source TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_suppressions_email ON suppressions(email) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_suppressions_domain ON suppressions(domain) WHERE email IS NULL AND domain IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS mx_cache (
+  domain TEXT PRIMARY KEY,
+  ok BOOLEAN NOT NULL,
+  detail TEXT,
+  checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
