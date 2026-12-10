@@ -70,7 +70,8 @@ r.get('/gmail/status', async (req, res) => {
     redirectUri: redirectUriFor(req),
     origin: base,
     publicBaseUrlSet: Boolean(config.publicBaseUrl),
-    httpsOk: /^https:\/\//.test(base),
+    // Google accepts https redirect addresses, plus plain http on localhost for local testing.
+    httpsOk: /^https:\/\//.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base),
     clientFromEnv: Boolean(config.google.clientId && config.google.clientSecret),
   });
 });

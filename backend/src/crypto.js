@@ -1,14 +1,18 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 
+// Production refuses to start without SESSION_SECRET (see index.js). In local development a random
+// per-process secret is used instead, so sessions simply reset on restart. Never a fixed fallback:
+// a secret that's visible in the source would let anyone forge a login.
+const DEV_SECRET = crypto.randomBytes(32).toString('hex');
 let warned = false;
 function baseSecret() {
   if (config.sessionSecret) return config.sessionSecret;
   if (!warned) {
-    console.warn('[security] SESSION_SECRET is not set: using an insecure development secret.');
+    console.warn('[security] SESSION_SECRET is not set: using a temporary random secret (sessions and links reset on restart).');
     warned = true;
   }
-  return 'dev-only-insecure-secret-change-me';
+  return DEV_SECRET;
 }
 
 export function hmac(data, purpose = 'sig') {

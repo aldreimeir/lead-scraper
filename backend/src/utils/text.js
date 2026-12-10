@@ -82,13 +82,14 @@ export function listMergeTags(template) {
 
 const LEGAL_SUFFIX = /[,\s]+(pty\.?\s*ltd\.?|pty\.?\s*limited|pty|ltd\.?|limited|inc\.?|llc|co\.)\s*$/i;
 const TITLE_NOISE = /\s*[|–—:-]\s*(official\s+(site|website|store|online store)|online\s+store|shop\s+online|home(page)?|welcome).*$/i;
+const OFFICIAL_SUFFIX = /\s+official\s+(site|website|store|online\s+store|online\s+boutique|e-?store)\s*$/i;
 const SMALL_WORDS = new Set(['and', 'of', 'the', 'for', 'de', 'la', 'le', 'du', 'des', 'et', 'by', 'in', 'on', 'at', 'a', 'an']);
 
 // "CAMILLA AND MARC Official Site" -> "Camilla and Marc". Shouty all-caps names read as spam.
 export function cleanCompanyName(name) {
   if (!name) return '';
   let s = decodeEntities(String(name)).replace(/\s+/g, ' ').trim();
-  s = s.replace(TITLE_NOISE, '').replace(LEGAL_SUFFIX, '').trim();
+  s = s.replace(TITLE_NOISE, '').replace(OFFICIAL_SUFFIX, '').replace(LEGAL_SUFFIX, '').trim();
   const letters = s.replace(/[^A-Za-z]/g, '');
   if (letters.length > 4 && letters === letters.toUpperCase()) {
     s = s.toLowerCase().split(' ').map((w, i) => {

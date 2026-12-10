@@ -25,11 +25,27 @@ export function header(headers, name) {
 }
 
 /**
- * input: { from, subject, text (own reply text or snippet), headers: [{name, value}] }
+ * Removes lines of our own outgoing email (e.g. the opt-out sentence) that a mail client quoted without
+ * the usual "On … wrote:" marker, so "reply unsubscribe" in our own footer is never read as an opt-out.
+ */
+function withoutOwnLines(text, ignore = []) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[“”"'’]/g, '').replace(/\s+/g, ' ').trim();
+  const skip = ignore.flatMap((s) => String(s || '').split('\n')).map(norm).filter((s) => s.length >= 12);
+  const instruction = /reply\s+[“"']?unsubscribe[”"']?\s+and\s+(i|we)\s+(won['’]t|will not)/i;
+  return String(text || '').split('\n').filter((line) => {
+    const l = norm(line);
+    if (!l) return true;
+    if (instruction.test(line)) return false;
+    return !skip.some((s) => l === s || (l.length >= 24 && s.includes(l)));
+  }).join('\n');
+}
+
+/**
+ * input: { from, subject, text (own reply text or snippet), headers: [{name, value}], ignore: [our own lines] }
  * Returns { kind: 'bounce'|'soft_bounce'|'auto_reply'|'unsubscribe'|'negative'|'reply', failedRecipients: [] }
  */
-export function classifyIncoming({ from = '', subject = '', text = '', headers = [] }) {
-  const own = ownReplyText(text);
+export function classifyIncoming({ from = '', subject = '', text = '', headers = [], ignore = [] }) {
+  const own = withoutOwnLines(ownReplyText(text), ignore);
   const failed = header(headers, 'X-Failed-Recipients').split(/[,\s]+/).map((e) => e.trim().toLowerCase()).filter((e) => e.includes('@'));
   const contentType = header(headers, 'Content-Type');
   const isDsn = /report-type=delivery-status/i.test(contentType);

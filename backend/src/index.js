@@ -95,7 +95,7 @@ export function createApp() {
       if (/\/assets\//.test(file)) res.set('Cache-Control', 'public, max-age=31536000, immutable');
     } }));
     app.use((req, res, next) => {
-      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      if (!['GET', 'HEAD'].includes(req.method) || req.path.startsWith('/api/')) return next();
       res.set('Cache-Control', 'no-cache');
       return res.sendFile(path.join(distDir, 'index.html'));
     });
@@ -114,6 +114,18 @@ export function createApp() {
   return app;
 }
 
+// Settings the app must never run without once it's on the internet.
+function fatalConfigProblems() {
+  if (!config.isProd) return [];
+  const problems = [];
+  if (!config.databaseUrl) problems.push('DATABASE_URL is not set.');
+  if (String(config.sessionSecret).length < 24) problems.push('SESSION_SECRET must be a random value of at least 24 characters (e.g. `openssl rand -hex 32`).');
+  if (String(config.encryptionKey).length < 24) problems.push('ENCRYPTION_KEY must be a random value of at least 24 characters, different from SESSION_SECRET.');
+  if (config.encryptionKey && config.encryptionKey === config.sessionSecret) problems.push('ENCRYPTION_KEY must be different from SESSION_SECRET.');
+  if (String(config.auth.password).length < 10) problems.push('AUTH_PASSWORD must be at least 10 characters: this app can send email as your domain.');
+  return problems;
+}
+
 function checkConfig() {
   const warnings = [];
   if (!config.databaseUrl) warnings.push('DATABASE_URL is not set.');
@@ -126,6 +138,12 @@ function checkConfig() {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  const fatal = fatalConfigProblems();
+  if (fatal.length) {
+    for (const f of fatal) console.error(`[config] ${f}`);
+    console.error('[config] Refusing to start. Add the missing variables (see .env.example and the README), then redeploy.');
+    process.exit(1);
+  }
   checkConfig();
   const app = createApp();
   const server = app.listen(config.port, () => {

@@ -11,7 +11,8 @@
     "start": "node src/migrate.js && node src/index.js",
     "dev": "node --watch src/index.js",
     "migrate": "node src/migrate.js",
-    "test": "node --test test/"
+    "test": "node --test test/unit.test.js test/integration.test.js",
+    "test:unit": "node --test test/unit.test.js"
   },
   "dependencies": {
     "cheerio": "^1.2.0",

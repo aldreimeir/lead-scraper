@@ -64,7 +64,7 @@ export async function checkSenderDomain(domain, resolver = defaultResolver) {
     const txt = await resolver.txt(d);
     const spf = txt.filter((t) => /^v=spf1\b/i.test(t.trim()));
     if (!spf.length) {
-      add('spf', 'SPF', 'fail', '—', 'No SPF record: receivers can’t confirm Google is allowed to send for humanstudios.co.', `Add a TXT record on ${d}: v=spf1 include:_spf.google.com ~all`);
+      add('spf', 'SPF', 'fail', '—', `No SPF record: receivers can’t confirm Google is allowed to send for ${d}.`, `Add a TXT record on ${d}: v=spf1 include:_spf.google.com ~all`);
     } else if (spf.length > 1) {
       add('spf', 'SPF', 'fail', spf.join(' | '), 'More than one SPF record. Receivers treat this as a failure.', 'Merge them into one TXT record that starts with v=spf1 and includes include:_spf.google.com.');
     } else if (!/include:_spf\.google\.com/i.test(spf[0])) {
@@ -98,7 +98,7 @@ export async function checkSenderDomain(domain, resolver = defaultResolver) {
     const dm = (await resolver.txt(`_dmarc.${d}`)).find((t) => /^v=DMARC1/i.test(t.trim()));
     if (!dm) {
       add('dmarc', 'DMARC', 'fail', '—', 'No DMARC record. Gmail and Yahoo expect one, and its absence hurts inbox placement.',
-        `Add a TXT record on _dmarc.${d}: v=DMARC1; p=none; rua=mailto:${'hello'}@${d}; adkim=r; aspf=r — move to p=quarantine once DKIM and SPF pass.`);
+        `Add a TXT record on _dmarc.${d}: v=DMARC1; p=none; rua=mailto:hello@${d}; adkim=r; aspf=r — move to p=quarantine once DKIM and SPF pass.`);
     } else {
       const p = /;\s*p=(\w+)/i.exec(`;${dm}`)?.[1]?.toLowerCase();
       if (p === 'none') add('dmarc', 'DMARC', 'pass', dm, 'DMARC is published (monitoring mode). Fine to send; consider p=quarantine later.');

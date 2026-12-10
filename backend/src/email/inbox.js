@@ -8,6 +8,7 @@ import {
 import { classifyIncoming, ownReplyText, plainTextFromPayload, header } from './classify.js';
 import { addSuppression } from './suppress.js';
 import { unsubscribeEmail } from './unsubscribe.js';
+import { getSettings } from '../settings.js';
 
 const addrOf = (v) => (String(v || '').match(/<([^>]+)>/)?.[1] || String(v || '').trim()).toLowerCase();
 
@@ -51,7 +52,8 @@ export async function processIncoming(gmailId, account) {
   if (fromEmail === String(account.email).toLowerCase()) return null;
   const subject = header(headers, 'Subject');
   const body = plainTextFromPayload(msg.payload) || msg.snippet || '';
-  const result = classifyIncoming({ from, subject, text: body, headers });
+  const settings = await getSettings();
+  const result = classifyIncoming({ from, subject, text: body, headers, ignore: [settings.compliance?.opt_out_text, settings.sender?.signature] });
 
   const cl = await findCampaignLead({ threadId: msg.threadId, fromEmail, failedRecipients: result.failedRecipients, bodyText: ['bounce', 'soft_bounce'].includes(result.kind) ? body : '' });
   const lead = cl ? await one('SELECT * FROM leads WHERE id = $1', [cl.lead_id]) : await findLeadByEmail(fromEmail);

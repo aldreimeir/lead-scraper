@@ -13,6 +13,10 @@ function tooManyAttempts(ip) {
   return list.length >= 8;
 }
 function recordAttempt(ip) {
+  if (attempts.size > 5000) { // forget stale IPs so the map can't grow without bound
+    const now = Date.now();
+    for (const [k, v] of attempts) if (!v.some((t) => now - t < 10 * 60 * 1000)) attempts.delete(k);
+  }
   const list = attempts.get(ip) || [];
   list.push(Date.now());
   attempts.set(ip, list);

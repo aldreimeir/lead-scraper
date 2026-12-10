@@ -1,0 +1,17 @@
+{
+  "name": "human-studios-outreach",
+  "private": true,
+  "description": "Sydney luxury, lifestyle, tech and civic lead finder with plain-text Gmail outreach from hello@humanstudios.co",
+  "scripts": {
+    "setup": "npm --prefix backend install && npm --prefix frontend install",
+    "migrate": "npm --prefix backend run migrate",
+    "dev:api": "npm --prefix backend run dev",
+    "dev:web": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "start": "npm --prefix backend start",
+    "test": "npm --prefix backend test"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

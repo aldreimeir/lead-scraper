@@ -200,8 +200,19 @@ r.post('/campaigns/:id/pause', async (req, res) => {
   res.json({ ok: true });
 });
 
-async function previewFor(campaign, stepOrder, leadId) {
-  const step = await one('SELECT * FROM campaign_steps WHERE campaign_id = $1 AND step_order = $2', [campaign.id, stepOrder]);
+/**
+ * Renders one email of the sequence for one lead. `draft` lets the editor preview unsaved
+ * changes: { format, quote_previous, steps: [{ subject, body_text, body_html, delay_days }] }.
+ */
+async function previewFor(campaign, stepOrder, leadId, draft = null) {
+  const saved = (await query('SELECT * FROM campaign_steps WHERE campaign_id = $1 ORDER BY step_order', [campaign.id])).rows;
+  const steps = Array.isArray(draft?.steps) && draft.steps.length ? cleanSteps(draft.steps) : saved;
+  const camp = {
+    ...campaign,
+    ...(draft?.format ? { format: draft.format === 'html' ? 'html' : 'plain' } : {}),
+    ...(typeof draft?.quote_previous === 'boolean' ? { quote_previous: draft.quote_previous } : {}),
+  };
+  const step = steps.find((s) => s.step_order === stepOrder);
   if (!step) throw Object.assign(new Error('That email doesn’t exist.'), { status: 404 });
   let lead = leadId ? await one('SELECT * FROM leads WHERE id = $1', [leadId]) : null;
   if (!lead) lead = await one('SELECT l.* FROM campaign_leads cl JOIN leads l ON l.id = cl.lead_id WHERE cl.campaign_id = $1 ORDER BY cl.id LIMIT 1', [campaign.id]);
@@ -209,25 +220,30 @@ async function previewFor(campaign, stepOrder, leadId) {
   const settings = await getSettings();
   const account = await getAccount();
   const sender = senderIdentity(settings, account);
-  const previous = step.step_order > 1
-    ? { text: '(Your previous email appears here, quoted, exactly as Gmail shows it.)', sentAt: new Date(Date.now() - 3 * 86400000), subject: (await one('SELECT subject FROM campaign_steps WHERE campaign_id = $1 AND step_order = 1', [campaign.id]))?.subject }
-    : null;
-  if (previous?.subject) previous.subject = previous.subject.replace(/\{\{\s*company\s*(\|[^}]*)?\}\}/g, lead.company);
+  let previous = null;
+  if (step.step_order > 1) {
+    // Follow-ups reply in the same thread: "Re: <first subject>" with the previous email quoted below.
+    const plain = { ...camp, format: 'plain' };
+    const first = renderStep({ step: steps[0], lead, campaign: plain, settings, sender });
+    const prevStep = steps.find((s) => s.step_order === step.step_order - 1) || steps[0];
+    const prev = prevStep === steps[0] ? first : renderStep({ step: prevStep, lead, campaign: plain, settings, sender });
+    previous = { text: prev.text, sentAt: new Date(Date.now() - (step.delay_days || 3) * 86400000), subject: first.subject };
+  }
   const rendered = renderStep({
-    step, lead, campaign, settings, sender, previous,
+    step, lead, campaign: camp, settings, sender, previous,
     unsubscribeUrl: unsubscribeUrl(config.publicBaseUrl, lead.email || 'example@example.com', null),
   });
-  const lint = lintEmail({ subject: rendered.subject, text: rendered.text, html: rendered.html, format: campaign.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing });
-  return { step, lead, sender, rendered, lint };
+  const lint = lintEmail({ subject: rendered.subject, text: rendered.text, html: rendered.html, format: camp.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing });
+  return { step, lead, sender, rendered, lint, previous };
 }
 
 r.post('/campaigns/:id/preview', async (req, res) => {
   const campaign = await one('SELECT * FROM campaigns WHERE id = $1', [req.params.id]);
   if (!campaign) return res.status(404).json({ message: 'Not found' });
   try {
-    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id);
+    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id, req.body?.draft);
     res.json({
-      from: `${p.sender.name} <${p.sender.email}>`, to: p.lead.email, lead: { id: p.lead.id, company: p.lead.company },
+      from: `${p.sender.name} <${p.sender.email}>`, to: p.lead.email, lead: { id: p.lead.id, company: p.lead.company, sample: !p.lead.id },
       subject: p.rendered.subject, text: p.rendered.text, html: p.rendered.html, missing: p.rendered.missing, lint: p.lint,
     });
   } catch (err) {
@@ -243,11 +259,13 @@ r.post('/campaigns/:id/test', async (req, res) => {
   const to = String(req.body?.to || account.email).trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ message: 'Enter a valid email address.' });
   try {
-    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id);
+    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id, req.body?.draft);
     const settings = await getSettings();
+    const draftFormat = req.body?.draft?.format;
+    const camp = draftFormat ? { ...campaign, format: draftFormat === 'html' ? 'html' : 'plain' } : campaign;
     const sent = await composeAndSend({
-      step: p.step, lead: p.lead, campaign, settings, account, to, kind: 'test', subjectPrefix: '[Test] ',
-      previous: p.step.step_order > 1 ? { text: '(previous email)', sentAt: new Date(), subject: p.rendered.subject.replace(/^Re:\s*/i, '') } : null,
+      step: p.step, lead: p.lead, campaign: camp, settings, account, to, kind: 'test', subjectPrefix: '[Test] ',
+      previous: p.previous,
     });
     await query(
       `INSERT INTO messages (campaign_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)

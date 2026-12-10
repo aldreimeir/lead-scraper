@@ -23,7 +23,7 @@ r.get('/scrape/options', (_req, res) => {
 });
 
 const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, status, stage,
-  discovered, crawled, qualified, emails_found, rejected, duplicates, error, schedule, next_run_at, last_run_at, parent_id,
+  discovered, crawled, qualified, emails_found, rejected, duplicates, source_stats, reject_stats, error, schedule, next_run_at, last_run_at, parent_id,
   created_at, started_at, finished_at`;
 
 r.get('/scrape-jobs', async (_req, res) => {

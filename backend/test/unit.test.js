@@ -1,0 +1,363 @@
+// Unit tests for the pure parts of the app: spam lint, sending rules, reply sorting, email
+// building, Sydney checks, contact extraction and lead scoring. No database or network needed.
+//   node --test test/unit.test.js
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.SESSION_SECRET ||= 'unit-test-session-secret-0123456789';
+process.env.ENCRYPTION_KEY ||= 'unit-test-encryption-key-0123456789';
+
+const { lintEmail } = await import('../src/email/lint.js');
+const policy = await import('../src/email/policy.js');
+const { classifyIncoming, ownReplyText } = await import('../src/email/classify.js');
+const { renderStep, missingTagsFor, asciiPunctuation } = await import('../src/email/compose.js');
+const { buildMime } = await import('../src/email/mime.js');
+const sydney = await import('../src/scraper/sydney.js');
+const extract = await import('../src/scraper/crawl/extract.js');
+const score = await import('../src/scraper/score.js');
+const filters = await import('../src/scraper/filters.js');
+const text = await import('../src/utils/text.js');
+const crypto = await import('../src/crypto.js');
+const unsub = await import('../src/email/unsubscribe.js');
+const { DEFAULT_SETTINGS } = await import('../src/settings.js');
+
+const codes = (r) => r.issues.map((i) => i.code);
+const SENDING = { days: [1, 2, 3, 4, 5], start_time: '08:30', end_time: '17:00', timezone: 'Australia/Sydney' };
+const sydneyParts = (d) => policy.zonedParts(d, 'Australia/Sydney');
+
+describe('spam and Promotions lint', () => {
+  it('passes a short, personal plain-text email', () => {
+    const r = lintEmail({
+      subject: 'Quick idea for Goldfield & Banks',
+      text: "Hi there,\n\nI'm with Human Studios, a creative studio in Sydney. We make campaign imagery and content for fragrance and fashion labels.\n\nWould you be up for a coffee in the next few weeks?\n\nBest,\nAlex",
+    });
+    assert.equal(r.level, 'good');
+    assert.ok(r.score >= 85, `score ${r.score}`);
+    assert.deepEqual(r.issues.filter((i) => i.level === 'error'), []);
+  });
+
+  it('blocks link shorteners and flags marketing language', () => {
+    const r = lintEmail({ subject: 'FREE offer!!! Act now', text: 'Click here for 100% free content: https://bit.ly/abc123 — limited time only.' });
+    assert.equal(r.level, 'risky');
+    for (const c of ['shortener', 'spam_words', 'subject_punctuation']) assert.ok(codes(r).includes(c), `missing ${c}`);
+  });
+
+  it('refuses a fake "Re:" on a first email but allows it on a follow-up', () => {
+    assert.ok(codes(lintEmail({ subject: 'Re: our chat', text: 'Hi there, following up on our chat about content.' })).includes('fake_reply'));
+    assert.ok(!codes(lintEmail({ subject: 'Re: our chat', text: 'Hi there, just bringing this back up.', isFollowUp: true })).includes('fake_reply'));
+  });
+
+  it('catches unfilled merge tags and placeholders, but not merge tags in a template', () => {
+    assert.ok(codes(lintEmail({ subject: 'Idea for {{company}}', text: 'Hi there, a quick idea for your next campaign.' })).includes('unrendered_tag'));
+    assert.ok(codes(lintEmail({ subject: 'Idea for you', text: 'Hi [Name], a quick idea for your next campaign.' })).includes('placeholder'));
+    const tpl = lintEmail({ subject: 'Idea for {{company}}', text: 'Hi {{first_name|there}}, a quick idea for {{company}}.', templateMode: true });
+    assert.ok(!codes(tpl).includes('placeholder'));
+    assert.ok(!codes(tpl).includes('unrendered_tag'));
+    assert.ok(codes(lintEmail({ subject: 'Hi', text: 'Hi {{first_name}}, a quick idea.', templateMode: true })).includes('first_name_fallback'));
+  });
+
+  it('ignores the quoted earlier email and harmless uses of "free"', () => {
+    const r = lintEmail({
+      subject: 'Re: Quick idea',
+      isFollowUp: true,
+      text: 'Hi there, feel free to ignore this if the timing is off. Our clients are paraben-free skincare labels.\n\nOn Fri, 11 Dec 2026 at 10:00, Human Studios <hello@humanstudios.co> wrote:\n> Click here for a free trial',
+    });
+    assert.ok(!codes(r).includes('spam_words'), JSON.stringify(r.issues));
+  });
+
+  it('notes that designed emails lean towards Promotions', () => {
+    assert.ok(codes(lintEmail({ subject: 'Hello', text: 'Hi there, a quick note about your next campaign.', format: 'html' })).includes('html'));
+  });
+});
+
+describe('sending window, warm-up and pacing (Sydney time)', () => {
+  it('converts Sydney wall-clock time to UTC across daylight saving', () => {
+    assert.equal(policy.zonedTimeToUtc(2026, 12, 11, 8, 30, 'Australia/Sydney').toISOString(), '2026-12-10T21:30:00.000Z'); // AEDT +11
+    assert.equal(policy.zonedTimeToUtc(2026, 7, 10, 8, 30, 'Australia/Sydney').toISOString(), '2026-07-09T22:30:00.000Z'); // AEST +10
+  });
+
+  it('is open on a weekday morning and closed on the weekend', () => {
+    const fri = policy.windowInfo(new Date('2026-12-10T23:00:00Z'), SENDING); // Fri 11 Dec, 10:00
+    assert.equal(fri.open, true);
+    assert.equal(fri.minutesLeft, 7 * 60);
+    const sat = policy.windowInfo(new Date('2026-12-12T00:00:00Z'), SENDING); // Sat 12 Dec, 11:00
+    assert.equal(sat.open, false);
+    assert.equal(sat.nextOpen.toISOString(), '2026-12-13T21:30:00.000Z'); // Mon 14 Dec, 08:30
+    const early = policy.windowInfo(new Date('2026-12-10T20:00:00Z'), SENDING); // Fri 07:00
+    assert.equal(early.open, false);
+    assert.equal(early.nextOpen.toISOString(), '2026-12-10T21:30:00.000Z');
+  });
+
+  it('ramps the daily cap during warm-up', () => {
+    const s = { daily_cap: 40, warmup_enabled: true, warmup_start_cap: 10, warmup_increment: 3 };
+    assert.equal(policy.effectiveDailyCap(s, 0), 10);
+    assert.equal(policy.effectiveDailyCap(s, 5), 25);
+    assert.equal(policy.effectiveDailyCap(s, 30), 40);
+    assert.equal(policy.effectiveDailyCap({ ...s, warmup_enabled: false }, 0), 40);
+    assert.equal(policy.effectiveDailyCap({ ...s, warmup_enabled: false }, 0, 15), 15);
+  });
+
+  it('keeps gaps between the minimum and maximum', () => {
+    const s = { min_delay_sec: 75, max_delay_sec: 900, spread_evenly: true };
+    assert.equal(policy.nextGapSeconds(s, { remainingToday: 10, minutesLeft: 300 }, () => 0.5), 900);
+    assert.equal(policy.nextGapSeconds(s, { remainingToday: 100, minutesLeft: 60 }, () => 0.5), 75);
+    for (let i = 0; i < 200; i += 1) {
+      const g = policy.nextGapSeconds({ ...s, spread_evenly: false }, { remainingToday: 5, minutesLeft: 200 });
+      assert.ok(g >= 75 && g <= 900, `gap ${g}`);
+    }
+  });
+
+  it('schedules follow-ups on a sending day, inside business hours', () => {
+    const from = new Date('2026-12-10T23:00:00Z'); // Fri 10:00
+    for (const [delay, weekday] of [[3, 1], [1, 1], [5, 3]]) {
+      for (let i = 0; i < 25; i += 1) {
+        const at = policy.followUpTime(from, delay, SENDING);
+        const p = sydneyParts(at);
+        assert.equal(p.weekday, weekday, `delay ${delay} -> ${at.toISOString()}`);
+        assert.ok(p.minutes >= 8 * 60 + 30 && p.minutes < 17 * 60, `outside hours: ${p.hour}:${p.minute}`);
+      }
+    }
+  });
+});
+
+describe('reply sorting', () => {
+  const ignore = [DEFAULT_SETTINGS.compliance.opt_out_text, DEFAULT_SETTINGS.sender.signature];
+
+  it('spots hard and soft bounces', () => {
+    const hard = classifyIncoming({ from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>', subject: 'Delivery Status Notification (Failure)', text: "Address not found. Your message wasn't delivered to press@brand.com because the address couldn't be found.", headers: [{ name: 'X-Failed-Recipients', value: 'press@brand.com' }] });
+    assert.equal(hard.kind, 'bounce');
+    assert.deepEqual(hard.failedRecipients, ['press@brand.com']);
+    const soft = classifyIncoming({ from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Delay)', text: 'The recipient mailbox is full. Gmail will retry for 46 more hours.' });
+    assert.equal(soft.kind, 'soft_bounce');
+  });
+
+  it('spots out-of-office replies', () => {
+    assert.equal(classifyIncoming({ from: 'Sarah <sarah@brand.com>', subject: 'Re: Quick idea', text: 'Hi', headers: [{ name: 'Auto-Submitted', value: 'auto-replied' }] }).kind, 'auto_reply');
+    assert.equal(classifyIncoming({ from: 'sarah@brand.com', subject: 'Out of Office: Quick idea', text: 'I am currently out of the office until Monday.' }).kind, 'auto_reply');
+  });
+
+  it('separates opt-outs, polite noes and real replies', () => {
+    assert.equal(classifyIncoming({ from: 'a@b.com', subject: 'Re: Quick idea', text: 'Please remove me from your list.' }).kind, 'unsubscribe');
+    assert.equal(classifyIncoming({ from: 'a@b.com', subject: 'Re: Quick idea', text: 'Unsubscribe' }).kind, 'unsubscribe');
+    assert.equal(classifyIncoming({ from: 'a@b.com', subject: 'Re: Quick idea', text: "Thanks, but we're all set with our agency." }).kind, 'negative');
+    assert.equal(classifyIncoming({ from: 'a@b.com', subject: 'Re: Quick idea', text: 'Love this. Could you do coffee in Surry Hills on Tuesday?' }).kind, 'reply');
+  });
+
+  it('never reads our own quoted opt-out line as an opt-out', () => {
+    const quoted = 'Sounds great, Tuesday works.\n\nOn Fri, 11 Dec 2026 at 10:00, Human Studios <hello@humanstudios.co> wrote:\n> Hi there,\n> If this isn\'t relevant, just reply "unsubscribe" and I won\'t contact you again.';
+    assert.equal(ownReplyText(quoted), 'Sounds great, Tuesday works.');
+    assert.equal(classifyIncoming({ from: 'a@b.com', subject: 'Re: Quick idea', text: quoted, ignore }).kind, 'reply');
+    // Some clients paste the earlier email in without any "wrote:" marker or ">" quoting.
+    const unmarked = 'Yes please, send the projects over.\n\nHuman Studios\nCreative & brand studio, Sydney\nhumanstudios.co\n\nIf this isn\'t relevant, just reply "unsubscribe" and I won\'t contact you again.';
+    assert.equal(classifyIncoming({ from: 'a@b.com', subject: 'Re: Quick idea', text: unmarked, ignore }).kind, 'reply');
+  });
+});
+
+describe('composing plain-text emails', () => {
+  const settings = DEFAULT_SETTINGS;
+  const lead = { company: 'Goldfield & Banks', domain: 'goldfieldandbanks.com', vertical: 'fragrance', first_name: null };
+  const sender = { name: 'Human Studios', email: 'hello@humanstudios.co', firstName: 'Alex' };
+  const campaign = { format: 'plain', quote_previous: true };
+
+  it('fills merge tags with fallbacks and adds the signature and opt-out', () => {
+    const r = renderStep({ step: { step_order: 1, subject: 'Quick idea for {{company}}', body_text: 'Hi {{first_name|there}},\n\nA thought on {{company}}.\n\n{{sender_first_name|The team}}' }, lead, campaign, settings, sender });
+    assert.equal(r.subject, 'Quick idea for Goldfield & Banks');
+    assert.ok(r.text.startsWith('Hi there,\n\nA thought on Goldfield & Banks.\n\nAlex'));
+    assert.ok(r.text.includes('-- \nHuman Studios'));
+    assert.ok(r.text.trim().endsWith(settings.compliance.opt_out_text));
+    assert.equal(r.html, null);
+    assert.deepEqual(r.missing, []);
+  });
+
+  it('replies in the same thread with a quoted earlier email', () => {
+    const r = renderStep({
+      step: { step_order: 2, subject: '', body_text: 'Hi there, just bringing this back up.' },
+      lead, campaign, settings, sender,
+      previous: { subject: 'Quick idea for Goldfield & Banks', text: 'Hi there,\nA thought.', sentAt: new Date('2026-12-10T23:00:00Z') },
+    });
+    assert.equal(r.subject, 'Re: Quick idea for Goldfield & Banks');
+    assert.match(r.text, /\nOn Fri, 11 Dec 2026 at 10:00, Human Studios <hello@humanstudios\.co> wrote:\n> Hi there,\n> A thought\./);
+  });
+
+  it('reports tags with no value and keeps subjects in plain ASCII', () => {
+    assert.deepEqual(missingTagsFor({ subject: 'Hi {{first_name}}', body_text: '{{company}} {{suburb|Sydney}}' }, lead), ['first_name']);
+    assert.equal(asciiPunctuation('It’s – “great”…'), 'It\'s - "great"...');
+  });
+});
+
+describe('MIME: a single text/plain part, like an email typed in Gmail', () => {
+  it('has no HTML, no X-Mailer and both unsubscribe headers', async () => {
+    const raw = (await buildMime({
+      from: { name: 'Human Studios', address: 'hello@humanstudios.co' },
+      to: 'press@brand.com',
+      subject: 'Quick idea for Brand',
+      text: 'Hi there,\n\nA thought.\n\n-- \nHuman Studios',
+      listUnsubscribe: { url: 'https://outreach.humanstudios.co/u/abc', mailto: 'hello@humanstudios.co' },
+      inReplyTo: '<CAGmail123@mail.gmail.com>',
+      references: '<CAGmail123@mail.gmail.com>',
+    })).toString();
+    const head = raw.split('\r\n\r\n')[0].replace(/\r\n[ \t]+/g, ' '); // unfold long headers
+    assert.match(head, /^Content-Type: text\/plain; charset=utf-8$/m);
+    assert.match(head, /^Content-Transfer-Encoding: (7bit|quoted-printable)$/m);
+    assert.doesNotMatch(raw, /multipart|text\/html|X-Mailer/i);
+    assert.match(head, /^List-Unsubscribe: <https:\/\/outreach\.humanstudios\.co\/u\/abc>, <mailto:hello@humanstudios\.co\?subject=unsubscribe>$/m);
+    assert.match(head, /^List-Unsubscribe-Post: List-Unsubscribe=One-Click$/m);
+    assert.match(head, /^In-Reply-To: <CAGmail123@mail\.gmail\.com>$/m);
+    assert.match(head, /^Message-ID: <[^@\s]+@humanstudios\.co>$/m);
+  });
+
+  it('only offers one-click unsubscribe over https', async () => {
+    const raw = (await buildMime({ from: { address: 'hello@humanstudios.co' }, to: 'a@b.com', subject: 'Hi', text: 'Hi', listUnsubscribe: { mailto: 'hello@humanstudios.co' } })).toString();
+    assert.match(raw, /List-Unsubscribe: <mailto:/);
+    assert.doesNotMatch(raw, /List-Unsubscribe-Post/);
+  });
+});
+
+describe('Sydney-only checks', () => {
+  it('knows Greater Sydney postcodes and landlines', () => {
+    assert.equal(sydney.postcodeIsSydney('2010'), true);
+    assert.equal(sydney.postcodeIsSydney('2101'), true);
+    assert.equal(sydney.postcodeIsSydney('3000'), false); // Melbourne
+    assert.equal(sydney.postcodeIsSydney('2300'), false); // Newcastle
+    assert.equal(sydney.isSydneyLandline('(02) 9332 1234'), true);
+    assert.equal(sydney.isSydneyLandline('+61 2 8123 4567'), true);
+    assert.equal(sydney.isSydneyLandline('(02) 4950 1234'), false);
+  });
+
+  it('reads addresses and "based in Sydney" statements', () => {
+    const [a] = sydney.parseAuAddresses('Visit our studio at 12 Foveaux St, Surry Hills NSW 2010.');
+    assert.deepEqual([a.suburb, a.state, a.postcode], ['Surry Hills', 'NSW', '2010']);
+    assert.ok(sydney.sydneyStatement('Proudly designed and made in Sydney since 2009.'));
+    assert.ok(sydney.otherCityStatement('A Melbourne-based label making knitwear.'));
+  });
+
+  it('only rates a lead "high" with Sydney HQ evidence', () => {
+    const syd = sydney.parseAuAddresses('Head office: 12 Foveaux St, Surry Hills NSW 2010');
+    assert.equal(sydney.assessSydney({ textAddresses: syd }).confidence, 'high');
+    const mel = sydney.parseAuAddresses('Head office: 1 Collins St, Melbourne VIC 3000');
+    assert.equal(sydney.assessSydney({ textAddresses: mel }).confidence, 'low');
+    assert.equal(sydney.assessSydney({ statement: 'designed in Sydney' }).confidence, 'high');
+    assert.equal(sydney.assessSydney({ otherCity: 'Melbourne-based', sydneyMentions: 1 }).confidence, 'low');
+    // A global house with a Sydney boutique: meetable in Sydney, but not a Sydney HQ.
+    const store = [{ suburb: 'Sydney', state: 'NSW', postcode: '2000' }];
+    assert.equal(sydney.assessSydney({ storeAddresses: store, otherCity: 'headquartered in Paris', ignoreOtherCity: true }).confidence, 'medium');
+  });
+});
+
+describe('contact extraction', () => {
+  it('cleans and de-obfuscates emails', () => {
+    assert.equal(extract.cleanEmail('mailto:Hello@Brand.com.au?subject=Hi'), 'hello@brand.com.au');
+    assert.equal(extract.cleanEmail('logo@2x.png'), null);
+    assert.equal(extract.cleanEmail('john.doe@gmail.com'), null);
+    assert.equal(extract.cleanEmail('hello@brand.com'), null); // template placeholder domain
+    const found = extract.emailsFromText('Press: press [at] maisonlabel [dot] com.au. Everything else: hello@maisonlabel.com.au');
+    assert.ok(found.includes('press@maisonlabel.com.au'), found.join(', '));
+    assert.ok(found.includes('hello@maisonlabel.com.au'));
+    assert.ok(!found.some((e) => /everything/.test(e)), found.join(', '));
+  });
+
+  it('decodes Cloudflare-protected emails', () => {
+    const key = 0x42;
+    const hex = key.toString(16) + [...'press@maisonlabel.com'].map((c) => (c.charCodeAt(0) ^ key).toString(16).padStart(2, '0')).join('');
+    assert.equal(extract.decodeCfEmail(hex), 'press@maisonlabel.com');
+  });
+
+  it('formats Australian phone numbers', () => {
+    assert.equal(extract.normalizeAuPhone('+61 2 9332 1234'), '(02) 9332 1234');
+    assert.equal(extract.normalizeAuPhone('0412345678'), '0412 345 678');
+    assert.equal(extract.normalizeAuPhone('1300 123 456'), '1300 123 456');
+    assert.equal(extract.normalizeAuPhone('12345'), null);
+  });
+});
+
+describe('choosing who to email', () => {
+  it('classifies inboxes for a creative and branding pitch', () => {
+    const c = (e, site = 'brand.com.au') => score.classifyEmail(e, site);
+    assert.equal(c('press@brand.com.au').role, 'marketing');
+    assert.equal(c('marketing@brand.com').sameDomain, true); // brand.com and brand.com.au are one business
+    assert.deepEqual([c('sarah@brand.com.au').role, c('sarah@brand.com.au').firstName], ['personal', 'Sarah']);
+    assert.equal(c('hello@brand.com.au').role, 'general');
+    assert.equal(c('customercare@brand.com.au').role, 'support');
+    assert.equal(c('noreply@brand.com.au').role, 'blocked');
+    assert.equal(c('careers@brand.com.au').role, 'blocked');
+    assert.equal(c('jane@someagency.com').role, 'third_party');
+  });
+
+  it('ranks marketing above general above support, and drops blocked and glued addresses', () => {
+    const ranked = score.rankEmails([
+      { email: 'customercare@brand.com', via: 'mailto' },
+      { email: 'hello@brand.com', via: 'text' },
+      { email: 'pr@brand.com', via: 'text' },
+      { email: 'privacy@brand.com', via: 'mailto' },
+      { email: 'phonehello@brand.com', via: 'text' },
+    ], 'brand.com');
+    assert.deepEqual(ranked.map((e) => e.email), ['pr@brand.com', 'hello@brand.com', 'customercare@brand.com']);
+  });
+
+  it('scores luxury brands, civic bodies and no-solicit sites sensibly', () => {
+    const lux = score.scoreLead({ primaryEmail: { role: 'marketing' }, sydney: 'high', vertical: 'fashion', luxuryHouse: true, lux: { luxury: ['couture', 'atelier', 'bespoke'], premium: [], mass: [] }, instagram: 'brand' });
+    assert.equal(lux.tier, 'luxury');
+    assert.ok(lux.score >= 75, `score ${lux.score}`);
+    const civic = score.scoreLead({ primaryEmail: { role: 'marketing' }, sydney: 'high', vertical: 'gov_civic', domain: 'artgallery.nsw.gov.au', name: 'Art Gallery of NSW', lux: { luxury: [], premium: [], mass: [] } });
+    assert.equal(civic.tier, 'civic');
+    const noSolicit = score.scoreLead({ primaryEmail: { role: 'marketing' }, sydney: 'high', vertical: 'fashion', noSolicit: true, lux: { luxury: [], premium: [], mass: [] } });
+    assert.ok(noSolicit.score < lux.score - 30);
+  });
+});
+
+describe('domains and filters', () => {
+  it('groups a brand’s hosts and normalises websites', () => {
+    assert.equal(filters.rootDomain('shop.brand.com.au'), 'brand.com.au');
+    assert.equal(filters.rootDomain('au.louisvuitton.com'), 'louisvuitton.com');
+    assert.equal(filters.mainLabel('www.zimmermann.com.au'), 'zimmermann');
+    assert.equal(filters.normalizeWebsite('brand.com/about?utm_source=x'), 'https://brand.com/');
+    assert.equal(filters.normalizeWebsite('mailto:a@b.com'), null);
+  });
+
+  it('honours "no unsolicited email" notices (Spam Act)', () => {
+    assert.ok(filters.detectNoSolicit('Please note: we do not accept unsolicited emails from agencies or suppliers.'));
+    assert.equal(filters.detectNoSolicit('Say hello: hello@brand.com'), null);
+  });
+
+  it('unwraps search-engine redirect links', () => {
+    assert.equal(filters.unwrapUrl('https://duckduckgo.com/l/?uddg=https%3A%2F%2Fbrand.com.au%2F&rut=abc'), 'https://brand.com.au/');
+  });
+});
+
+describe('text helpers', () => {
+  it('renders merge tags with fallbacks and reports missing ones', () => {
+    const missing = [];
+    const out = text.renderMergeTags('Hi {{first_name|there}} at {{ company }} in {{suburb}}', { company: 'Bassike' }, { onMissing: (k) => missing.push(k) });
+    assert.equal(out, 'Hi there at Bassike in ');
+    assert.deepEqual(missing, ['suburb']);
+  });
+
+  it('tidies shouty company names', () => {
+    assert.equal(text.cleanCompanyName('CAMILLA AND MARC | Official Site'), 'Camilla and Marc');
+    assert.equal(text.cleanCompanyName('ZIMMERMANN Official Site'), 'Zimmermann');
+    assert.equal(text.cleanCompanyName('Goldfield & Banks Pty Ltd'), 'Goldfield & Banks');
+  });
+});
+
+describe('tokens and encryption', () => {
+  it('signs tokens per purpose and rejects tampering or expiry', () => {
+    const t = crypto.makeToken({ u: 'admin' }, 'session', 60);
+    assert.equal(crypto.readToken(t, 'session').u, 'admin');
+    assert.equal(crypto.readToken(t, 'gmail_oauth'), null);
+    assert.equal(crypto.readToken(`${t.slice(0, -2)}xx`, 'session'), null);
+    assert.equal(crypto.readToken(crypto.makeToken({ u: 'admin' }, 'session', -5), 'session'), null);
+  });
+
+  it('encrypts secrets at rest', () => {
+    const blob = crypto.encrypt('1//refresh-token-value');
+    assert.ok(!String(blob).includes('refresh-token-value'));
+    assert.equal(crypto.decrypt(blob), '1//refresh-token-value');
+  });
+
+  it('builds unsubscribe links only for public https addresses', () => {
+    assert.equal(unsub.unsubscribeUrl('http://localhost:4000', 'a@b.com', 1), null);
+    const url = unsub.unsubscribeUrl('https://outreach.humanstudios.co', 'Press@Brand.com', 7);
+    const token = url.split('/u/')[1];
+    assert.deepEqual(unsub.readUnsubscribeToken(token), { email: 'press@brand.com', campaignLeadId: 7 });
+  });
+});

@@ -72,7 +72,9 @@ export function cleanEmail(raw) {
 }
 
 const EMAIL_RE = /[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]{1,63})+/gi;
-const OBF_BRACKET_RE = /([a-z0-9._%+-]{1,64})\s*[[({<]\s*(?:at|@)\s*[\])}>]\s*([a-z0-9-]+(?:\s*(?:[[({<]\s*(?:dot|\.)\s*[\])}>]|\.)\s*[a-z0-9-]+)+)/gi;
+// "hello [at] label [dot] com.au". A plain "." only joins labels with no space around it, so the
+// full stop in "… [dot] com. We reply within a day" doesn't glue the next word onto the domain.
+const OBF_BRACKET_RE = /([a-z0-9._%+-]{1,64})\s*[[({<]\s*(?:at|@)\s*[\])}>]\s*([a-z0-9-]+(?:(?:\s*[[({<]\s*(?:dot|\.)\s*[\])}>]\s*|\.)[a-z0-9-]+)+)/gi;
 const OBF_WORDS_RE = /\b([a-z0-9._%+-]{2,64})\s+(?:at|AT)\s+([a-z0-9-]{2,}(?:\s+(?:dot|DOT)\s+[a-z0-9-]{2,})+)\b/g;
 
 export function emailsFromText(text) {

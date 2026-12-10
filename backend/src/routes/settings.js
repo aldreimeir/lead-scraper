@@ -82,6 +82,17 @@ r.delete('/suppressions/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+// Lightweight status for the sidebar (polled).
+r.get('/nav', async (_req, res) => {
+  const [sender, counts] = await Promise.all([
+    senderStatus(),
+    one(`SELECT
+       (SELECT COUNT(*)::int FROM messages WHERE direction = 'in' AND kind IN ('reply', 'negative') AND NOT handled) AS replies,
+       (SELECT COUNT(*)::int FROM scrape_jobs WHERE status IN ('running', 'queued')) AS jobs`),
+  ]);
+  res.json({ sender, replies: counts.replies, jobs: counts.jobs });
+});
+
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
