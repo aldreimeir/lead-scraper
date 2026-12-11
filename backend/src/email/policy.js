@@ -96,3 +96,38 @@ export function followUpTime(from, delayDays, s, rand = Math.random) {
   }
   return base;
 }
+
+/**
+ * Roughly when `count` more emails will all have gone out: walks forward through the sending days,
+ * using each day's warm-up cap. stats: { sentToday, sendingDays } (sending days before today).
+ * Returns { date: 'YYYY-MM-DD' (local), days: sending days needed, startsToday } or null.
+ */
+export function estimateFinish(count, s, { sentToday = 0, sendingDays = 0 } = {}, now = new Date()) {
+  if (!(count > 0) || !(s.days || []).length) return null;
+  const tz = s.timezone || 'Australia/Sydney';
+  const end = toMinutes(s.end_time);
+  const today = zonedParts(now, tz);
+  let left = count;
+  let warm = sendingDays;
+  let used = 0;
+  let startsToday = false;
+  for (let i = 0; i < 400; i += 1) {
+    // Step a day at a time from local noon, so daylight-saving changes can't skip a date.
+    const p = i === 0 ? today : zonedParts(zonedTimeToUtc(today.year, today.month, today.day + i, 12, 0, tz), tz);
+    if (!(s.days || []).includes(p.weekday)) continue;
+    let room;
+    if (i === 0) {
+      room = p.minutes >= end ? 0 : Math.max(0, effectiveDailyCap(s, warm) - sentToday);
+      if (room > 0) startsToday = true;
+      if (sentToday > 0 || room > 0) warm += 1;
+    } else {
+      room = effectiveDailyCap(s, warm);
+      warm += 1;
+    }
+    if (room <= 0) continue;
+    used += 1;
+    left -= room;
+    if (left <= 0) return { date: p.dateKey, days: used, startsToday };
+  }
+  return null;
+}

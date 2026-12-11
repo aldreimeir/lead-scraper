@@ -224,3 +224,45 @@ CREATE TABLE IF NOT EXISTS mx_cache (
   detail TEXT,
   checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- hello@'s Google Workspace mailbox reached with an app password, the way RawLeads connects email:
+-- SMTP (smtp.gmail.com) sends, IMAP (imap.gmail.com) reads replies, bounces and opt-outs.
+-- The app password is stored encrypted (AES-256-GCM with ENCRYPTION_KEY) and never sent back.
+CREATE TABLE IF NOT EXISTS mail_account (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  provider TEXT NOT NULL DEFAULT 'gmail',
+  smtp_host TEXT NOT NULL DEFAULT 'smtp.gmail.com',
+  smtp_port INTEGER NOT NULL DEFAULT 587,
+  smtp_secure BOOLEAN NOT NULL DEFAULT FALSE,
+  imap_host TEXT NOT NULL DEFAULT 'imap.gmail.com',
+  imap_port INTEGER NOT NULL DEFAULT 993,
+  username TEXT,
+  password_enc TEXT,
+  from_email TEXT,
+  status TEXT NOT NULL DEFAULT 'disconnected', -- connected | error | disconnected
+  last_error TEXT,
+  imap_error TEXT,
+  verified_at TIMESTAMPTZ,
+  imap_uidvalidity TEXT,
+  imap_last_uid BIGINT,
+  last_sync_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Saved emails from the Outreach page (plain text, or the block builder's JSON).
+CREATE TABLE IF NOT EXISTS outreach_templates (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  builder_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- A send from the Outreach page is a small campaign (one email, optional follow-up) that the paced
+-- sender works through. Designed emails keep the builder's blocks on the step.
+ALTER TABLE campaign_steps ADD COLUMN IF NOT EXISTS builder JSONB;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'campaign'; -- campaign | outreach
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS template_id INTEGER;
+CREATE INDEX IF NOT EXISTS idx_messages_rfc ON messages(rfc_message_id) WHERE rfc_message_id IS NOT NULL;

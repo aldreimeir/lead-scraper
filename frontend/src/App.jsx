@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { get } from './api.js';
 import Layout from './components/Layout.jsx';
 import { Loading } from './components/ui.jsx';
@@ -7,11 +7,15 @@ import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import FindLeads from './pages/FindLeads.jsx';
 import Leads from './pages/Leads.jsx';
-import Campaigns from './pages/Campaigns.jsx';
-import CampaignEditor from './pages/CampaignEditor.jsx';
-import Replies from './pages/Replies.jsx';
+import Outreach from './pages/Outreach.jsx';
 import Settings from './pages/Settings.jsx';
 import { OptionsCtx } from './options.js';
+
+/** Redirect that keeps the query string (Google's sign-in sends ?gmail=… back to the old address). */
+function RedirectWithQuery({ to }) {
+  const { search } = useLocation();
+  return <Navigate to={`${to}${search}`} replace />;
+}
 
 export default function App() {
   const [auth, setAuth] = useState({ loading: true, user: null, configured: true });
@@ -40,10 +44,12 @@ export default function App() {
           <Route index element={<Dashboard />} />
           <Route path="find" element={<FindLeads />} />
           <Route path="leads" element={<Leads />} />
-          <Route path="campaigns" element={<Campaigns />} />
-          <Route path="campaigns/:id" element={<CampaignEditor />} />
-          <Route path="replies" element={<Replies />} />
-          <Route path="settings" element={<Navigate to="/settings/email" replace />} />
+          <Route path="outreach/:view?" element={<Outreach />} />
+          {/* Old addresses: campaigns and replies now live in Outreach (RawLeads' layout). */}
+          <Route path="campaigns/*" element={<Navigate to="/outreach/history" replace />} />
+          <Route path="replies" element={<Navigate to="/outreach/history?status=replied" replace />} />
+          <Route path="settings" element={<Navigate to="/settings/sending" replace />} />
+          <Route path="settings/email" element={<RedirectWithQuery to="/outreach/settings" />} />
           <Route path="settings/:tab" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

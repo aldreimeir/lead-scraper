@@ -24,19 +24,27 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 
 - `backend/`: Express 5 API on Node 22 (ESM) and Postgres. `src/schema.sql` is applied by `src/migrate.js`
   on every start. Lead finder in `src/scraper/`, sending, inbox sync and spam checks in `src/email/`.
+  `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
+  IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
+  is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
   In production it also serves `frontend/dist`.
 - `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`. The look is the
   RawLeads instrument panel: `src/instrument.css` (ported from rawleads) and `src/studio.css` (additions in the
   same style); `components/ui.jsx` wraps them. Tailwind colours map to the panel's CSS variables. Don't commit
   the Braun Linear font files: the font is licensed to Braun only and this repository is public.
+  Nav: Overview, Find, Leads, Outreach, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow RawLeads'
+  Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
 - Tests: `backend/test/unit.test.js` (no database) and `backend/test/integration.test.js` (fakes Google's
-  OAuth and Gmail APIs).
+  OAuth and Gmail APIs, plus a local SMTP and IMAP server from `test/helpers/mockMail.js`).
 
 ## Things to keep true
 
 - Leads must be meetable in Sydney.
-- Email goes out from hello@humanstudios.co only, in plain text by default. Don't add open or click
-  tracking, images or link shorteners: they push cold email into Promotions or spam.
+- Email goes out from hello@humanstudios.co only, in plain text by default (a single text/plain part).
+  Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
+  Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.
+- Outreach queues, it never blasts: every email goes through the paced sender (Sydney hours, warm-up, caps).
+- Keep TLS certificate checks on for SMTP and IMAP (RawLeads turns them off; don't copy that).
 - Keep the Spam Act safeguards: an opt-out in every email, honoured at once, and no emailing sites that ask
   not to be contacted.
 - Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.

@@ -6,8 +6,9 @@ import { makeToken, readToken, randomId } from '../crypto.js';
 import { getSettings, updateSettings, getState, setState } from '../settings.js';
 import {
   connectionStatus, getOAuthClient, saveOAuthClient, clearOAuthClient, authUrl, exchangeCode, completeConnection,
-  disconnect, getAccount, sendRaw,
+  disconnect,
 } from '../email/gmail.js';
+import { getMailbox, deliver } from '../email/mailbox.js';
 import { checkSenderDomain } from '../email/dns.js';
 import { buildMime, makeMessageId } from '../email/mime.js';
 import { senderStatus, senderIdentity } from '../email/sender.js';
@@ -23,7 +24,7 @@ const redirectUriFor = (req) => `${publicBaseUrl(req)}/api/gmail/oauth/callback`
 export const gmailPublic = Router();
 
 gmailPublic.get('/gmail/oauth/callback', async (req, res) => {
-  const back = (params) => res.redirect(`/settings/email?${new URLSearchParams(params)}`);
+  const back = (params) => res.redirect(`/outreach/settings?${new URLSearchParams(params)}`);
   const nonce = req.cookies?.[OAUTH_COOKIE];
   res.clearCookie(OAUTH_COOKIE, { path: '/api/gmail' });
   const state = readToken(String(req.query.state || ''), 'gmail_oauth');
@@ -43,9 +44,11 @@ gmailPublic.get('/gmail/oauth/callback', async (req, res) => {
       return back({ gmail: 'error', message: 'Gmail permission wasn’t granted. Connect again and tick every permission box on Google’s screen.' });
     }
     const account = await completeConnection(tokens);
-    // Clear an old "reconnect Gmail" auto-pause now that access works again.
+    // Signing in with Google makes the Gmail API the way hello@ sends from now on.
+    await setState('mail_transport', 'gmail_api');
+    // Clear an old "reconnect" auto-pause now that access works again.
     const settings = await getSettings({ fresh: true });
-    if (/Gmail access stopped working/.test(settings.sending.auto_paused_reason || '')) {
+    if (/Gmail access stopped working|app password/.test(settings.sending.auto_paused_reason || '')) {
       await updateSettings({ sending: { paused: false, auto_paused_reason: '' } });
     }
     syncInbox().catch(() => {});
@@ -110,16 +113,16 @@ r.post('/gmail/disconnect', async (_req, res) => {
 });
 
 r.post('/gmail/test', async (req, res) => {
-  const account = await getAccount();
-  if (!account?.refresh_token_enc || account.status !== 'connected') return res.status(400).json({ message: 'Connect Gmail first.' });
-  const to = String(req.body?.to || account.email).trim().toLowerCase();
+  const mailbox = await getMailbox();
+  if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first (Outreach → Settings).' });
+  const to = String(req.body?.to || mailbox.email).trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ message: 'Enter a valid email address.' });
   const settings = await getSettings();
-  const sender = senderIdentity(settings, account);
+  const sender = senderIdentity(settings, mailbox);
   const text = [
     'Hi,',
     '',
-    `This is a test from the Human Studios outreach app. It was sent through the Gmail API as ${sender.email}, exactly like campaign emails.`,
+    `This is a test from the Human Studios outreach app. It was sent from ${sender.email} ${mailbox.kind === 'smtp' ? 'through Gmail (app password)' : 'through the Gmail API'}, exactly like outreach emails.`,
     '',
     'If it landed in your Primary inbox, the connection is working. In Gmail, open the message, click the three dots and "Show original" to confirm SPF, DKIM and DMARC all say PASS.',
     '',
@@ -127,15 +130,15 @@ r.post('/gmail/test', async (req, res) => {
     settings.sender.signature || sender.name,
   ].join('\n');
   try {
+    const messageId = makeMessageId(sender.email.split('@')[1]);
     const raw = await buildMime({
-      from: { name: sender.name, address: sender.email }, to, subject: 'Gmail connection test',
-      text, messageId: makeMessageId(sender.email.split('@')[1]),
+      from: { name: sender.name, address: sender.email }, to, subject: 'Gmail connection test', text, messageId,
     });
-    const sent = await sendRaw(raw);
+    const sent = await deliver(raw, { from: sender.email, to, mailbox });
     await query(
       `INSERT INTO messages (direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
        VALUES ('out', 'test', $1, $2, 'Gmail connection test', $3, $4, $5, $6)`,
-      [to, sender.email, text.slice(0, 300), sent.id, sent.threadId, sent.messageId],
+      [to, sender.email, text.slice(0, 300), sent.id, sent.threadId, sent.messageId || messageId],
     );
     res.json({ ok: true, to });
   } catch (err) {
@@ -186,8 +189,8 @@ r.get('/replies', async (req, res) => {
     `SELECT kind, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE NOT handled)::int AS unhandled
      FROM messages WHERE direction = 'in' GROUP BY kind`,
   );
-  const account = await getAccount();
-  res.json({ replies: rows, counts, lastSyncAt: account?.last_sync_at || null });
+  const mailbox = await getMailbox();
+  res.json({ replies: rows, counts, lastSyncAt: mailbox.lastSyncAt || null });
 });
 
 r.post('/replies/:id/handled', async (req, res) => {

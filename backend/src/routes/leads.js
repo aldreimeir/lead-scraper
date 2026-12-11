@@ -9,7 +9,7 @@ import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 import { verifyEmail } from '../email/verify.js';
 import { isSuppressed } from '../email/suppress.js';
 import { getSettings } from '../settings.js';
-import { getAccount } from '../email/gmail.js';
+import { getMailbox } from '../email/mailbox.js';
 import { composeAndSend } from '../email/sender.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 
@@ -225,19 +225,19 @@ r.post('/leads/:id/send', async (req, res) => {
   if (lead.no_solicit && settings.compliance.skip_no_solicit) {
     return res.status(400).json({ message: 'Their website asks not to receive unsolicited email (Spam Act).' });
   }
-  const account = await getAccount();
-  if (!account?.refresh_token_enc || account.status !== 'connected') return res.status(400).json({ message: 'Connect Gmail first (Settings → Email).' });
+  const mailbox = await getMailbox();
+  if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first (Outreach → Settings).' });
   const subject = String(req.body?.subject || '').trim();
   const body = String(req.body?.body_text || '').trim();
   if (!subject || !body) return res.status(400).json({ message: 'Add a subject and a message.' });
   try {
     const sent = await composeAndSend({
-      step: { step_order: 1, subject, body_text: body }, lead, campaign: { format: 'plain' }, settings, account, to: lead.email, kind: 'direct',
+      step: { step_order: 1, subject, body_text: body }, lead, campaign: { format: 'plain' }, settings, mailbox, to: lead.email, kind: 'direct',
     });
     await query(
       `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
        VALUES ($1, 'out', 'direct', $2, $3, $4, $5, $6, $7, $8)`,
-      [lead.id, lead.email, account.email, sent.rendered.subject, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+      [lead.id, lead.email, mailbox.email, sent.rendered.subject, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
     );
     await query(`UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, last_contacted_at = NOW() WHERE id = $1`, [lead.id]);
     res.json({ ok: true });

@@ -5,16 +5,18 @@ Finds high-end brands and institutions **you can meet in Sydney**, then emails t
 a person writes them: plain text, one at a time, inside Sydney business hours.
 
 ```
-backend/    Express API · Postgres · lead finder · Gmail API sender · inbox sync
+backend/    Express API · Postgres · lead finder · paced Gmail sender (app password or Gmail API) · inbox sync
 frontend/   React + Vite + Tailwind dashboard (served by the backend in production)
 ```
 
 It's modelled on [ddeonmadeit/Website-Leads](https://github.com/ddeonmadeit/Website-Leads), rebuilt
 for a different job. The reference finds businesses *without* websites and sends through Resend.
 This version finds premium Sydney brands *with* websites, reads their sites for the right contact,
-and sends through Gmail so emails come from your real mailbox. The dashboard's layout and
-orange-and-black instrument-panel look follow [kodiakskode/rawleads](https://github.com/kodiakskode/rawleads),
-and the lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://github.com/ddeonmadeit/Helix-Estimator-Emails)
+and sends through Gmail so emails come from your real mailbox. The dashboard follows
+[kodiakskode/rawleads](https://github.com/kodiakskode/rawleads): its orange-and-black instrument-panel look,
+its layout, and its Outreach tab (Send Emails, Templates, History, and Settings with the app-password email
+setup). Behind it sits this app's own engine: Sydney lead finding, paced sending and reply handling.
+The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://github.com/ddeonmadeit/Helix-Estimator-Emails)
 (team pages, founder names, backing off busy sites).
 
 ---
@@ -53,34 +55,61 @@ and the lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](http
   once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
 - **Spam Act aware.** Sites that say they don't want unsolicited email are skipped automatically.
 - Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, tier,
-  Sydney check, tag), your own tags (bulk add or remove), bulk add to a campaign, CSV import and export,
-  a detail panel with the Sydney evidence, a personal line per lead, and a one-off plain-text email.
+  Sydney check, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with those
+  leads picked), CSV import and export, a detail panel with the Sydney evidence, a personal line per lead,
+  and a one-off plain-text email.
 
-### Sends outreach that reads like a person wrote it
+### Outreach: sends email that reads like a person wrote it
+
+The **Outreach** tab is laid out like RawLeads' and has four parts.
+
+- **Send Emails.** Pick a template (or write one), set the subject, and choose **Plain Text** (the default)
+  or **Builder**. Recipients lists your leads that are ready to email (or all leads with an email), with
+  search, source and sector filters. Leads that can't be emailed right now (opted out, bouncing, already
+  replied, already queued, or their site asks for no cold email) are greyed out with the reason. A live
+  preview shows the email exactly as each selected lead will get it (‹ › steps through them), with the
+  inbox check and a **Send test** to any address below it. **Send to N leads** queues the emails. Nothing
+  is blasted: the paced sender works through the queue inside Sydney sending hours, and the result says
+  when it should be done.
+  - **Follow-up** (optional, off by default): one plain-text reply in the same thread, 1 to 30 days later.
+    It's skipped if they reply, opt out or bounce, and it waits until the inbox has been checked.
+- **Templates.** Save, edit and reuse plain-text or Builder emails. Three plain-text starters are included:
+  luxury & lifestyle brands, concept stores & stockists, and government & cultural institutions.
+- **History.** One row per recipient: queued, sent, follow-up due, replied, bounced, opted out, problems
+  or cancelled. A queue strip shows what's waiting, today's count and the expected finish, with
+  **Pause sending**, **Resume sending** and **Cancel queued**. Single sends can be cancelled, and a
+  pending follow-up can be stopped.
+- **Settings.** The email setup (see [Connect Gmail](#connect-gmail-hellohumanstudiosco)), with a live
+  SPF, DKIM and DMARC check for humanstudios.co.
+
+How it sends:
 
 - **Plain text is the default.** It's a single `text/plain` part, exactly like an email typed in
-  Gmail: no HTML, no images, no tracking pixel and no link tracking. A "Designed" format exists, but
-  the editor warns that it leans towards the Promotions tab.
-- **Sent through the Gmail API as hello@humanstudios.co**, so emails are signed with your domain's
-  DKIM key, sit in your Sent folder, and replies arrive in your normal inbox.
-- **Sequences:** a first email plus follow-ups. Each follow-up is a real reply in the same Gmail thread
-  ("Re: your first subject", with In-Reply-To/References set to the real Message-ID), quoting the earlier
-  email the way Gmail does.
+  Gmail: no HTML, no images, no tracking pixel and no link tracking.
+- **Builder** is RawLeads' block editor (text, button, image, divider, spacer, with card and colour
+  controls). It sends a designed HTML email *with* a plain-text part. Designed email is more likely to
+  land in **Promotions**, and the editor says so. Images are links to https files (nothing is uploaded or
+  tracked), and every piece of lead data is escaped before it goes into the HTML.
+- **Sent from hello@humanstudios.co through Google's own servers** (SMTP with an app password, or the
+  Gmail API), so emails are signed with your domain's DKIM key, sit in your Sent folder, and replies
+  arrive in your normal inbox.
+- **Follow-ups are real replies** in the same Gmail thread ("Re: your first subject", with
+  In-Reply-To/References set to the real Message-ID), quoting the earlier email the way Gmail does.
 - **Replies are handled automatically.** The inbox is checked every 3 minutes. A reply stops that lead's
-  sequence, "not interested" stops it, "unsubscribe" suppresses the address, bounces suppress it, and
-  out-of-office replies are noted. New mail that isn't on a campaign thread or from one of your leads is
-  skipped and never stored.
-- Ready-made sequences for luxury & lifestyle brands, concept stores, and government & cultural
-  institutions. All are plain text, short, and built around meeting in person in Sydney.
-- Merge tags with fallbacks (`{{first_name|there}}`, `{{company}}`, `{{suburb}}`, `{{personal_line}}` …),
-  a live inbox-style preview per lead (desktop or phone), an inbox readiness check, and a test send.
+  follow-up, "not interested" stops it, "unsubscribe" suppresses the address, bounces suppress it, and
+  out-of-office replies push the follow-up back a few days. Mail that isn't from one of your leads, or on
+  one of your threads, is skipped and never stored. Over IMAP the inbox is opened read-only, so nothing
+  is marked read, moved or deleted.
+- Merge tags with fallbacks (`{{first_name|there}}`, `{{business}}`, `{{location}}`, `{{industry}}`,
+  `{{website}}`, `{{ig_handle}}`, `{{personal_line}}`, `{{sender_first_name}}` …), filled per lead from
+  what the finder learned.
 
 ### The dashboard
 
-- An orange-and-black instrument panel: keycap navigation, lamps showing whether a search is running
-  and whether Gmail is sending, a live console while leads are being found, and 14-day sparklines on
-  the overview. Dark is the default; switch to the light panel, or turn animations off, in the top bar
-  or Settings → Display.
+- An orange-and-black instrument panel with keycap navigation: **Overview, Find, Leads, Outreach** and
+  Settings (⚙). The Find key lights up while a search is running. There's a live console while leads are
+  being found, and 14-day sparklines on the overview. Dark is the default; switch to the light panel, or
+  turn animations off, in the top bar or Settings → Display.
 - The typeface list starts with **Braun Linear**, so computers that have it installed show it. It is
   a private typeface made for Braun, so it isn't bundled; everywhere else the app uses Figtree, an
   open-licence typeface with similar proportions.
@@ -94,16 +123,17 @@ mail. What this app does is remove every avoidable risk and enforce the habits t
 reputation clean.
 
 **Authentication** (the biggest single factor)
-- Checks humanstudios.co's **SPF, DKIM and DMARC** in Settings → Email connection, and tells you exactly
+- Checks humanstudios.co's **SPF, DKIM and DMARC** in Outreach → Settings, and tells you exactly
   which DNS record to add if something's missing.
 - Sends through Google's own servers as your Workspace mailbox, so SPF and DKIM align with your domain.
 
 **Format and content**
 - Plain text, one part, no tracking, `quoted-printable` or 7-bit encoding, no `X-Mailer` or bulk headers.
+  Builder emails are opt-in and always carry a plain-text part alongside the HTML.
 - An **inbox readiness check** on every email. These **block** sending: unfilled merge tags, leftover
   placeholders like `[Name]`, link shorteners, and a fake "Re:" on a first email. These **lower the score**:
   marketing phrases ("free", "act now", "% off"…), exclamation marks in the subject, ALL CAPS, more than
-  two links, utm tracking, very long emails, images and HTML.
+  two links, utm tracking, very long emails, images and HTML (Builder emails).
 - Subjects are kept in plain ASCII punctuation, like a typed email.
 
 **Sending behaviour**
@@ -118,9 +148,10 @@ reputation clean.
 - Every address's domain is checked for working mail servers (MX) before the first email.
 - Unsubscribes, bounces, "not interested" replies and your do-not-contact list are re-checked
   **right before every send**.
-- A lead can only be in one active campaign at a time, and anyone who has replied is never auto-emailed again.
-- **Auto-pause:** sending stops if bounces reach 5% (over the last 7 days, after 20+ emails) or if Gmail
-  access breaks. If Gmail's own daily limit is ever hit, sending waits until the next day instead of failing.
+- A lead can't be queued twice, and anyone who has replied is never auto-emailed again.
+- **Auto-pause:** sending stops if bounces reach 5% (over the last 7 days, after 20+ emails) or if the
+  connection to Gmail breaks (for example, the app password was revoked). If Gmail's own daily limit is
+  ever hit, sending waits until the next day instead of failing.
 
 **Unsubscribing** (also required by Australia's Spam Act)
 - Every email ends with an opt-out line ("just reply 'unsubscribe'"). It can be reworded but not turned off.
@@ -174,7 +205,7 @@ from the `Dockerfile` in this repo, and `railway.json` already selects it.
 4. **Give it an address.** **Settings → Networking → Generate Domain** (`…up.railway.app`), or better, add a
    **custom domain** such as `outreach.humanstudios.co` (Railway shows the CNAME record to add). Unsubscribe
    links on your own domain look more trustworthy. Put the final https address in `PUBLIC_BASE_URL` and redeploy.
-5. **Sign in** at that address and open **Settings → Email connection** to connect Gmail (next section).
+5. **Sign in** at that address and open **Outreach → Settings** to connect Gmail (next section).
 
 Keep **one replica**: the sender takes a database lock so two copies can't double-send, but there's no
 benefit to running more. On start the container runs `node src/migrate.js` (creates or updates the tables)
@@ -197,14 +228,17 @@ Edits made directly on `main` (for example on github.com) deploy straight away. 
 
 ## Connect Gmail (hello@humanstudios.co)
 
-The same walkthrough is built into the app under **Settings → Email connection**. It fills in your exact
-redirect address, checks your DNS live, and ticks off each step. It takes about 10 minutes, once.
+The same walkthrough is built into the app under **Outreach → Settings**. There are two ways to connect:
 
-Because humanstudios.co is on **Google Workspace**, the app is registered as an **Internal** Google app.
-Only accounts on your domain can use it, and Google doesn't need to review or verify it, even with Gmail
-access.
+- **Gmail with an app password** (recommended, the RawLeads way). About two minutes, no Google Cloud project.
+  The app sends through `smtp.gmail.com` and reads replies through `imap.gmail.com`.
+- **Sign in with Google (Gmail API).** For Workspaces where app passwords are switched off. About 10 minutes, once.
 
-**1. Check SPF, DKIM and DMARC for humanstudios.co.** The app checks these for you. What it looks for:
+Either way, the app only connects as hello@humanstudios.co. Any other address is refused.
+
+### 1. Check SPF, DKIM and DMARC for humanstudios.co
+
+The app checks these live in Outreach → Settings. What it looks for:
 
 | Record | Where | Value |
 |---|---|---|
@@ -214,51 +248,83 @@ access.
 
 Without DKIM, Gmail signs your mail as `gappssmtp.com` and your domain builds no reputation. Fix this first.
 
-**2. Create a Google Cloud project.** Open [Google Cloud → New project](https://console.cloud.google.com/projectcreate)
-signed in as **hello@humanstudios.co**. Name it *Human Studios Outreach*, and under **Organisation / Location**
-choose **humanstudios.co**. This is what makes "Internal" available in step 4. No billing account is needed
-for the Gmail API.
+### 2a. Connect with an app password (recommended)
 
-**3. Turn on the Gmail API.** [APIs & Services → Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) → **Enable**.
+1. Sign in to Google as **hello@humanstudios.co** and open
+   [myaccount.google.com → Security](https://myaccount.google.com/security).
+2. Under **How you sign in to Google**, make sure **2-Step Verification** is on (app passwords need it).
+3. Open [App passwords](https://myaccount.google.com/apppasswords) (or search for "App passwords" in the
+   search bar).
+4. Name it *Human Studios Outreach* and click **Create**.
+5. Copy the 16-character password, paste it into **App password** in Outreach → Settings, and click
+   **Save Settings**.
 
-**4. Set up the consent screen as "Internal".** Open [Google Auth Platform](https://console.cloud.google.com/auth/overview)
-→ **Get started** (older consoles call it "OAuth consent screen"):
-- App name *Human Studios Outreach*, support email hello@humanstudios.co
-- **Audience: Internal**
-- Contact email hello@humanstudios.co, agree, **Create**
+The settings are already filled in for Gmail: `smtp.gmail.com`, port 587 (STARTTLS), your address, and
+IMAP at `imap.gmail.com:993`. Before saving, the app signs in to both. A password that can't send is never
+saved; if only IMAP fails, it saves and warns that replies can't be read yet. The app password is stored
+encrypted (with `ENCRYPTION_KEY`). **Test Connection** checks the details without sending anything.
 
-*Is "Internal" greyed out?* The project isn't inside the humanstudios.co organisation. Create it again while
-signed in as hello@ and choose humanstudios.co as the location. Don't pick "External": Gmail access would
-then need Google's security review.
+*No "App passwords" option?* A Workspace admin needs to allow 2-Step Verification
+([Admin console → Security → 2-Step Verification](https://admin.google.com/ac/security/2sv)), or use
+**Sign in with Google** instead (2b).
+*Test says replies can't be read?* Turn IMAP on in
+[Admin console → Apps → Gmail → End user access](https://admin.google.com/ac/apps/gmail/enduseraccess).
 
-**5. Create the OAuth client.** [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients) → **Create client**:
-- Application type **Web application**, name *Outreach app*
-- **Authorised JavaScript origins:** `https://YOUR-APP-ADDRESS`
-- **Authorised redirect URIs:** `https://YOUR-APP-ADDRESS/api/gmail/oauth/callback`. The app shows the exact
-  value with a copy button. It must match character for character.
-- **Create**, then paste the **Client ID** and **Client secret** into the app (stored encrypted). You can also
-  set them as the `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` variables.
+To disconnect, click **Disconnect** in Outreach → Settings (the password is deleted from the app), and
+revoke the app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
 
-**6. Connect hello@humanstudios.co.** Click **Connect** in the app, choose hello@humanstudios.co (any other
-account is refused and its access revoked), and allow both permissions:
-- *Send email on your behalf* (`gmail.send`): to send campaigns.
-- *Read your email* (`gmail.readonly`): only to spot replies, bounces and unsubscribe requests on campaign
-  threads. Other mail is ignored and never stored. The app can't delete or change anything in your mailbox.
+### 2b. Or: Sign in with Google (Gmail API)
 
-*Seeing "Access blocked: this app is blocked by your admin"?* In
-[Google Admin → Security → API controls](https://admin.google.com/ac/owl/list?tab=configuredApps), find
-*Human Studios Outreach* and set it to **Trusted**, then connect again.
+Choose **Gmail — sign in with Google** in the provider list. Because humanstudios.co is on **Google
+Workspace**, the app is registered as an **Internal** Google app. Only accounts on your domain can use it,
+and Google doesn't need to review or verify it, even with Gmail access.
 
-**7. Send a test.** Use **Send test** to a personal Gmail address. Open it → **⋮ → Show original**: SPF, DKIM and DMARC
-should all say **PASS**, and it should be in **Primary**. For a second opinion, send a test to the address
-[mail-tester.com](https://www.mail-tester.com) gives you and aim for 9/10 or better.
+1. **Create a Google Cloud project.** Open [Google Cloud → New project](https://console.cloud.google.com/projectcreate)
+   signed in as **hello@humanstudios.co**. Name it *Human Studios Outreach*, and under **Organisation / Location**
+   choose **humanstudios.co**. This is what makes "Internal" available in step 3. No billing account is needed
+   for the Gmail API.
+2. **Turn on the Gmail API.** [APIs & Services → Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) → **Enable**.
+3. **Set up the consent screen as "Internal".** Open [Google Auth Platform](https://console.cloud.google.com/auth/overview)
+   → **Get started** (older consoles call it "OAuth consent screen"):
+   - App name *Human Studios Outreach*, support email hello@humanstudios.co
+   - **Audience: Internal**
+   - Contact email hello@humanstudios.co, agree, **Create**
 
-**8. Watch your reputation (optional, recommended).** Add humanstudios.co to
-[Google Postmaster Tools](https://postmaster.google.com) (one TXT record) to see spam-complaint rate and
-domain reputation once you're sending regularly.
+   *Is "Internal" greyed out?* The project isn't inside the humanstudios.co organisation. Create it again while
+   signed in as hello@ and choose humanstudios.co as the location. Don't pick "External": Gmail access would
+   then need Google's security review.
+4. **Create the OAuth client.** [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients) → **Create client**:
+   - Application type **Web application**, name *Outreach app*
+   - **Authorised JavaScript origins:** `https://YOUR-APP-ADDRESS`
+   - **Authorised redirect URIs:** `https://YOUR-APP-ADDRESS/api/gmail/oauth/callback`. The app shows the exact
+     value with a copy button. It must match character for character.
+   - **Create**, then paste the **Client ID** and **Client secret** into the app (stored encrypted). You can also
+     set them as the `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` variables.
+5. **Connect hello@humanstudios.co.** Click **Connect** in the app, choose hello@humanstudios.co (any other
+   account is refused and its access revoked), and allow both permissions:
+   - *Send email on your behalf* (`gmail.send`): to send your outreach.
+   - *Read your email* (`gmail.readonly`): only to spot replies, bounces and unsubscribe requests from your
+     leads. Other mail is ignored and never stored. The app can't delete or change anything in your mailbox.
+
+   *Seeing "Access blocked: this app is blocked by your admin"?* In
+   [Google Admin → Security → API controls](https://admin.google.com/ac/owl/list?tab=configuredApps), find
+   *Human Studios Outreach* and set it to **Trusted**, then connect again.
 
 To disconnect, use **Disconnect** in the app (the access is revoked at Google), or remove the app at
-[myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+[myaccount.google.com/permissions](https://myaccount.google.com/permissions). If both are set up, the most
+recently connected one is used.
+
+### 3. Send a test
+
+Use **Send test** (Outreach → Send Emails) to a personal Gmail address. Open it → **⋮ → Show original**:
+SPF, DKIM and DMARC should all say **PASS**, and a plain-text email should be in **Primary**. For a second
+opinion, send a test to the address [mail-tester.com](https://www.mail-tester.com) gives you and aim for
+9/10 or better.
+
+### 4. Watch your reputation (optional, recommended)
+
+Add humanstudios.co to [Google Postmaster Tools](https://postmaster.google.com) (one TXT record) to see
+spam-complaint rate and domain reputation once you're sending regularly.
 
 ---
 
@@ -294,9 +360,10 @@ npm run dev:api                  # API on http://localhost:4000
 npm run dev:web                  # dashboard on http://localhost:5173 (proxies /api to :4000)
 ```
 
-Google only accepts https redirect addresses, except `http://localhost`. To test the Gmail connection
-locally, use `http://localhost:4000` (run `npm run build` first so the API serves the dashboard) and add
-that origin and `http://localhost:4000/api/gmail/oauth/callback` to the OAuth client.
+The app-password connection works the same locally. For **Sign in with Google**: Google only accepts https
+redirect addresses, except `http://localhost`. Use `http://localhost:4000` (run `npm run build` first so the
+API serves the dashboard) and add that origin and `http://localhost:4000/api/gmail/oauth/callback` to the
+OAuth client.
 One-click unsubscribe headers are only added when `PUBLIC_BASE_URL` is https.
 
 Production-style run: `npm run build && npm start`, which serves everything on one port.
@@ -312,17 +379,19 @@ npm test
 - **Unit tests** (no database needed): the readiness check, Sydney sending hours, warm-up and spacing,
   follow-up timing, reply sorting (bounces, out-of-office, unsubscribe, "not interested"), the plain-text
   MIME, Sydney location checks, email extraction and ranking, lead scoring, tokens and encryption.
-- **End-to-end tests** against a fake Google (OAuth, Gmail send, history and inbox). They run when
-  `TEST_DATABASE_URL` points at a throwaway Postgres database whose name contains `test`:
+- **End-to-end tests** against a fake Google (OAuth, Gmail send, history and inbox) and a local SMTP and IMAP
+  server standing in for smtp.gmail.com and imap.gmail.com. They run when `TEST_DATABASE_URL` points at a
+  throwaway Postgres database whose name contains `test`:
 
 ```bash
 TEST_DATABASE_URL=postgres://postgres@localhost:5432/hs_test npm test
 ```
 
-They cover: the connect flow refusing a wrong account; a plain single-part email from hello@; one email
-per tick with unsubscribe headers; follow-ups threading with the real Gmail Message-ID; replies stopping
-sequences; bounces suppressing addresses; one-click unsubscribe; and holding (not failing) when Gmail's
-daily limit is hit.
+They cover: both connect flows refusing a wrong account (and a bad app password never being saved); a plain
+single-part email from hello@; one email per tick with unsubscribe headers; Send to N leads queuing with the
+reasons leads were skipped; follow-ups threading with the real Message-ID and waiting for a fresh inbox;
+replies read over IMAP stopping follow-ups; bounces suppressing addresses; Builder emails being multipart and
+escaped; cancelling; one-click unsubscribe; and holding (not failing) when Gmail's daily limit is hit.
 
 ---
 
@@ -333,10 +402,10 @@ daily limit is hit.
 | `DATABASE_URL` | yes | Postgres connection string |
 | `AUTH_USER` / `AUTH_PASSWORD` | yes | Dashboard login (password 10+ characters in production) |
 | `SESSION_SECRET` | yes | Signs logins and unsubscribe links. Keep it stable |
-| `ENCRYPTION_KEY` | yes | Encrypts the Gmail connection at rest |
-| `PUBLIC_BASE_URL` | yes for sending | Public https address: OAuth redirect and unsubscribe links |
+| `ENCRYPTION_KEY` | yes | Encrypts the app password and Gmail connection at rest |
+| `PUBLIC_BASE_URL` | yes for sending | Public https address: unsubscribe links (and the Sign in with Google redirect) |
 | `SENDER_EMAIL` | no | Mailbox to send from. Default `hello@humanstudios.co` |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | OAuth client (or paste it in the app) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | Only for Sign in with Google: the OAuth client (or paste it in the app) |
 | `GOOGLE_MAPS_API_KEY` | no | Google Places (New) lead source |
 | `SERPAPI_KEY` | no | SerpAPI lead source |
 | `BRAVE_SEARCH_API_KEY` | no | Brave Search lead source |
@@ -354,4 +423,10 @@ daily limit is hit.
   data most shops publish (JSON-LD, Shopify product data). This is several times faster and keeps the
   container small.
 - **Gmail instead of Resend,** so mail comes from your real mailbox and replies land where you already work.
-- **One service instead of two,** so the OAuth callback, login cookie and unsubscribe links share one address.
+- **Queued, not blasted.** RawLeads' "Send to N leads" sends straight away; here it fills a queue that
+  goes out one email at a time inside Sydney sending hours, with warm-up and daily caps.
+- **Plain text by default, and really plain.** RawLeads opens on the Builder, and its plain-text mode still
+  adds an HTML copy. Here plain text is the default and goes out as a single `text/plain` part; the Builder
+  is opt-in, because designed email leans towards Promotions.
+- **TLS certificates are always checked** when connecting to smtp.gmail.com and imap.gmail.com.
+- **One service instead of two,** so the login cookie, unsubscribe links and Google sign-in share one address.

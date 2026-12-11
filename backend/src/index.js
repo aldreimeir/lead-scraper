@@ -12,9 +12,10 @@ import leadRoutes from './routes/leads.js';
 import campaignRoutes from './routes/campaigns.js';
 import gmailRoutes, { gmailPublic } from './routes/gmail.js';
 import settingsRoutes from './routes/settings.js';
+import outreachRoutes from './routes/outreach.js';
 import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email/unsubscribe.js';
 import { getSettings } from './settings.js';
-import { getAccount } from './email/gmail.js';
+import { getMailbox } from './email/mailbox.js';
 import { startJobRunner, stopJobRunner } from './jobs/runner.js';
 import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
@@ -56,8 +57,8 @@ export function createApp() {
   // ---- One-click unsubscribe (public). GET shows a confirm page; POST unsubscribes.
   // RFC 8058: mailbox providers POST "List-Unsubscribe=One-Click" to the same URL.
   const senderName = async () => {
-    const [settings, account] = await Promise.all([getSettings(), getAccount().catch(() => null)]);
-    return settings.sender.from_name || account?.display_name || 'Human Studios';
+    const [settings, mailbox] = await Promise.all([getSettings(), getMailbox().catch(() => null)]);
+    return settings.sender.from_name || mailbox?.displayName || 'Human Studios';
   };
   app.get('/u/:token', async (req, res) => {
     const t = readUnsubscribeToken(req.params.token);
@@ -87,6 +88,7 @@ export function createApp() {
   app.use('/api', campaignRoutes);
   app.use('/api', gmailRoutes);
   app.use('/api', settingsRoutes);
+  app.use('/api', outreachRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
 
   // ---- Frontend (built React app) with SPA fallback

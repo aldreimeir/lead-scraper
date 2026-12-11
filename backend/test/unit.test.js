@@ -468,3 +468,129 @@ describe('backing off busy websites', () => {
     fetcher.resetHostBackoff();
   });
 });
+
+const builderMod = await import('../src/email/builder.js');
+const compose = await import('../src/email/compose.js');
+const mailbox = await import('../src/email/mailbox.js');
+
+describe('RawLeads-style builder emails, made safe to send', () => {
+  const settings = { sender: { signature: 'Alex\nHuman Studios' }, compliance: { include_opt_out: true, opt_out_text: 'Not for you? Reply "unsubscribe".' } };
+  const design = {
+    subject: 'For {{business}}',
+    blocks: [
+      { type: 'text', textType: 'h2', content: 'Hi {{name}}' },
+      { type: 'text', content: 'We loved <b>this</b> & that.' },
+      { type: 'button', content: 'Bad', url: 'javascript:alert(1)' },
+      { type: 'button', content: 'See our work', url: 'https://humanstudios.co/work' },
+      { type: 'image', src: 'http://example.com/x.png' },
+      { type: 'spacer', height: 9999 },
+      { type: 'script', content: '<script>' },
+    ],
+    style: { textColor: 'red;background:url(x)', font: 'Comic Sans' },
+    logo: { enabled: true, src: 'https://humanstudios.co/logo.png' },
+    footer: { enabled: true, content: '{{company}} · Sydney' },
+  };
+  const lead = { ...compose.SAMPLE_LEAD, company: 'Oud & <Ember>', first_name: null };
+  const out = compose.renderStep({
+    step: { step_order: 1, subject: '', body_text: '', builder: design }, lead, campaign: { format: 'plain' }, settings,
+    sender: { name: 'Human Studios' }, unsubscribeUrl: 'https://outreach.example.test/u/tok',
+  });
+
+  it('escapes text and merged lead data, and drops unknown blocks', () => {
+    assert.match(out.html, /We loved &lt;b&gt;this&lt;\/b&gt; &amp; that\./);
+    assert.match(out.html, /Hi Oud &amp; &lt;Ember&gt;/);
+    assert.ok(!out.html.includes('<script'));
+    assert.equal(out.subject, 'For Oud & <Ember>');
+  });
+  it('keeps only safe links and https images, and clamps styles', () => {
+    assert.ok(!out.html.includes('javascript:'));
+    assert.ok(out.html.includes('href="https://humanstudios.co/work"'));
+    assert.ok(!out.html.includes('http://example.com/x.png'), 'http images are dropped');
+    assert.ok(out.html.includes('https://humanstudios.co/logo.png'));
+    assert.equal(out.images, 1);
+    assert.ok(!out.html.includes('url(x)'));
+    assert.ok(out.html.includes('height:160px'), 'spacer height is clamped');
+    assert.ok(out.html.includes('Helvetica, Arial, sans-serif'), 'unknown fonts fall back');
+  });
+  it('always adds the signature, the opt-out and a working unsubscribe link, never a RawLeads footer', () => {
+    assert.ok(out.html.includes('Alex<br>Human Studios'));
+    assert.ok(out.html.includes('Not for you? Reply &quot;unsubscribe&quot;.'));
+    assert.ok(out.html.includes('href="https://outreach.example.test/u/tok"'));
+    assert.ok(!/rawleads/i.test(out.html));
+    assert.match(out.text, /See our work: https:\/\/humanstudios\.co\/work/);
+    assert.match(out.text, /-- \nAlex\nHuman Studios/);
+    assert.match(out.text, /Not for you\? Reply "unsubscribe"\.$/);
+  });
+  it('reports merge tags with no value, including tags inside blocks', () => {
+    const step = { step_order: 1, subject: 'x', body_text: '', builder: { blocks: [{ type: 'text', content: 'Hi {{first_name}}' }] } };
+    assert.deepEqual(compose.missingTagsFor(step, lead), ['first_name']);
+    assert.equal(builderMod.cleanBuilder('not json'), null);
+    assert.equal(builderMod.cleanBuilder({ rawMode: true }), null);
+  });
+  it('fills the RawLeads merge tags from Human Studios leads', () => {
+    const d = compose.mergeData({ company: 'Goldfield & Banks', suburb: 'Darlinghurst', vertical: 'fragrance', category: 'Niche fragrance house', instagram: 'https://www.instagram.com/goldfieldandbanks/' });
+    assert.equal(d.name, 'Goldfield & Banks');
+    assert.equal(d.business, 'Goldfield & Banks');
+    assert.equal(d.location, 'Darlinghurst');
+    assert.equal(d.niche, 'Niche fragrance house');
+    assert.equal(d.ig_handle, '@goldfieldandbanks');
+    assert.equal(compose.mergeData({ company: 'X', first_name: 'Sarah' }).name, 'Sarah');
+    assert.equal(compose.instagramHandle('https://instagram.com/p/abc123'), null);
+  });
+});
+
+describe('Gmail app-password connection', () => {
+  const form = { smtp_host: 'smtp.gmail.com', smtp_port: 587, smtp_user: 'Hello@HumanStudios.co', smtp_from_email: 'hello@humanstudios.co', smtp_pass: 'abcd efgh ijkl mnop' };
+
+  it('only accepts hello@humanstudios.co, and strips the spaces Google shows in app passwords', () => {
+    const ok = mailbox.readMailForm(form);
+    assert.equal(ok.error, undefined);
+    assert.equal(ok.values.username, 'hello@humanstudios.co');
+    assert.equal(ok.values.password, 'abcdefghijklmnop');
+    assert.equal(ok.values.imap_host, 'imap.gmail.com');
+    assert.equal(ok.values.imap_port, 993);
+    assert.equal(ok.values.smtp_secure, false);
+    assert.match(mailbox.readMailForm({ ...form, smtp_user: 'me@gmail.com' }).error, /only go out from hello@humanstudios\.co/);
+    assert.match(mailbox.readMailForm({ ...form, smtp_from_email: 'other@humanstudios.co' }).error, /only go out from/);
+    assert.match(mailbox.readMailForm({ ...form, smtp_pass: '' }).error, /app password/);
+    assert.equal(mailbox.readMailForm({ ...form, smtp_port: 465 }).values.smtp_secure, true);
+  });
+  it('a blank password keeps the saved one', () => {
+    const existing = { password_enc: crypto.encrypt('savedpassword123') };
+    assert.equal(mailbox.readMailForm({ ...form, smtp_pass: '' }, existing).values.password, 'savedpassword123');
+  });
+  it('never sends the password without TLS to a remote server', () => {
+    const o = mailbox.smtpOptions({ smtp_host: 'smtp.gmail.com', smtp_port: 587, smtp_secure: false, username: 'hello@humanstudios.co' }, 'x');
+    assert.equal(o.requireTLS, true);
+    assert.equal(o.tls, undefined, 'certificates are always checked');
+    assert.equal(mailbox.smtpOptions({ smtp_host: 'smtp.gmail.com', smtp_port: 465, smtp_secure: true }, 'x').secure, true);
+  });
+  it('explains Google’s errors in plain words', () => {
+    const e534 = mailbox.mailErrorFrom({ responseCode: 534, response: '534-5.7.9 Application-specific password required.' });
+    assert.ok(e534.reconnect);
+    assert.match(e534.message, /app password/);
+    assert.ok(mailbox.mailErrorFrom({ code: 'EAUTH', responseCode: 535, response: '535-5.7.8 Username and Password not accepted.' }).reconnect);
+    assert.ok(mailbox.mailErrorFrom({ responseCode: 550, response: '550 5.4.5 Daily user sending limit exceeded.' }).dailyLimit);
+    assert.ok(mailbox.mailErrorFrom({ code: 'ETIMEDOUT', message: 'Connection timeout' }).retryable);
+    assert.ok(mailbox.mailErrorFrom({ responseCode: 421, response: '421 Try again later' }).retryable);
+  });
+  it('trusts "no reply yet" only when the inbox was read in the last 3 hours', () => {
+    const now = new Date('2026-12-11T00:00:00Z');
+    assert.equal(mailbox.inboxFresh({ lastSyncAt: null }, now), false);
+    assert.equal(mailbox.inboxFresh({ lastSyncAt: new Date(now - 3600e3) }, now), true);
+    assert.equal(mailbox.inboxFresh({ lastSyncAt: new Date(now - 4 * 3600e3) }, now), false);
+  });
+});
+
+describe('send queue estimate', () => {
+  const s = { ...SENDING, daily_cap: 40, warmup_enabled: true, warmup_start_cap: 10, warmup_increment: 3 };
+  it('walks forward through sending days with the warm-up ramp', () => {
+    const fri11am = new Date('2026-12-11T00:00:00Z');
+    assert.deepEqual(policy.estimateFinish(5, s, { sentToday: 0, sendingDays: 0 }, fri11am), { date: '2026-12-11', days: 1, startsToday: true });
+    // 10 today, then Mon 13, Tue 16, Wed 19, Thu 22.
+    assert.deepEqual(policy.estimateFinish(60, s, { sentToday: 0, sendingDays: 0 }, fri11am), { date: '2026-12-17', days: 5, startsToday: true });
+    const fri6pm = new Date('2026-12-11T07:00:00Z');
+    assert.equal(policy.estimateFinish(5, s, { sentToday: 10, sendingDays: 0 }, fri6pm).date, '2026-12-14');
+    assert.equal(policy.estimateFinish(0, s, {}, fri11am), null);
+  });
+});

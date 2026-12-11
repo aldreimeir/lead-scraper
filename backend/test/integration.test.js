@@ -134,7 +134,7 @@ test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected
   assert.equal(loc.searchParams.get('gmail'), 'error');
 
   loc = await connectOnce('wrong-account');
-  assert.equal(loc.pathname, '/settings/email');
+  assert.equal(loc.pathname, '/outreach/settings');
   assert.equal(loc.searchParams.get('gmail'), 'error');
   assert.match(loc.searchParams.get('message'), /someone\.else@gmail\.com/);
   assert.ok(mock.state.revoked.includes('rt-wrong'), 'tokens for the wrong account are revoked');
@@ -350,4 +350,294 @@ test('dashboard, lists, export and disconnect', { skip }, async () => {
   assert.ok(mock.state.revoked.includes('rt-good'));
   assert.equal((await api('GET', '/api/gmail/status')).data.connected, false);
   assert.equal(await tick(), 'not_connected');
+});
+
+// ---------------------------------------------------------------------------
+// The RawLeads way in: hello@ connected with a Gmail app password (SMTP sends, IMAP reads replies),
+// and the Outreach tab's API on top of the paced sender.
+// ---------------------------------------------------------------------------
+const APP_PASSWORD = 'abcdefghijklmnop';
+let smtp;
+let imap;
+const unfold = (m, name) => {
+  const line = m.parsed.headerLines.find((h) => h.key === name.toLowerCase())?.line || '';
+  return line.replace(/\r?\n[ \t]+/g, ' ').replace(/^[^:]+:\s*/, '');
+};
+const PLAIN = {
+  mode: 'plain',
+  subject: 'A thought for {{business}}',
+  body: 'Hi {{first_name|there}},\n\nI run Human Studios, a creative studio here in Sydney. We shoot campaign imagery and content for fashion and beauty labels, and I had an idea for {{business}} I would love to show you over a coffee.\n\nWould next week suit?\n\n{{sender_first_name|Alex}}',
+  follow_up: { enabled: true, delay_days: 3, body: 'Hi {{first_name|there}},\n\nBringing this back to the top of your inbox in case it slipped past.\n\n{{sender_first_name|Alex}}' },
+};
+
+test('Outreach → Settings: wrong address refused, a bad app password is never saved, the right one connects', { skip }, async () => {
+  const { startMockSmtp, createFakeImap } = await import('./helpers/mockMail.js');
+  smtp = await startMockSmtp({ user: 'hello@humanstudios.co', pass: APP_PASSWORD });
+  imap = createFakeImap({ user: 'hello@humanstudios.co', pass: APP_PASSWORD });
+  (await import('../src/email/imap.js')).setImapClientFactory(imap.factory);
+
+  let s = (await api('GET', '/api/outreach/smtp')).data;
+  assert.equal(s.configured, false);
+  assert.equal(s.ready, false);
+  assert.equal(s.smtp_host, 'smtp.gmail.com', 'Gmail is the preset');
+  assert.equal(s.smtp_port, 587);
+
+  const form = {
+    smtp_host: '127.0.0.1', smtp_port: smtp.port, smtp_secure: 0, imap_host: '127.0.0.1', imap_port: 993,
+    smtp_from_email: 'hello@humanstudios.co', smtp_from_name: 'Alex at Human Studios',
+  };
+  let r = await api('POST', '/api/outreach/smtp', { ...form, smtp_user: 'someone@gmail.com', smtp_from_email: 'someone@gmail.com', smtp_pass: APP_PASSWORD });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /only go out from hello@humanstudios\.co/);
+
+  r = await api('POST', '/api/outreach/smtp', { ...form, smtp_user: 'hello@humanstudios.co', smtp_pass: 'wrong-password-x' });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /didn’t accept the app password/);
+  assert.equal(await mods.db.one('SELECT id FROM mail_account'), null, 'a password Google refuses is never saved');
+
+  r = await api('POST', '/api/outreach/smtp', { ...form, smtp_user: 'hello@humanstudios.co', smtp_pass: 'abcd efgh ijkl mnop' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.match(r.data.message, /hello@humanstudios\.co is connected/);
+  assert.equal(r.data.ready, true);
+  assert.equal(r.data.active, 'smtp');
+  assert.equal(r.data.from_name, 'Alex at Human Studios');
+  assert.ok(!JSON.stringify(r.data).includes(APP_PASSWORD), 'the password never comes back');
+  const row = await mods.db.one('SELECT password_enc, status FROM mail_account WHERE id = 1');
+  assert.equal(row.status, 'connected');
+  assert.ok(!row.password_enc.includes(APP_PASSWORD), 'stored encrypted');
+
+  r = await api('POST', '/api/outreach/smtp/test', {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await api('POST', '/api/outreach/smtp/test', { ...form, smtp_user: 'hello@humanstudios.co', smtp_pass: '' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.saved, true, 'a blank password tests the saved one');
+
+  // Saving started an inbox read; the first one only notes where the inbox is up to.
+  const first = await mods.inbox.syncInbox();
+  assert.ok(!first.error, first.error);
+  s = (await api('GET', '/api/outreach/smtp')).data;
+  assert.equal(s.configured, true);
+  assert.ok(s.last_sync_at, 'inbox was read');
+  const status = (await api('GET', '/api/sending/status')).data;
+  assert.equal(status.connection, 'smtp');
+  assert.equal(status.connected, true);
+});
+
+test('Outreach: starter templates, recipients marked ready or blocked with the reason', { skip }, async () => {
+  await api('PUT', '/api/settings', { sending: { warmup_enabled: false, daily_cap: 200, hourly_cap: 100, per_domain_daily_cap: 5 } });
+  await api('POST', `/api/campaigns/${campaignId}/pause`);
+
+  let t = await api('GET', '/api/outreach/templates');
+  assert.equal(t.status, 200);
+  assert.equal(t.data.length, 3);
+  assert.ok(t.data.some((x) => x.name === 'Luxury & lifestyle brands' && /Human Studios/.test(x.body) && x.builder_json === null));
+  const design = JSON.stringify({ subject: 'For {{business}}', blocks: [{ type: 'text', content: 'Hi {{name}}' }] });
+  const created = await api('POST', '/api/outreach/templates', { name: 'Designed', subject: 'For {{business}}', body: '', builder_json: design });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(JSON.parse(created.data.builder_json).blocks[0].content, 'Hi {{name}}');
+  assert.equal((await api('POST', '/api/outreach/templates', { name: '', subject: 'x' })).status, 400);
+  const upd = await api('PUT', `/api/outreach/templates/${created.data.id}`, { name: 'Designed 2', subject: 'Hello', builder_json: design });
+  assert.equal(upd.data.name, 'Designed 2');
+  assert.equal((await api('DELETE', `/api/outreach/templates/${created.data.id}`)).status, 200);
+  t = await api('GET', '/api/outreach/templates');
+  assert.equal(t.data.length, 3, 'starters are added once, not again');
+
+  for (const [key, body] of Object.entries({
+    e: { company: 'Label Nine', email: 'sarah@labelnine.com.au', first_name: 'Sarah', website: 'https://labelnine.com.au', suburb: 'Surry Hills', vertical: 'fashion', instagram: 'https://www.instagram.com/labelnine/' },
+    f: { company: 'Quiet House', email: 'hello@quiethouse.com.au', website: 'https://quiethouse.com.au', vertical: 'beauty' },
+    g: { company: 'Atelier Sol', email: 'studio@ateliersol.com.au', website: 'https://ateliersol.com.au', suburb: 'Paddington', vertical: 'luxury' },
+    h: { company: 'Fold Goods', email: 'info@foldgoods.com.au', website: 'https://foldgoods.com.au', vertical: 'fashion' },
+  })) {
+    const r = await api('POST', '/api/leads', body);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    leadIds[key] = r.data.lead.id;
+  }
+  await mods.db.query('UPDATE leads SET no_solicit = TRUE WHERE id = $1', [leadIds.f]);
+  for (const d of ['labelnine.com.au', 'quiethouse.com.au', 'ateliersol.com.au', 'foldgoods.com.au']) {
+    await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [d]);
+  }
+
+  const all = await api('GET', '/api/outreach/recipients?show=all');
+  assert.equal(all.status, 200);
+  const byId = new Map(all.data.leads.map((l) => [l.id, l]));
+  assert.equal(byId.get(leadIds.e).ready, true);
+  assert.equal(byId.get(leadIds.e).source, 'manual');
+  assert.equal(byId.get(leadIds.e).location, 'Surry Hills');
+  assert.equal(byId.get(leadIds.f).blocked, 'Site asks for no cold email');
+  assert.equal(byId.get(leadIds.a).blocked, 'Opted out');
+  assert.equal(byId.get(leadIds.b).blocked, 'Email bounces');
+  assert.equal(byId.get(leadIds.d).blocked, 'Already queued');
+  assert.ok(!byId.has(leadIds.c), 'leads without an email aren’t listed');
+  const ready = await api('GET', '/api/outreach/recipients');
+  assert.ok(ready.data.leads.length >= 3);
+  assert.ok(ready.data.leads.every((l) => l.ready));
+  const found = await api('GET', '/api/outreach/recipients?search=label%20nine');
+  assert.deepEqual(found.data.leads.map((l) => l.id), [leadIds.e]);
+  const meta = await api('GET', '/api/outreach/meta');
+  assert.equal(meta.data.sender.email, 'hello@humanstudios.co');
+  assert.match(meta.data.opt_out, /unsubscribe/);
+  assert.ok(meta.data.merge_tags.some((m) => m.key === 'business'));
+});
+
+test('Outreach: "Send to N leads" queues; the sender sends over SMTP one at a time, then reads the reply over IMAP', { skip }, async () => {
+  let r = await api('POST', '/api/outreach/send', { ...PLAIN, subject: 'Re: quick one', lead_ids: [leadIds.e] });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /Re:/);
+  assert.equal((await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [] })).status, 400);
+
+  r = await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [leadIds.e, leadIds.f, leadIds.a, leadIds.c, leadIds.d, 999999] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.queued, 1);
+  const reasons = Object.fromEntries(r.data.skipped.map((x) => [x.reason, x.count]));
+  assert.deepEqual(reasons, {
+    'Site asks for no cold email': 1, 'Opted out': 1, 'No email': 1, 'Already queued': 1, 'Lead was deleted': 1,
+  });
+  assert.equal(r.data.follow_up.delay_days, 3);
+  assert.ok(r.data.queue.finish?.date, 'says when the queue should be done');
+  const camp = await mods.db.one('SELECT * FROM campaigns WHERE id = $1', [r.data.campaign_id]);
+  assert.equal(camp.origin, 'outreach');
+  assert.equal(camp.status, 'active');
+  assert.equal(camp.format, 'plain');
+  assert.equal(smtp.state.sent.length, 0, 'queued, not blasted');
+  let h = (await api('GET', '/api/outreach/history?status=queued')).data;
+  const queuedE = h.sends.find((x) => x.to_email === 'sarah@labelnine.com.au');
+  assert.ok(queuedE && queuedE.status === 'queued' && queuedE.can_cancel);
+  assert.equal(queuedE.subject, 'A thought for Label Nine', 'History shows the subject the lead will get, not the {{tags}}');
+
+  assert.equal(await tick(), 'sent');
+  assert.equal(smtp.state.sent.length, 1);
+  const m = smtp.state.sent[0];
+  assert.deepEqual(m.envelope, { from: 'hello@humanstudios.co', to: ['sarah@labelnine.com.au'] });
+  assert.equal(m.parsed.from.value[0].address, 'hello@humanstudios.co');
+  assert.equal(m.parsed.from.value[0].name, 'Alex at Human Studios');
+  assert.equal(m.parsed.subject, 'A thought for Label Nine');
+  assert.match(m.parsed.text, /^Hi Sarah,/);
+  assert.match(m.parsed.text, /reply "unsubscribe"/);
+  assert.equal(m.parsed.html, false, 'plain text only');
+  assert.match(unfold(m, 'Content-Type'), /^text\/plain; charset=utf-8/i);
+  assert.match(unfold(m, 'List-Unsubscribe'), /^<https:\/\/outreach\.example\.test\/u\/[^>]+>, <mailto:hello@humanstudios\.co\?subject=unsubscribe>$/);
+  assert.equal(unfold(m, 'List-Unsubscribe-Post'), 'List-Unsubscribe=One-Click');
+
+  const cl = await mods.db.one('SELECT * FROM campaign_leads WHERE campaign_id = $1', [r.data.campaign_id]);
+  assert.equal(cl.status, 'in_progress');
+  assert.equal(cl.last_rfc_message_id, m.parsed.messageId, 'the stored Message-ID is the one in the email');
+  h = (await api('GET', '/api/outreach/history')).data;
+  const rowE = h.sends.find((x) => x.id === cl.id);
+  assert.equal(rowE.status, 'sent');
+  assert.match(rowE.detail, /Follow-up/);
+
+  // Sarah replies: the IMAP read stops her follow-up and marks the lead replied. Personal mail is ignored.
+  imap.receive({
+    from: 'Sarah <sarah@labelnine.com.au>', subject: 'Re: A thought for Label Nine',
+    text: 'Love this. Thursday at 10?\n\nOn Fri, 11 Dec 2026 at 10:00, Alex <hello@humanstudios.co> wrote:\n> Hi Sarah,',
+    inReplyTo: m.parsed.messageId, references: m.parsed.messageId,
+  });
+  imap.receive({ from: 'Friend <friend@example.com>', subject: 'Lunch?', text: 'Lunch Friday?' });
+  const res = await mods.inbox.syncInbox();
+  assert.ok(!res.error, res.error);
+  assert.equal(res.counts.reply, 1);
+  assert.equal((await mods.db.one('SELECT status FROM campaign_leads WHERE id = $1', [cl.id])).status, 'replied');
+  assert.equal((await mods.db.one('SELECT status FROM leads WHERE id = $1', [leadIds.e])).status, 'replied');
+  h = (await api('GET', '/api/outreach/history?status=replied')).data;
+  assert.match(h.sends.find((x) => x.id === cl.id).detail, /Thursday at 10/);
+  assert.equal(await mods.db.one(`SELECT 1 AS x FROM messages WHERE from_email = 'friend@example.com'`), null);
+  assert.deepEqual((await mods.inbox.syncInbox()).counts, {}, 'each message is read once');
+});
+
+test('Outreach: designed email is multipart and safe; follow-ups wait for a fresh inbox; cancel, preview and test send', { skip }, async () => {
+  const design = {
+    blocks: [
+      { type: 'text', textType: 'h2', content: 'Hi {{name}}' },
+      { type: 'text', content: 'A short note from Human Studios about <your> next campaign.' },
+      { type: 'button', content: 'See recent work', url: 'https://humanstudios.co/work' },
+    ],
+  };
+  let r = await api('POST', '/api/outreach/send', {
+    mode: 'builder', subject: 'Ideas for {{business}}', lead_ids: [leadIds.g],
+    builder: { ...design, blocks: [...design.blocks, { type: 'button', content: 'Bad link', url: 'javascript:alert(1)' }] },
+  });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /Bad link/);
+
+  r = await api('POST', '/api/outreach/send', {
+    mode: 'builder', subject: 'Ideas for {{business}}', builder: design, lead_ids: [leadIds.g],
+    follow_up: { enabled: true, delay_days: 2, body: 'Hi {{first_name|there}},\n\nJust checking this reached you.\n\nAlex' },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.queued, 1);
+  const before = smtp.state.sent.length;
+  assert.equal(await tick(), 'sent');
+  const m = smtp.state.sent[before];
+  assert.deepEqual(m.envelope.to, ['studio@ateliersol.com.au']);
+  assert.equal(m.parsed.subject, 'Ideas for Atelier Sol');
+  assert.ok(m.parsed.html.includes('A short note from Human Studios about &lt;your&gt; next campaign.'));
+  assert.ok(m.parsed.html.includes('href="https://humanstudios.co/work"'));
+  assert.match(m.parsed.html, /href="https:\/\/outreach\.example\.test\/u\/[^"]+"/, 'unsubscribe link in the designed email');
+  assert.ok(!/rawleads/i.test(m.parsed.html));
+  assert.match(m.parsed.text, /See recent work: https:\/\/humanstudios\.co\/work/);
+  assert.match(m.parsed.text, /unsubscribe/);
+
+  // The follow-up is due, but the inbox hasn't been read for hours: it waits until it has.
+  const cl = await mods.db.one('SELECT * FROM campaign_leads WHERE campaign_id = $1', [r.data.campaign_id]);
+  await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [cl.id]);
+  await mods.db.query(`UPDATE mail_account SET last_sync_at = NOW() - INTERVAL '5 hours'`);
+  assert.equal(await tick(), 'idle');
+  assert.equal((await api('GET', '/api/sending/status')).data.followUpsHeld, true);
+  await mods.inbox.syncInbox();
+  assert.equal(await tick(), 'sent');
+  const f = smtp.state.sent.at(-1);
+  assert.deepEqual(f.envelope.to, ['studio@ateliersol.com.au']);
+  assert.equal(f.parsed.subject, 'Re: Ideas for Atelier Sol');
+  assert.equal(f.parsed.inReplyTo, m.parsed.messageId);
+  assert.equal(f.parsed.html, false, 'follow-ups are plain-text replies');
+  assert.match(f.parsed.text, /wrote:\n> /);
+
+  // Take a lead back out of the queue.
+  r = await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [leadIds.h] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const queued = (await api('GET', '/api/outreach/history?status=queued')).data.sends.find((x) => x.to_email === 'info@foldgoods.com.au');
+  assert.equal((await api('POST', `/api/outreach/history/${queued.id}/cancel`)).status, 200);
+  assert.equal((await api('POST', `/api/outreach/history/${queued.id}/cancel`)).status, 400);
+  assert.equal(await tick(), 'idle');
+  const q = (await api('GET', '/api/outreach/queue')).data;
+  assert.equal(q.queued, 0);
+
+  // Preview shows exactly what a lead would get, and flags a tag with no value.
+  const p = await api('POST', '/api/outreach/preview', { mode: 'plain', subject: 'Hi {{business}}', body: 'Hello {{first_name}}', lead_id: leadIds.h });
+  assert.equal(p.status, 200, JSON.stringify(p.data));
+  assert.deepEqual(p.data.missing, ['first_name']);
+  assert.equal(p.data.subject, 'Hi Fold Goods');
+
+  // Send Test Email: the same rendering, to any address, marked [TEST], not counted as outreach.
+  r = await api('POST', '/api/outreach/send-test', { to_email: 'me@example.com', subject: 'A thought for {{business}}', rawMode: true, rawBody: 'Hi {{first_name|there}},\n\nTest body.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const t = smtp.state.sent.at(-1);
+  assert.deepEqual(t.envelope.to, ['me@example.com']);
+  assert.equal(t.parsed.subject, '[TEST] A thought for Goldfield & Banks');
+  assert.match(t.parsed.text, /^Hi there,/);
+  const logged = await mods.db.one(`SELECT kind FROM messages WHERE to_email = 'me@example.com'`);
+  assert.equal(logged.kind, 'test');
+
+  // A rejected app password pauses sending with a reason that says where to fix it.
+  r = await api('POST', '/api/outreach/send', { ...PLAIN, follow_up: { enabled: false }, lead_ids: [leadIds.h] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  await mods.db.query(`UPDATE mail_account SET password_enc = $1`, [(await import('../src/crypto.js')).encrypt('revoked-password')]);
+  await tick();
+  const settings = await mods.settings.getSettings({ fresh: true });
+  assert.equal(settings.sending.paused, true);
+  assert.match(settings.sending.auto_paused_reason, /Outreach → Settings/);
+  assert.equal((await mods.db.one('SELECT status FROM mail_account')).status, 'error');
+  // Saving the right password again reconnects and lifts that pause.
+  r = await api('POST', '/api/outreach/smtp', {
+    smtp_host: '127.0.0.1', smtp_port: smtp.port, smtp_secure: 0, imap_host: '127.0.0.1', smtp_user: 'hello@humanstudios.co', smtp_pass: APP_PASSWORD,
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await mods.settings.getSettings({ fresh: true })).sending.paused, false);
+  await mods.inbox.syncInbox();
+  assert.equal(await tick(), 'sent');
+  assert.deepEqual(smtp.state.sent.at(-1).envelope.to, ['info@foldgoods.com.au']);
+});
+
+after(async () => {
+  await smtp?.close();
 });

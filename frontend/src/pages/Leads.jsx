@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, get, post, qs } from '../api.js';
 import { useApi, useDebounced } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
@@ -22,41 +22,6 @@ const VIEWS = [
   { key: 'form', label: 'Form only', set: { status: '', has_email: 'false', not_in_campaign: '' } },
 ];
 const viewOf = (f) => VIEWS.find((v) => Object.entries(v.set).every(([k, val]) => (f[k] || '') === val))?.key || null;
-
-function AddToCampaignModal({ open, onClose, leadIds, onDone }) {
-  const { data } = useApi(open ? '/campaigns' : null);
-  const [campaignId, setCampaignId] = useState('');
-  const [busy, run] = useAction();
-  const toast = useToast();
-  const campaigns = (data?.campaigns || []).filter((c) => c.status !== 'completed');
-  useEffect(() => { if (campaigns.length && !campaignId) setCampaignId(String(campaigns[0].id)); }, [campaigns, campaignId]);
-  const add = () => run('add', async () => {
-    const r = await post(`/campaigns/${campaignId}/leads`, { lead_ids: leadIds });
-    const skipped = Object.entries(r.skipped || {}).map(([why, count]) => `${count} ${why}`).join(', ');
-    toast(`Added ${r.added} lead${r.added === 1 ? '' : 's'}.${skipped ? ` Skipped: ${skipped}.` : ''}`);
-    onDone();
-    onClose();
-  });
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Add to campaign"
-      subtitle={`${n(leadIds.length)} selected. Leads without an email, unsubscribed or already in another running campaign are skipped automatically.`}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!campaignId} loading={busy === 'add'} onClick={add}>Add leads</Button></>}
-    >
-      {!data ? <Loading /> : campaigns.length ? (
-        <Field label="Campaign">
-          <Select value={campaignId} onChange={(e) => setCampaignId(e.target.value)}>
-            {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.status})</option>)}
-          </Select>
-        </Field>
-      ) : (
-        <p className="sub">You don’t have a campaign yet. <Link to="/campaigns" className="link">Create one first</Link>.</p>
-      )}
-    </Modal>
-  );
-}
 
 function TagModal({ open, onClose, leadIds, tags, onDone }) {
   const [text, setText] = useState('');
@@ -175,6 +140,7 @@ function FilterSelect({ label, value, onChange, children }) {
 export default function Leads() {
   const options = useOptions();
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const filters = useMemo(() => Object.fromEntries(FILTER_KEYS.map((k) => [k, params.get(k) || ''])), [params]);
   const [search, setSearch] = useState(filters.search);
   const debounced = useDebounced(search, 300);
@@ -217,7 +183,7 @@ export default function Leads() {
       <PageHeader
         title="Leads"
         count={data ? n(data.total) : undefined}
-        subtitle="Found leads are checked for a Sydney address on their own website (imported or hand-added ones are marked “Added manually”). Open a lead to personalise it before it goes into a campaign."
+        subtitle="Found leads are checked for a Sydney address on their own website (imported or hand-added ones are marked “Added manually”). Open a lead to personalise it before you email it."
         actions={(
           <>
             <Button onClick={() => setModal('import')}><IconUpload size={15} /> Import</Button>
@@ -275,7 +241,7 @@ export default function Leads() {
           {(activeFilters > 0 || filters.search) && (
             <div className="hairline mt-4 flex flex-wrap items-center gap-2 pt-3">
               {filters.job && <span className="chip">From search #{filters.job}<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ job: '' })}>×</button></span>}
-              {filters.not_in_campaign && <span className="chip">Not in a campaign<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ not_in_campaign: '' })}>×</button></span>}
+              {filters.not_in_campaign && <span className="chip">Not emailed yet<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ not_in_campaign: '' })}>×</button></span>}
               {filters.tag && <span className="chip">Tag: {filters.tag}<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ tag: '' })}>×</button></span>}
               <Button variant="ghost" size="sm" className="ml-auto" onClick={() => { setSearch(''); setParams(new URLSearchParams(), { replace: true }); }}>Clear all filters</Button>
             </div>
@@ -290,7 +256,7 @@ export default function Leads() {
             <button type="button" className="kbtn" onClick={selectAllMatching}>Select all {n(data.total)}</button>
           )}
           <span className="flex-1" />
-          <Button size="sm" variant="primary" onClick={() => setModal('campaign')}><IconSend size={13} /> Add to campaign</Button>
+          <Button size="sm" variant="primary" onClick={() => navigate(`/outreach?leads=${[...selected].join(',')}`)}><IconSend size={13} /> Email selected</Button>
           <Button variant="key" onClick={() => setModal('tag')}><IconTag size={13} /> Tag</Button>
           <ConfirmButton
             variant="key"
@@ -393,7 +359,6 @@ export default function Leads() {
       )}
 
       {openLead && <LeadDrawer leadId={openLead.id} startWith={openLead.startWith} onClose={() => setOpenLead(null)} onChanged={refreshAll} />}
-      <AddToCampaignModal open={modal === 'campaign'} onClose={() => setModal(null)} leadIds={[...selected]} onDone={() => { setSelected(new Set()); reload({ quiet: true }); }} />
       <TagModal open={modal === 'tag'} onClose={() => setModal(null)} leadIds={[...selected]} tags={tags} onDone={refreshAll} />
       <ImportModal open={modal === 'import'} onClose={() => setModal(null)} onDone={() => reload({ quiet: true })} />
       <AddLeadModal open={modal === 'add'} onClose={() => setModal(null)} onDone={() => reload({ quiet: true })} />

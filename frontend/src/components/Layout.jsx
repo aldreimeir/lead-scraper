@@ -2,16 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { get, post } from '../api.js';
 import { usePoll } from '../hooks.js';
-import { cx, Led, ThemeSwitch } from './ui.jsx';
-import { IconChart, IconSearch, IconUsers, IconSend, IconInbox, IconSettings, IconLogout } from './Icons.jsx';
+import { cx, ThemeSwitch } from './ui.jsx';
+import { IconChart, IconSearch, IconUsers, IconSend, IconSettings, IconLogout } from './Icons.jsx';
 
 // The instrument's key row: word keys on desktop, icons on small screens, settings is always a gear.
 const NAV = [
   { to: '/', label: 'Overview', icon: IconChart, end: true },
   { to: '/find', label: 'Find', icon: IconSearch, badge: 'job' },
   { to: '/leads', label: 'Leads', icon: IconUsers },
-  { to: '/campaigns', label: 'Campaigns', icon: IconSend },
-  { to: '/replies', label: 'Replies', icon: IconInbox, badge: 'replies' },
+  { to: '/outreach', label: 'Outreach', icon: IconSend }, // RawLeads' paper plane
   { to: '/settings', label: 'Settings', icon: IconSettings, settings: true },
 ];
 
@@ -25,25 +24,6 @@ export function senderSummary(s) {
   if (s.sentToday >= s.dailyCap) return { tone: 'idle', text: 'Daily limit reached' };
   if (s.dueNow > 0) return { tone: 'run', text: 'Sending' };
   return { tone: 'done', text: 'Ready to send' };
-}
-
-function Lamps({ nav }) {
-  const job = nav?.activeJob;
-  const s = senderSummary(nav?.sender);
-  return (
-    <div className="lamps">
-      <Link to="/find" className="lamp" title={job ? 'A lead search is running' : 'The lead finder is idle'}>
-        <Led tone={job ? (job.status === 'queued' ? 'queue' : 'run') : 'idle'} />
-        <span className="label">{job ? (job.status === 'queued' ? 'Queued' : 'Finding') : 'Finder idle'}</span>
-        {job && <span className="val">{job.qualified}/{job.target_count}</span>}
-      </Link>
-      <Link to={nav?.sender?.connected ? '/settings/sending' : '/settings/email'} className="lamp" title={s.text}>
-        <Led tone={s.tone} />
-        <span className="label">{s.text}</span>
-        {nav?.sender?.connected && <span className="val">{nav.sender.sentToday}/{nav.sender.dailyCap}</span>}
-      </Link>
-    </div>
-  );
 }
 
 export default function Layout({ user, onLogout }) {
@@ -75,7 +55,6 @@ export default function Layout({ user, onLogout }) {
           </Link>
           <nav className="keytray nav-tray" aria-label="Main">
             {NAV.map((item) => {
-              const count = item.badge === 'replies' ? nav?.replies : 0;
               return (
                 <NavLink
                   key={item.to}
@@ -87,13 +66,11 @@ export default function Layout({ user, onLogout }) {
                   <span className="lbl">{item.label}</span>
                   <span className="ico"><item.icon /></span>
                   {item.badge === 'job' && nav?.activeJob && <span className="key-led" aria-label="Search running" />}
-                  {count > 0 && <span className="key-badge o-badge" aria-label={`${count} new`}>{count > 99 ? '99+' : count}</span>}
                 </NavLink>
               );
             })}
           </nav>
           <div className="topbar-right">
-            <Lamps nav={nav} />
             <ThemeSwitch />
             <span className="user-email-chip" title={`Signed in as ${user}`}>{user}</span>
             <button type="button" className="nav-btn-signout grid place-items-center" onClick={logout} title="Sign out" aria-label="Sign out">

@@ -1,4 +1,4 @@
-// Settings → Email: step-by-step walkthrough to connect hello@humanstudios.co (Google Workspace)
+// Outreach → Settings → “Sign in with Google”: step-by-step walkthrough to connect hello@humanstudios.co (Google Workspace)
 // through the Gmail API, check the domain's DNS, and send a test.
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -42,7 +42,7 @@ function Instructions({ items }) {
 const DNS_TONE = { pass: 'done', warn: 'warn', fail: 'err', unknown: 'idle' };
 const DNS_TAG = { pass: ['good', 'OK'], warn: ['warn', 'Check'], fail: ['bad', 'Fix'], unknown: ['neutral', 'Unknown'] };
 
-function DnsChecks({ dns, loading, onRecheck }) {
+export function DnsChecks({ dns, loading, onRecheck }) {
   return (
     <div className="space-y-4">
       <p>

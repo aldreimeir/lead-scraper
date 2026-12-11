@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { query, one, tx } from '../db.js';
 import { getSettings } from '../settings.js';
-import { getAccount } from '../email/gmail.js';
-import { renderStep, MERGE_TAGS } from '../email/compose.js';
+import { getMailbox } from '../email/mailbox.js';
+import { renderStep, MERGE_TAGS, SAMPLE_LEAD } from '../email/compose.js';
 import { lintEmail } from '../email/lint.js';
 import { TEMPLATES } from '../email/templates.js';
 import { composeAndSend, senderIdentity } from '../email/sender.js';
@@ -13,11 +13,6 @@ import { config } from '../config.js';
 const r = Router();
 r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
 r.param('clId', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
-
-const SAMPLE_LEAD = {
-  id: null, company: 'Goldfield & Banks', domain: 'goldfieldandbanks.com', first_name: null, suburb: 'Darlinghurst',
-  vertical: 'fragrance', category: 'Perfume & fragrance', personal_line: null, email: 'info@goldfieldandbanks.com',
-};
 
 function cleanSteps(steps) {
   return (Array.isArray(steps) ? steps : []).slice(0, 6).map((s, i) => ({
@@ -179,8 +174,8 @@ async function readinessProblems(campaign) {
     const lint = lintEmail({ subject: s.subject, text: s.body_text, html: s.body_html, format: campaign.format, isFollowUp: s.step_order > 1, templateMode: true });
     for (const i of lint.issues.filter((x) => x.level === 'error')) problems.push(`Email ${s.step_order}: ${i.message}`);
   }
-  const account = await getAccount();
-  if (!account?.refresh_token_enc || account.status !== 'connected') problems.push('Connect Gmail (Settings → Email) before starting.');
+  const mailbox = await getMailbox();
+  if (!mailbox.kind || !mailbox.connected) problems.push('Connect hello@humanstudios.co (Outreach → Settings) before starting.');
   const n = await one(`SELECT COUNT(*)::int AS n FROM campaign_leads WHERE campaign_id = $1 AND status IN ('pending', 'in_progress')`, [campaign.id]);
   if (!n.n) problems.push('Add leads to the campaign.');
   return problems;
@@ -218,8 +213,8 @@ async function previewFor(campaign, stepOrder, leadId, draft = null) {
   if (!lead) lead = await one('SELECT l.* FROM campaign_leads cl JOIN leads l ON l.id = cl.lead_id WHERE cl.campaign_id = $1 ORDER BY cl.id LIMIT 1', [campaign.id]);
   if (!lead) lead = SAMPLE_LEAD;
   const settings = await getSettings();
-  const account = await getAccount();
-  const sender = senderIdentity(settings, account);
+  const mailbox = await getMailbox();
+  const sender = senderIdentity(settings, mailbox);
   let previous = null;
   if (step.step_order > 1) {
     // Follow-ups reply in the same thread: "Re: <first subject>" with the previous email quoted below.
@@ -254,9 +249,9 @@ r.post('/campaigns/:id/preview', async (req, res) => {
 r.post('/campaigns/:id/test', async (req, res) => {
   const campaign = await one('SELECT * FROM campaigns WHERE id = $1', [req.params.id]);
   if (!campaign) return res.status(404).json({ message: 'Not found' });
-  const account = await getAccount();
-  if (!account?.refresh_token_enc || account.status !== 'connected') return res.status(400).json({ message: 'Connect Gmail first (Settings → Email).' });
-  const to = String(req.body?.to || account.email).trim();
+  const mailbox = await getMailbox();
+  if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first (Outreach → Settings).' });
+  const to = String(req.body?.to || mailbox.email).trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ message: 'Enter a valid email address.' });
   try {
     const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id, req.body?.draft);
@@ -264,13 +259,13 @@ r.post('/campaigns/:id/test', async (req, res) => {
     const draftFormat = req.body?.draft?.format;
     const camp = draftFormat ? { ...campaign, format: draftFormat === 'html' ? 'html' : 'plain' } : campaign;
     const sent = await composeAndSend({
-      step: p.step, lead: p.lead, campaign: camp, settings, account, to, kind: 'test', subjectPrefix: '[Test] ',
+      step: p.step, lead: p.lead, campaign: camp, settings, mailbox, to, kind: 'test', subjectPrefix: '[Test] ',
       previous: p.previous,
     });
     await query(
       `INSERT INTO messages (campaign_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
        VALUES ($1, 'out', 'test', $2, $3, $4, $5, $6, $7, $8)`,
-      [campaign.id, to, account.email, `[Test] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+      [campaign.id, to, mailbox.email, `[Test] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
     );
     res.json({ ok: true, to });
   } catch (err) {

@@ -6,7 +6,7 @@ import { getSettings, updateSettings } from '../settings.js';
 import { sourceStatus } from '../scraper/discovery.js';
 import { addSuppression } from '../email/suppress.js';
 import { senderStatus } from '../email/sender.js';
-import { connectionStatus } from '../email/gmail.js';
+import { getMailbox } from '../email/mailbox.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 
 const r = Router();
@@ -101,7 +101,7 @@ r.get('/nav', async (_req, res) => {
 r.get('/dashboard', async (_req, res) => {
   const settings = await getSettings();
   const tz = settings.sending.timezone || 'Australia/Sydney';
-  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, gmail] = await Promise.all([
+  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, mailbox] = await Promise.all([
     one(`SELECT COUNT(*)::int AS total,
            COUNT(*) FILTER (WHERE email IS NOT NULL)::int AS with_email,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::int AS new_7d,
@@ -166,7 +166,7 @@ r.get('/dashboard', async (_req, res) => {
              COALESCE(m.replies, 0) AS replies, COALESCE(m.bounces, 0) AS bounces, COALESCE(m.unsubs, 0) AS unsubs
            FROM days LEFT JOIN l ON l.d = days.d LEFT JOIN m ON m.d = days.d ORDER BY days.d`, [tz]),
     senderStatus(),
-    connectionStatus(),
+    getMailbox(),
   ]);
   const rate = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
   const series = (key) => daily.rows.map((d) => d[key]);
@@ -184,7 +184,11 @@ r.get('/dashboard', async (_req, res) => {
     campaignCounts,
     recentReplies: recentReplies.rows,
     sender,
-    gmail: { connected: gmail.connected, email: gmail.email, status: gmail.status, lastError: gmail.lastError, expectedEmail: gmail.expectedEmail },
+    // hello@'s mailbox, however it's connected (app password or Google sign-in).
+    gmail: {
+      connected: Boolean(mailbox.kind) && mailbox.connected, kind: mailbox.kind, email: mailbox.email, status: mailbox.status,
+      lastError: mailbox.lastError, syncError: mailbox.syncError, lastSyncAt: mailbox.lastSyncAt, expectedEmail: config.sender.expectedEmail,
+    },
     labels: {
       verticals: Object.fromEntries(Object.entries(VERTICALS).map(([k, v]) => [k, v.label])),
       leadTypes: Object.fromEntries(Object.entries(LEAD_TYPES).map(([k, v]) => [k, v.label])),

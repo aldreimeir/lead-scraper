@@ -333,3 +333,12 @@ textarea { line-height: 1.6; resize: vertical; }
 .guide-list > li { padding-left: 4px; margin: 7px 0; }
 .guide-list > li::marker { color: var(--signal-glow); font-weight: 800; font-size: .78rem; }
 @media (max-width: 640px) { .guide-head { padding: 14px 16px; gap: 12px; } .guide-body { padding: 14px 16px 18px; } }
+
+/* Outreach → Settings and History on phones (RawLeads' grid is desktop-only). */
+.smtp-grid > *, .smtp-pair > * { min-width: 0; }
+@media (max-width: 600px) {
+  .smtp-grid { grid-template-columns: 1fr 1fr !important; }
+  .smtp-grid > :first-child { grid-column: 1 / -1; }
+  .smtp-pair { grid-template-columns: 1fr !important; }
+  .queue-strip .qlabel { white-space: normal; line-height: 1.7; flex: 1 1 100%; }
+}

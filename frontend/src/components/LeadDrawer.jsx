@@ -146,7 +146,7 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
       {!lead || !form ? <Loading /> : (
         <div className="space-y-7">
           {data.suppressed && <Callout tone="warn" title="Do not contact">This address unsubscribed, bounced or was blocked. It can’t be emailed.</Callout>}
-          {lead.no_solicit && <Callout tone="warn" title="Their website asks not to be emailed">“{lead.no_solicit_evidence}”. Under the Spam Act, campaigns skip this lead.</Callout>}
+          {lead.no_solicit && <Callout tone="warn" title="Their website asks not to be emailed">“{lead.no_solicit_evidence}”. Under the Spam Act, Outreach skips this lead.</Callout>}
 
           <div className="grid grid-cols-3 gap-3">
             <div className="stat-card !py-4">
@@ -268,7 +268,7 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
             {data.campaigns.length > 0 && (
               <div className="mb-3 flex flex-wrap gap-2">
                 {data.campaigns.map((c) => (
-                  <Link key={c.id} to={`/campaigns/${c.campaign_id}`} className="no-underline"><Badge tone="info">{c.name}: {label(c.status)}</Badge></Link>
+                  <Link key={c.id} to={`/outreach/history?campaign=${c.campaign_id}`} className="no-underline"><Badge tone="info">{c.name}: {label(c.status)}</Badge></Link>
                 ))}
               </div>
             )}

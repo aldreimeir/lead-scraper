@@ -3,7 +3,8 @@
 import { config } from '../config.js';
 import { pool, query, one, tx } from '../db.js';
 import { getSettings, updateSettings, getState, setState } from '../settings.js';
-import { getAccount, sendRaw, GmailError } from './gmail.js';
+import { GmailError } from './gmail.js';
+import { getMailbox, deliver, inboxFresh, markMailAccount } from './mailbox.js';
 import { buildMime, makeMessageId } from './mime.js';
 import { renderStep } from './compose.js';
 import { lintEmail } from './lint.js';
@@ -61,7 +62,7 @@ async function bounceGuard(settings) {
 
 export async function senderStatus() {
   const settings = await getSettings({ fresh: true });
-  const account = await getAccount();
+  const mailbox = await getMailbox();
   const stats = await sendStats(settings);
   const win = windowInfo(new Date(), settings.sending);
   const cap = effectiveDailyCap(settings.sending, stats.sendingDays);
@@ -74,7 +75,11 @@ export async function senderStatus() {
   return {
     paused: Boolean(settings.sending.paused),
     pausedReason: settings.sending.auto_paused_reason || null,
-    connected: Boolean(account?.refresh_token_enc) && account?.status === 'connected',
+    connected: Boolean(mailbox.kind) && mailbox.connected,
+    connection: mailbox.kind,
+    email: mailbox.email,
+    inboxCheckedAt: mailbox.lastSyncAt || null,
+    followUpsHeld: Boolean(mailbox.kind) && !inboxFresh(mailbox),
     windowOpen: win.open,
     nextWindowOpen: win.nextOpen,
     sentToday: stats.sentToday,
@@ -95,25 +100,26 @@ async function setItem(id, fields) {
   await query(`UPDATE campaign_leads SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...keys.map((k) => fields[k])]);
 }
 
-export function senderIdentity(settings, account) {
+export function senderIdentity(settings, mailbox) {
   return {
-    name: (settings.sender.from_name || account?.display_name || 'Human Studios').trim(),
+    name: (settings.sender.from_name || mailbox?.displayName || mailbox?.display_name || 'Human Studios').trim(),
     firstName: settings.sender.first_name || null,
-    email: account?.email || config.sender.expectedEmail,
+    email: mailbox?.email || config.sender.expectedEmail,
   };
 }
 
 /**
- * Renders + sends one email through Gmail and returns { gmailId, threadId, rfcId, rendered }.
+ * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered }.
  * Used by the campaign loop, one-off sends and test sends.
  */
-export async function composeAndSend({ step, lead, campaign, settings, account, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '' }) {
-  const sender = senderIdentity(settings, account);
-  const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html')
+export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '' }) {
+  const box = mailbox || await getMailbox();
+  const sender = senderIdentity(settings, box);
+  const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html' || step.builder)
     ? unsubscribeUrl(config.publicBaseUrl, to, campaignLeadId) : null;
   const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
   const lint = lintEmail({
-    subject: rendered.subject, text: rendered.text, html: rendered.html, format: campaign.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing,
+    subject: rendered.subject, text: rendered.text, html: rendered.html, format: rendered.html ? 'html' : 'plain', isFollowUp: step.step_order > 1, missingTags: rendered.missing,
   });
   const errors = lint.issues.filter((i) => i.level === 'error');
   if (errors.length && kind !== 'test') {
@@ -134,32 +140,42 @@ export async function composeAndSend({ step, lead, campaign, settings, account, 
     messageId,
     listUnsubscribe: settings.compliance.list_unsubscribe_header ? { url: unsub, mailto: sender.email } : null,
   });
-  const sent = await sendRaw(raw, { threadId });
-  return { gmailId: sent.id, threadId: sent.threadId, rfcId: sent.messageId || messageId, rendered, lint };
+  const sent = await deliver(raw, { threadId, from: sender.email, to, mailbox: box });
+  const rfcId = sent.messageId || messageId;
+  // Gmail API sends report Gmail's thread; SMTP sends are threaded by Message-ID, so that's the key.
+  return { gmailId: sent.id, threadId: sent.threadId || null, threadKey: sent.threadId || rfcId, rfcId, rendered, lint };
 }
 
-async function handleSendError(item, err, settings) {
-  if (err instanceof GmailError && err.reconnect) {
-    const reason = 'Paused automatically: Gmail access stopped working. Reconnect hello@humanstudios.co in Settings → Email, then resume.';
-    await query(`UPDATE gmail_account SET status = 'error', last_error = $1 WHERE id = 1`, [err.message]);
+async function handleSendError(item, err, settings, mailbox) {
+  if (err.reconnect) {
+    if (mailbox?.kind === 'gmail_api') {
+      await query(`UPDATE gmail_account SET status = 'error', last_error = $1 WHERE id = 1`, [err.message]);
+    } else {
+      await markMailAccount({ status: 'error', last_error: err.message });
+    }
+    const reason = mailbox?.kind === 'gmail_api'
+      ? 'Paused automatically: Gmail access stopped working. Reconnect hello@humanstudios.co in Outreach → Settings, then resume.'
+      : 'Paused automatically: Google stopped accepting hello@’s app password. Save a new one in Outreach → Settings, then resume.';
     await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
+    // Nothing went out: this lead goes first once the mailbox is reconnected and sending resumes.
+    await setItem(item.id, { next_send_at: new Date(), error: null });
     return;
   }
-  if (err instanceof GmailError && /daily|limit exceeded|quota/i.test(`${err.code} ${err.message}`) && err.status !== 429) {
+  if (err.dailyLimit || (err instanceof GmailError && /daily|limit exceeded|quota/i.test(`${err.code} ${err.message}`) && err.status !== 429)) {
     const tomorrow = new Date(Date.now() + 20 * 3600 * 1000);
     await setState('sender:blocked_until', tomorrow.toISOString());
     console.warn('[sender] Gmail daily sending limit reached; holding until', tomorrow.toISOString());
     return;
   }
   const attempts = (item.attempts || 0) + 1;
-  if ((err instanceof GmailError && err.retryable) && attempts < 4) {
+  if (err.retryable && attempts < 4) {
     await setItem(item.id, { attempts, error: err.message, next_send_at: new Date(Date.now() + 15 * 60000 * attempts) });
     return;
   }
   await setItem(item.id, { status: 'failed', attempts, error: err.message });
 }
 
-async function pickNext(settings, stats) {
+async function pickNext(settings, stats, { holdFollowUps = false } = {}) {
   const { rows } = await query(
     `SELECT cl.*, c.name AS campaign_name, c.format, c.stop_on_reply, c.quote_previous, c.branding, c.daily_limit
      FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
@@ -179,13 +195,15 @@ async function pickNext(settings, stats) {
   )).rows.map((r) => [r.d, Number(r.n)]));
   const domainCap = settings.sending.per_domain_daily_cap || 2;
   return rows.find((r) => {
+    // Never follow up on a stale inbox: they might have replied and we haven't read it yet.
+    if (holdFollowUps && r.next_step > 1) return false;
     if (r.daily_limit && (perCampaign.get(r.campaign_id) || 0) >= r.daily_limit) return false;
     const d = String(r.email).split('@')[1]?.toLowerCase();
     return (perDomain.get(d) || 0) < domainCap;
   }) || null;
 }
 
-async function processItem(item, settings, account) {
+async function processItem(item, settings, mailbox) {
   const lead = await one('SELECT * FROM leads WHERE id = $1', [item.lead_id]);
   if (!lead) return setItem(item.id, { status: 'skipped', error: 'Lead was deleted' });
   if (lead.status === 'unsubscribed') return setItem(item.id, { status: 'unsubscribed' });
@@ -216,14 +234,14 @@ async function processItem(item, settings, account) {
   let sent;
   try {
     sent = await composeAndSend({
-      step, lead, campaign, settings, account, to: item.email, previous, campaignLeadId: item.id,
+      step, lead, campaign, settings, mailbox, to: item.email, previous, campaignLeadId: item.id,
       threadId: isFollowUp ? item.thread_id : undefined,
       inReplyTo: isFollowUp ? item.last_rfc_message_id : undefined,
       references: isFollowUp && references.length ? [...new Set(references)] : undefined,
     });
   } catch (err) {
     if (err.contentError) return setItem(item.id, { status: 'failed', error: err.message });
-    await handleSendError(item, err, settings);
+    await handleSendError(item, err, settings, mailbox);
     throw err;
   }
 
@@ -233,7 +251,7 @@ async function processItem(item, settings, account) {
       `INSERT INTO messages (campaign_id, campaign_lead_id, lead_id, step_order, direction, kind, to_email, from_email, subject,
          snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
        VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11)`,
-      [item.campaign_id, item.id, lead.id, step.step_order, item.email, account.email, sent.rendered.subject,
+      [item.campaign_id, item.id, lead.id, step.step_order, item.email, mailbox.email, sent.rendered.subject,
         sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
     );
     const next = (await db.query(
@@ -247,7 +265,7 @@ async function processItem(item, settings, account) {
          last_rfc_message_id = $6, first_subject = COALESCE(first_subject, $7), last_body_text = $8, last_sent_at = $9
        WHERE id = $1`,
       [item.id, next ? 'in_progress' : 'completed', next ? next.step_order : step.step_order + 1,
-        next ? followUpTime(now, next.delay_days, settings.sending) : now, sent.threadId, sent.rfcId,
+        next ? followUpTime(now, next.delay_days, settings.sending) : now, sent.threadKey, sent.rfcId,
         sent.rendered.subject, sent.rendered.text, now],
     );
     await db.query(
@@ -283,8 +301,8 @@ export async function senderTick({ now = new Date() } = {}) {
     await completeFinishedCampaigns();
     const settings = await getSettings({ fresh: true });
     if (settings.sending.paused) return 'paused';
-    const account = await getAccount();
-    if (!account?.refresh_token_enc || account.status !== 'connected') return 'not_connected';
+    const mailbox = await getMailbox();
+    if (!mailbox.kind || !mailbox.connected) return 'not_connected';
     const blockedUntil = await getState('sender:blocked_until');
     if (blockedUntil && new Date(blockedUntil) > now) return 'gmail_limit';
     const win = windowInfo(now, settings.sending);
@@ -297,11 +315,11 @@ export async function senderTick({ now = new Date() } = {}) {
     if (stats.sentLastHour >= settings.sending.hourly_cap) return 'hourly_cap';
     if (await bounceGuard(settings)) return 'bounce_pause';
 
-    const item = await pickNext(settings, stats);
+    const item = await pickNext(settings, stats, { holdFollowUps: !inboxFresh(mailbox, now) });
     if (!item) return 'idle';
     let outcome;
     try {
-      outcome = (await processItem(item, settings, account)) ? 'sent' : 'skipped';
+      outcome = (await processItem(item, settings, mailbox)) ? 'sent' : 'skipped';
     } catch (err) {
       outcome = 'send_failed';
       console.error(`[sender] ${item.email}: ${err.message}`);

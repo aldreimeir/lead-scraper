@@ -5,7 +5,7 @@ import { useOptions } from '../options.js';
 import { PageHeader, senderSummary } from '../components/Layout.jsx';
 import JobConsole from '../components/JobConsole.jsx';
 import {
-  Badge, Button, Card, Empty, ErrorNote, Led, Loading, Progress, Stat, Status, StatusBadge, useAction,
+  Button, Card, Empty, ErrorNote, Led, Loading, Progress, Stat, Status, StatusBadge, useAction,
 } from '../components/ui.jsx';
 import { IconCheck, IconChevron, IconInbox, IconSearch, IconSend } from '../components/Icons.jsx';
 import { fmtDate, n, pct, timeAgo, timeUntil } from '../format.js';
@@ -16,11 +16,11 @@ const CAMPAIGN_TONE = { active: 'run', paused: 'warn', draft: 'idle', completed:
 
 function SetupChecklist({ dash, settings, dns }) {
   const items = [
-    { done: dash.gmail.connected, label: `Connect ${dash.gmail.expectedEmail}`, hint: 'Campaigns send through your Google Workspace mailbox.', to: '/settings/email' },
-    { done: dns ? dns.ok : null, label: 'Check SPF, DKIM and DMARC for your domain', hint: 'The single biggest factor in staying out of spam.', to: '/settings/email' },
+    { done: dash.gmail.connected, label: `Connect ${dash.gmail.expectedEmail}`, hint: 'Paste a Google app password in Outreach → Settings. Emails go out from your own mailbox.', to: '/outreach/settings' },
+    { done: dns ? dns.ok : null, label: 'Check SPF, DKIM and DMARC for your domain', hint: 'The single biggest factor in staying out of spam.', to: '/outreach/settings' },
     { done: Boolean(settings?.sender?.first_name), label: 'Add your first name and signature', hint: 'Used to sign emails so they read like they came from a person.', to: '/settings/sender' },
     { done: dash.leads.total > 0, label: 'Find your first Sydney leads', hint: 'Pick sectors and areas; every brand is verified as being in Sydney.', to: '/find' },
-    { done: dash.campaigns.length > 0, label: 'Create a campaign', hint: 'Start from a plain-text template written for luxury brands.', to: '/campaigns' },
+    { done: dash.campaigns.length > 0, label: 'Send your first emails', hint: 'Plain text, written for luxury brands, sent a few at a time in business hours.', to: '/outreach' },
   ];
   const doneCount = items.filter((i) => i.done).length;
   if (doneCount === items.length) return null;
@@ -69,7 +69,7 @@ function SendingCard({ sender, onChange }) {
     >
       <Status tone={s.tone}>{s.text}</Status>
       {sender.pausedReason && <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{sender.pausedReason}</p>}
-      {!sender.connected && <p className="sub mt-2">Connect hello@humanstudios.co to start sending. <Link to="/settings/email" className="link">Connect Gmail →</Link></p>}
+      {!sender.connected && <p className="sub mt-2">Connect hello@humanstudios.co to start sending. <Link to="/outreach/settings" className="link">Connect Gmail →</Link></p>}
       <div className="mt-5">
         <div className="mb-2 flex justify-between"><span className="cap">Sent today</span><span className="num text-[13px] text-cream-100">{sender.sentToday} / {sender.dailyCap}</span></div>
         <Progress value={sender.sentToday} max={sender.dailyCap} size="lg" />
@@ -83,7 +83,10 @@ function SendingCard({ sender, onChange }) {
           <dd className="text-[13px] text-cream-100">{sender.windowOpen ? (sender.nextSendAfter ? timeUntil(sender.nextSendAfter) : 'when due') : fmtDate(sender.nextWindowOpen)}</dd>
         </div>
       </dl>
-      <Link to="/settings/sending" className="link mt-5 inline-block text-[12.5px]">Sending settings →</Link>
+      <div className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
+        <Link to="/outreach/history" className="link">Queue &amp; history →</Link>
+        <Link to="/settings/sending" className="link">Sending settings →</Link>
+      </div>
     </Card>
   );
 }
@@ -96,13 +99,13 @@ function ReadyCard({ dash }) {
       <div className="con-glow" />
       <div className="con-scan" />
       <div className="con-in">
-        <div className="con-top"><span className="con-tag"><i />Ready to send</span><span className="con-meta">not in a campaign</span></div>
+        <div className="con-top"><span className="con-tag"><i />Ready to send</span><span className="con-meta">not emailed yet</span></div>
         <div className="con-title !mb-2">{n(ready)} {ready === 1 ? 'lead' : 'leads'}</div>
         <p className="mb-4 text-[12.5px] leading-relaxed text-[rgba(255,200,160,.7)]">
           {n(dash.leads.named)} have a named person’s email and {n(dash.leads.marketing)} a marketing or PR inbox.
         </p>
         <div className="flex flex-wrap gap-2">
-          <Link to="/campaigns" className="btn-teal btn-sm"><IconSend size={14} /> Start a campaign</Link>
+          <Link to="/outreach" className="btn-teal btn-sm"><IconSend size={14} /> Send emails</Link>
           <Link to="/leads?status=new&has_email=true&not_in_campaign=true" className="kbtn">Review leads</Link>
         </div>
       </div>
@@ -146,11 +149,11 @@ export default function Dashboard() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
-          <Card eyebrow="Inbox" title="Latest replies" actions={<Link to="/replies" className="kbtn">All replies</Link>} bodyClassName="!px-0 !pb-2">
+          <Card eyebrow="Inbox" title="Latest replies" actions={<Link to="/outreach/history?status=replied" className="kbtn">All replies</Link>} bodyClassName="!px-0 !pb-2">
             {dash.recentReplies.length ? (
               <div>
                 {dash.recentReplies.map((m) => (
-                  <Link key={m.id} to="/replies" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'auto minmax(0,1fr) auto' }}>
+                  <Link key={m.id} to="/outreach/history?status=replied" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'auto minmax(0,1fr) auto' }}>
                     <StatusBadge status={m.kind} />
                     <div className="min-w-0">
                       <div className="truncate text-[13.5px] font-semibold text-cream-100">{m.company || m.from_email}</div>
@@ -161,7 +164,7 @@ export default function Dashboard() {
                 ))}
               </div>
             ) : (
-              <Empty icon={<IconInbox size={22} />} title="No replies yet">Replies to your campaigns appear here. The inbox is checked every few minutes.</Empty>
+              <Empty icon={<IconInbox size={22} />} title="No replies yet">Replies to your emails appear here. The inbox is checked every few minutes.</Empty>
             )}
           </Card>
 
@@ -208,15 +211,14 @@ export default function Dashboard() {
             ) : <p className="sub">No leads yet.</p>}
           </Card>
           {dash.campaigns.length > 0 && (
-            <Card eyebrow="Outreach" title="Campaigns" actions={<Link to="/campaigns" className="kbtn">All</Link>} bodyClassName="!px-0 !pb-2">
+            <Card eyebrow="Outreach" title="Recent sends" actions={<Link to="/outreach/history" className="kbtn">History</Link>} bodyClassName="!px-0 !pb-2">
               {dash.campaigns.map((c) => (
-                <Link key={c.id} to={`/campaigns/${c.id}`} className="jrow !grid !py-3 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
+                <Link key={c.id} to={`/outreach/history?campaign=${c.id}`} className="jrow !grid !py-3 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
                   <span className="j-ind min-w-0">
                     <span className="jname truncate !normal-case">{c.name}</span>
                     <span className="jloc">{c.contacted} of {c.leads} contacted · {c.replied} replied</span>
                   </span>
                   <span className="flex items-center gap-2">
-                    {c.format === 'plain' && <Badge>Plain</Badge>}
                     <Led tone={CAMPAIGN_TONE[c.status]} title={c.status} />
                   </span>
                 </Link>

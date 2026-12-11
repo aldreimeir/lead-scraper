@@ -3,7 +3,6 @@ import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { del, post, put, qs } from '../api.js';
 import { useApi, useDebounced } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
-import EmailSetup from '../components/EmailSetup.jsx';
 import {
   Badge, Button, Callout, Card, Chip, ErrorNote, Field, Input, Led, Loading, Select, Status, Tabs, Textarea, Toggle,
   useAction, useReducedMotion, useTheme,
@@ -11,8 +10,8 @@ import {
 import { IconSearch } from '../components/Icons.jsx';
 import { fmtDate } from '../format.js';
 
+// The email connection lives in Outreach → Settings (RawLeads' layout); /settings/email redirects there.
 const TABS = [
-  { key: 'email', label: 'Email connection' },
   { key: 'sending', label: 'Sending' },
   { key: 'sender', label: 'Sender & signature' },
   { key: 'compliance', label: 'Compliance' },
@@ -395,18 +394,17 @@ function DisplaySettings() {
 }
 
 export default function Settings() {
-  const { tab = 'email' } = useParams();
+  const { tab = 'sending' } = useParams();
   const navigate = useNavigate();
   const { data, error, reload, setData } = useApi('/settings');
   const onSaved = (r) => { if (r) setData(r); else reload({ quiet: true }); };
-  const current = TABS.find((t) => t.key === tab) ? tab : 'email';
-  const standalone = ['email', 'suppressions', 'display'];
+  const current = TABS.find((t) => t.key === tab) ? tab : 'sending';
+  const standalone = ['suppressions', 'display'];
   return (
     <>
-      <PageHeader title="Settings" subtitle="Gmail, sending limits, your signature and the safeguards that keep email out of spam." />
+      <PageHeader title="Settings" subtitle="Sending limits, your signature and the safeguards that keep email out of spam. The Gmail connection is in Outreach → Settings." />
       <Tabs className="!mb-6" tabs={TABS} value={current} onChange={(k) => navigate(`/settings/${k}`)} />
       {!standalone.includes(current) && <ErrorNote error={error} onRetry={reload} />}
-      {current === 'email' && <EmailSetup />}
       {current === 'suppressions' && <Suppressions />}
       {current === 'display' && <DisplaySettings />}
       {!standalone.includes(current) && (!data ? !error && <Loading /> : (

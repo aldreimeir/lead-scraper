@@ -1,0 +1,652 @@
+// The Outreach tab (laid out like RawLeads: Send Emails / Templates / History / Settings) on the
+// Human Studios engine. "Send to N leads" doesn't blast them: it queues the emails, and the sender
+// sends them one at a time inside Sydney business hours, under the daily cap and warm-up, and checks
+// every opt-out again just before each email. Replies, bounces and opt-outs stop a lead's follow-up.
+import { Router } from 'express';
+import { config } from '../config.js';
+import { query, one, tx } from '../db.js';
+import { decrypt } from '../crypto.js';
+import { getSettings, updateSettings, getState, setState } from '../settings.js';
+import {
+  getMailAccount, publicMailAccount, readMailForm, checkMailLogin, saveMailAccount, disconnectMailAccount, markMailAccount,
+  getMailbox,
+} from '../email/mailbox.js';
+import { connectionStatus } from '../email/gmail.js';
+import { syncInbox } from '../email/inbox.js';
+import { renderStep, missingTagsFor, mergeData, asciiPunctuation, SAMPLE_LEAD, MERGE_TAGS } from '../email/compose.js';
+import { renderMergeTags } from '../utils/text.js';
+import { cleanBuilder, safeUrl, renderBuilderEmail, builderTemplates } from '../email/builder.js';
+import { lintEmail } from '../email/lint.js';
+import { composeAndSend, senderIdentity, senderStatus, sendStats } from '../email/sender.js';
+import { loadSuppressions } from '../email/suppress.js';
+import { unsubscribeUrl } from '../email/unsubscribe.js';
+import { effectiveDailyCap, estimateFinish } from '../email/policy.js';
+import { TEMPLATES } from '../email/templates.js';
+import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
+
+const r = Router();
+r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+
+const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+const RECENT_DAYS = 30; // don't cold-email the same lead twice inside a month
+const MAX_SEND = 1000;
+
+// Where a lead came from, grouped the way RawLeads shows sources (map pin / globe), plus our own.
+const SOURCE_GROUPS = {
+  google_maps: { label: 'Google Maps', sources: ['google_places', 'serpapi_maps', 'osm'] },
+  google_search: { label: 'Web & editorial', sources: ['serpapi', 'editorial', 'starter'] },
+  manual: { label: 'Added by you', sources: ['manual', 'import'] },
+};
+const SOURCE_LABELS = {
+  google_places: 'Google Maps', serpapi_maps: 'Google Maps', osm: 'OpenStreetMap', serpapi: 'Google Search', editorial: 'Editorial (Broadsheet, Urban List)',
+  starter: 'Human Studios starter list', manual: 'Added by hand', import: 'CSV import',
+};
+const srcGroup = (source) => Object.entries(SOURCE_GROUPS).find(([, g]) => g.sources.includes(source))?.[0] || 'google_search';
+
+const parseIds = (v) => [...new Set((Array.isArray(v) ? v : String(v || '').split(','))
+  .map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n > 0))];
+
+async function clearReconnectPause() {
+  const settings = await getSettings({ fresh: true });
+  if (/Gmail access stopped working|app password/.test(settings.sending.auto_paused_reason || '')) {
+    await updateSettings({ sending: { paused: false, auto_paused_reason: '' } });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Settings: hello@'s Gmail, connected with an app password (SMTP sends, IMAP reads replies)
+// ---------------------------------------------------------------------------
+async function mailSetup() {
+  const [row, settings, mailbox, gmail] = await Promise.all([getMailAccount(), getSettings({ fresh: true }), getMailbox(), connectionStatus()]);
+  return {
+    ...publicMailAccount(row, settings),
+    active: mailbox.kind,
+    ready: Boolean(mailbox.kind) && mailbox.connected,
+    mailbox_email: mailbox.email,
+    sync_error: mailbox.syncError || null,
+    gmail_api: {
+      connected: gmail.connected, status: gmail.status, email: gmail.email, client_configured: gmail.clientConfigured, last_error: gmail.lastError,
+    },
+  };
+}
+
+r.get('/outreach/smtp', async (_req, res) => res.json(await mailSetup()));
+
+// "Save Settings": checks the app password with Google first, so a typo is never saved.
+r.post('/outreach/smtp', async (req, res) => {
+  const existing = await getMailAccount();
+  const { values, error } = readMailForm(req.body || {}, existing);
+  if (error) return res.status(400).json({ message: error });
+  const check = await checkMailLogin(values, values.password);
+  if (!check.smtp.ok) return res.status(400).json({ message: check.smtp.error, imap: check.imap });
+  await saveMailAccount(values, check);
+  const fromName = req.body?.smtp_from_name ?? req.body?.from_name;
+  if (fromName !== undefined) await updateSettings({ sender: { from_name: String(fromName || '') } });
+  await clearReconnectPause();
+  syncInbox().catch(() => {});
+  res.json({
+    ...(await mailSetup()),
+    message: check.imap.ok
+      ? `✓ Settings saved — ${values.username} is connected.`
+      : `Saved. ${values.username} can send, but replies can’t be read yet: ${check.imap.error}`,
+    warning: check.imap.ok ? null : check.imap.error,
+  });
+});
+
+// "Test Connection": tests what's in the form (blank password = the saved one), or the saved settings.
+r.post('/outreach/smtp/test', async (req, res) => {
+  const existing = await getMailAccount();
+  const b = req.body || {};
+  let acct;
+  let pass;
+  if (b.smtp_user || b.smtp_host || b.smtp_pass) {
+    const { values, error } = readMailForm(b, existing);
+    if (error) return res.status(400).json({ message: error });
+    acct = values;
+    pass = values.password;
+  } else {
+    if (!existing?.password_enc) return res.status(400).json({ message: 'Save your email settings first, then test them.' });
+    acct = existing;
+    pass = decrypt(existing.password_enc);
+  }
+  const check = await checkMailLogin(acct, pass);
+  if (!check.smtp.ok) return res.status(400).json({ message: check.smtp.error, imap: check.imap });
+  const isSaved = Boolean(existing?.password_enc) && acct.username === existing.username && acct.smtp_host === existing.smtp_host
+    && Number(acct.smtp_port) === Number(existing.smtp_port) && pass === decrypt(existing.password_enc);
+  if (isSaved) {
+    await markMailAccount({ status: 'connected', last_error: null, imap_error: check.imap.ok ? null : check.imap.error, verified_at: new Date() });
+    await clearReconnectPause();
+  }
+  res.json({
+    ok: true,
+    saved: isSaved,
+    message: check.imap.ok
+      ? `✓ Connection successful! ${acct.username} can send, and replies will be read.${isSaved ? '' : ' Click Save Settings to use it.'}`
+      : `Sending works, but replies can’t be read yet: ${check.imap.error}`,
+    warning: check.imap.ok ? null : check.imap.error,
+  });
+});
+
+r.delete('/outreach/smtp', async (_req, res) => {
+  await disconnectMailAccount();
+  res.json(await mailSetup());
+});
+
+// Everything the composer needs to show an email exactly as it will be sent.
+r.get('/outreach/meta', async (_req, res) => {
+  const [settings, mailbox] = await Promise.all([getSettings({ fresh: true }), getMailbox()]);
+  const sender = senderIdentity(settings, mailbox);
+  res.json({
+    sender: { name: sender.name, email: sender.email, first_name: settings.sender.first_name || '' },
+    signature: settings.sender.signature || '',
+    opt_out: settings.compliance.include_opt_out !== false ? settings.compliance.opt_out_text || '' : '',
+    unsubscribe_link: Boolean(unsubscribeUrl(config.publicBaseUrl, 'x@example.com', null)),
+    merge_tags: MERGE_TAGS,
+    sample_lead: SAMPLE_LEAD,
+    sectors: Object.entries(VERTICALS).map(([key, v]) => ({ key, label: v.label })),
+    lead_types: Object.entries(LEAD_TYPES).map(([key, v]) => ({ key, label: v.label })),
+    sources: Object.entries(SOURCE_GROUPS).map(([key, g]) => ({ key, label: g.label })),
+    follow_up_default: TEMPLATES[0]?.steps?.[1]?.body_text || '',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Templates (RawLeads shape: { id, name, subject, body, builder_json })
+// ---------------------------------------------------------------------------
+const templateOut = (t) => ({ ...t, builder_json: t.builder_json ? JSON.stringify(t.builder_json) : null });
+
+function readTemplate(b = {}) {
+  const name = String(b.name || '').trim().slice(0, 120);
+  const subject = String(b.subject || '').trim().slice(0, 200);
+  if (!name || !subject) return { error: 'Give the template a name and a subject.' };
+  let builder = null;
+  if (b.builder_json) {
+    builder = cleanBuilder(b.builder_json);
+    const raw = typeof b.builder_json === 'string' ? (() => { try { return JSON.parse(b.builder_json); } catch { return null; } })() : b.builder_json;
+    if (!builder && !raw?.rawMode) return { error: 'The design couldn’t be read. Try again.' };
+  }
+  return { values: { name, subject, body: String(b.body || '').slice(0, 20000), builder } };
+}
+
+// Three plain-text starters written for Human Studios' leads, added once on first open.
+async function seedTemplates() {
+  if (await getState('outreach_templates_seeded')) return;
+  const n = await one('SELECT COUNT(*)::int AS n FROM outreach_templates');
+  if (!n.n) {
+    for (const t of TEMPLATES) {
+      const first = t.steps?.[0];
+      if (!first) continue;
+      // eslint-disable-next-line no-await-in-loop
+      await query('INSERT INTO outreach_templates (name, subject, body) VALUES ($1, $2, $3)', [t.name, first.subject, first.body_text]);
+    }
+  }
+  await setState('outreach_templates_seeded', true);
+}
+
+r.get('/outreach/templates', async (_req, res) => {
+  await seedTemplates();
+  const { rows } = await query('SELECT * FROM outreach_templates ORDER BY updated_at DESC, id DESC');
+  res.json(rows.map(templateOut));
+});
+
+r.post('/outreach/templates', async (req, res) => {
+  const { values, error } = readTemplate(req.body);
+  if (error) return res.status(400).json({ message: error });
+  const row = await one(
+    'INSERT INTO outreach_templates (name, subject, body, builder_json) VALUES ($1, $2, $3, $4) RETURNING *',
+    [values.name, values.subject, values.body, values.builder ? JSON.stringify(values.builder) : null],
+  );
+  res.status(201).json(templateOut(row));
+});
+
+r.put('/outreach/templates/:id', async (req, res) => {
+  const { values, error } = readTemplate(req.body);
+  if (error) return res.status(400).json({ message: error });
+  const row = await one(
+    'UPDATE outreach_templates SET name = $2, subject = $3, body = $4, builder_json = $5, updated_at = NOW() WHERE id = $1 RETURNING *',
+    [req.params.id, values.name, values.subject, values.body, values.builder ? JSON.stringify(values.builder) : null],
+  );
+  if (!row) return res.status(404).json({ message: 'Not found' });
+  res.json(templateOut(row));
+});
+
+r.delete('/outreach/templates/:id', async (req, res) => {
+  await query('DELETE FROM outreach_templates WHERE id = $1', [req.params.id]);
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Recipients: leads with an email, best first, each marked ready or with the reason it can't be emailed
+// ---------------------------------------------------------------------------
+const LEAD_COLS = `l.id, l.company, l.first_name, l.contact_name, l.email, l.email_status, l.email_role, l.source, l.suburb, l.city,
+  l.vertical, l.lead_type, l.category, l.quality_score, l.tier, l.status, l.no_solicit, l.replied_at, l.last_contacted_at,
+  l.instagram, l.domain, l.phone, l.address, l.personal_line,
+  EXISTS (SELECT 1 FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
+          WHERE cl.lead_id = l.id AND cl.status IN ('pending', 'in_progress') AND c.status IN ('active', 'paused')) AS busy`;
+
+function blockReason(l, { suppressions, settings, now = Date.now() }) {
+  if (!l.email) return 'No email';
+  if (l.status === 'bounced' || ['no_mx', 'bounced'].includes(l.email_status)) return 'Email bounces';
+  if (l.status === 'unsubscribed' || suppressions.has(l.email)) return 'Opted out';
+  if (l.no_solicit && settings.compliance.skip_no_solicit) return 'Site asks for no cold email';
+  if (l.replied_at) return 'Already replied';
+  if (l.busy) return 'Already queued';
+  if (l.last_contacted_at && now - new Date(l.last_contacted_at).getTime() < RECENT_DAYS * 86400000) return `Emailed in the last ${RECENT_DAYS} days`;
+  return null;
+}
+
+function recipientOut(l, blocked) {
+  return {
+    id: l.id,
+    business_name: l.company,
+    contact_name: l.contact_name || null,
+    first_name: l.first_name || null,
+    email: l.email,
+    email_role: l.email_role || null,
+    source: srcGroup(l.source),
+    source_label: SOURCE_LABELS[l.source] || l.source,
+    location: l.suburb || l.city || null,
+    sector: l.vertical,
+    sector_label: VERTICALS[l.vertical]?.label || l.category || null,
+    lead_type: l.lead_type,
+    category: l.category,
+    score: l.quality_score,
+    tier: l.tier,
+    status: l.status,
+    last_contacted_at: l.last_contacted_at,
+    blocked,
+    ready: !blocked,
+  };
+}
+
+r.get('/outreach/recipients', async (req, res) => {
+  const where = ['l.email IS NOT NULL'];
+  const params = [];
+  const add = (sql, v) => { params.push(v); where.push(sql.replaceAll('$?', `$${params.length}`)); };
+  const q = req.query;
+  if (q.search) add('(l.company ILIKE $? OR l.email ILIKE $? OR l.suburb ILIKE $? OR l.category ILIKE $? OR l.contact_name ILIKE $? OR l.domain ILIKE $?)', `%${String(q.search).trim()}%`);
+  if (q.source && SOURCE_GROUPS[q.source]) add('l.source = ANY($?)', SOURCE_GROUPS[q.source].sources);
+  if (q.sector) add('l.vertical = ANY($?)', String(q.sector).split(','));
+  if (q.lead_type) add('l.lead_type = ANY($?)', String(q.lead_type).split(','));
+  if (q.tier) add('l.tier = ANY($?)', String(q.tier).split(','));
+  const include = parseIds(q.include);
+  params.push(include);
+  const includeParam = `$${params.length}`;
+  const [{ rows }, settings, suppressions] = await Promise.all([
+    query(
+      `SELECT ${LEAD_COLS} FROM leads l WHERE ${where.join(' AND ')} OR l.id = ANY(${includeParam})
+       ORDER BY (l.id = ANY(${includeParam})) DESC, l.quality_score DESC NULLS LAST, l.id DESC LIMIT 3000`,
+      params,
+    ),
+    getSettings(),
+    loadSuppressions(),
+  ]);
+  const now = Date.now();
+  const all = rows.map((l) => recipientOut(l, blockReason(l, { suppressions, settings, now })));
+  const ready = all.filter((l) => l.ready).length;
+  const shown = q.show === 'all' ? all : all.filter((l) => l.ready || include.includes(l.id));
+  res.json({ leads: shown.slice(0, 1000), total: all.length, ready, shown: shown.length });
+});
+
+// ---------------------------------------------------------------------------
+// The email being sent: plain text (default) or the RawLeads builder (opt-in), plus an optional follow-up
+// ---------------------------------------------------------------------------
+function readEmail(b = {}) {
+  const builderInput = b.builder ?? b.builder_json ?? null;
+  const rawMode = b.mode ? b.mode !== 'builder' : (b.rawMode !== undefined ? Boolean(b.rawMode) : !builderInput);
+  const subject = String(b.subject ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  const steps = [];
+  if (rawMode) {
+    const body = String(b.body ?? b.rawBody ?? '').replace(/\r\n/g, '\n').trim().slice(0, 10000);
+    if (!subject) return { error: 'Add a subject line.' };
+    if (!body) return { error: 'Write the email first.' };
+    steps.push({ step_order: 1, delay_days: 0, subject, body_text: body, body_html: '', builder: null });
+  } else {
+    const builder = cleanBuilder(builderInput);
+    if (!builder) return { error: 'The design couldn’t be read. Try again.' };
+    const subj = subject || builder.subject;
+    if (!subj) return { error: 'Add a subject line.' };
+    if (!builder.blocks.some((x) => x.type === 'text' && x.content.trim())) return { error: 'Add some text to the email.' };
+    for (const x of builder.blocks) {
+      if (x.type === 'button' && !safeUrl(String(x.url || '').replace(/\{\{[^{}]*\}\}/g, 'x'))) {
+        return { error: `The “${x.content || 'Button'}” button needs a full link starting with https://.` };
+      }
+      if (x.type === 'image' && x.src && !safeUrl(x.src, { images: true })) return { error: 'Images need a full https:// link.' };
+    }
+    builder.subject = subj;
+    steps.push({ step_order: 1, delay_days: 0, subject: subj, body_text: '', body_html: '', builder });
+  }
+  const fu = b.follow_up || {};
+  if (fu.enabled) {
+    const body = String(fu.body || '').replace(/\r\n/g, '\n').trim().slice(0, 10000);
+    if (!body) return { error: 'Write the follow-up, or switch it off.' };
+    const delay = Math.min(30, Math.max(1, Number.parseInt(fu.delay_days, 10) || 3));
+    // Follow-ups reply in the same thread, in plain text, with the first email quoted below.
+    steps.push({ step_order: 2, delay_days: delay, subject: '', body_text: body, body_html: '', builder: null });
+  }
+  return { steps, mode: rawMode ? 'plain' : 'builder' };
+}
+
+/** Pre-send checks on the template itself (errors block sending; warnings are shown). */
+function lintSteps(steps) {
+  const issues = [];
+  for (const s of steps) {
+    // Judge the words as written, merge tags and all.
+    const text = s.builder ? builderTemplates(s.builder).join('\n\n') : s.body_text;
+    const lint = lintEmail({
+      subject: s.subject, text, html: '', format: s.builder ? 'html' : 'plain', isFollowUp: s.step_order > 1, templateMode: true,
+    });
+    if (s.builder && renderBuilderEmail(s.builder, {}).images) {
+      lint.issues.push({ level: 'warn', code: 'images', message: 'Images in a cold email push it towards Promotions/spam.' });
+    }
+    for (const i of lint.issues) issues.push({ ...i, step: s.step_order, message: s.step_order > 1 ? `Follow-up: ${i.message}` : i.message });
+  }
+  return issues;
+}
+
+async function pickLead(leadId) {
+  const id = Number.parseInt(leadId, 10);
+  if (id > 0) {
+    const lead = await one('SELECT * FROM leads WHERE id = $1', [id]);
+    if (lead) return lead;
+  }
+  return SAMPLE_LEAD;
+}
+
+// Exactly what one lead would receive (subject, text, HTML), with the inbox checks.
+r.post('/outreach/preview', async (req, res) => {
+  const { steps, error } = readEmail(req.body || {});
+  if (error) return res.status(400).json({ message: error });
+  const stepOrder = Number(req.body?.step) === 2 && steps[1] ? 2 : 1;
+  const lead = await pickLead(req.body?.lead_id);
+  const [settings, mailbox] = await Promise.all([getSettings(), getMailbox()]);
+  const sender = senderIdentity(settings, mailbox);
+  const campaign = { format: 'plain', quote_previous: true }; // a builder step brings its own HTML; follow-ups stay plain
+  const unsub = unsubscribeUrl(config.publicBaseUrl, lead.email || 'example@example.com', null);
+  let previous = null;
+  if (stepOrder === 2) {
+    const first = renderStep({ step: steps[0], lead, campaign, settings, sender, unsubscribeUrl: unsub });
+    previous = { text: first.text, sentAt: new Date(Date.now() - steps[1].delay_days * 86400000), subject: first.subject };
+  }
+  const step = steps[stepOrder - 1];
+  const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
+  const lint = lintEmail({
+    subject: rendered.subject, text: rendered.text, html: rendered.html, format: rendered.html ? 'html' : 'plain', isFollowUp: stepOrder > 1, missingTags: rendered.missing,
+  });
+  res.json({
+    from: `${sender.name} <${sender.email}>`, to: lead.email, lead: { id: lead.id, business_name: lead.company, sample: !lead.id },
+    subject: rendered.subject, text: rendered.text, html: rendered.html, missing: rendered.missing, lint,
+    template_issues: lintSteps(steps),
+  });
+});
+
+// "Send Test Email": the real thing (same rendering, same headers), to one address, marked [TEST].
+r.post('/outreach/send-test', async (req, res) => {
+  const b = req.body || {};
+  const to = String(b.to_email || b.to || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(to)) return res.status(400).json({ message: 'Enter a valid email address to send the test to.' });
+  const { steps, error } = readEmail(b);
+  if (error) return res.status(400).json({ message: error });
+  const mailbox = await getMailbox();
+  if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first: Outreach → Settings.' });
+  const settings = await getSettings({ fresh: true });
+  const lead = await pickLead(b.lead_id);
+  const campaign = { format: 'plain', quote_previous: true };
+  try {
+    const sent = await composeAndSend({ step: steps[0], lead, campaign, settings, mailbox, to, kind: 'test', subjectPrefix: '[TEST] ' });
+    await query(
+      `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
+       VALUES ($1, 'out', 'test', $2, $3, $4, $5, $6, $7, $8)`,
+      [null, to, mailbox.email, `[TEST] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+    );
+    res.json({ ok: true, to, as: lead.id ? lead.company : `${SAMPLE_LEAD.company} (sample)`, missing: sent.rendered.missing });
+  } catch (err) {
+    res.status(err.status && err.status < 500 ? err.status : 400).json({ message: err.message });
+  }
+});
+
+function sydneyDateLabel(date, tz) {
+  return new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz }).format(date);
+}
+
+async function queueInfo(settings) {
+  const stats = await sendStats(settings);
+  const row = await one(
+    `SELECT COUNT(*) FILTER (WHERE cl.status = 'pending')::int AS queued,
+            COUNT(*) FILTER (WHERE cl.status = 'in_progress')::int AS follow_ups
+     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE c.status = 'active'`,
+  );
+  const finish = estimateFinish(row.queued, settings.sending, stats);
+  return {
+    queued: row.queued,
+    follow_ups: row.follow_ups,
+    daily_cap: effectiveDailyCap(settings.sending, stats.sendingDays),
+    sent_today: stats.sentToday,
+    finish: finish ? { ...finish, label: sydneyDateLabel(new Date(`${finish.date}T12:00:00Z`), 'UTC') } : null,
+  };
+}
+
+// "Send to N leads": checks every lead, then queues the ones that can be emailed.
+r.post('/outreach/send', async (req, res) => {
+  const b = req.body || {};
+  const ids = parseIds(b.lead_ids).slice(0, MAX_SEND);
+  if (!ids.length) return res.status(400).json({ message: 'Select at least one lead.' });
+  const mailbox = await getMailbox();
+  if (!mailbox.kind || !mailbox.connected) {
+    return res.status(400).json({ message: 'Connect hello@humanstudios.co first: Outreach → Settings.', code: 'not_connected' });
+  }
+  let input = b;
+  if (b.template_id && !b.subject && !b.body && !b.builder && !b.builder_json) {
+    const t = await one('SELECT * FROM outreach_templates WHERE id = $1', [Number(b.template_id) || 0]);
+    if (!t) return res.status(404).json({ message: 'That template no longer exists.' });
+    input = { ...b, subject: t.subject, body: t.body, builder: t.builder_json, mode: t.builder_json ? 'builder' : 'plain' };
+  }
+  const { steps, error } = readEmail(input);
+  if (error) return res.status(400).json({ message: error });
+  const issues = lintSteps(steps);
+  const blocking = issues.filter((i) => i.level === 'error');
+  if (blocking.length) return res.status(400).json({ message: blocking[0].message, issues });
+
+  const [settings, suppressions] = await Promise.all([getSettings({ fresh: true }), loadSuppressions()]);
+  const sender = senderIdentity(settings, mailbox);
+  const { rows: leads } = await query(`SELECT ${LEAD_COLS} FROM leads l WHERE l.id = ANY($1)`, [ids]);
+  const byId = new Map(leads.map((l) => [l.id, l]));
+  const skipped = {};
+  const skip = (why) => { skipped[why] = (skipped[why] || 0) + 1; };
+  const take = [];
+  const seenEmails = new Set();
+  const now = Date.now();
+  for (const id of ids) {
+    const l = byId.get(id);
+    if (!l) { skip('Lead was deleted'); continue; }
+    const blocked = blockReason(l, { suppressions, settings, now });
+    if (blocked) { skip(blocked); continue; }
+    const email = l.email.toLowerCase();
+    if (seenEmails.has(email)) { skip('Same email as another selected lead'); continue; }
+    const missing = [...new Set(steps.flatMap((s) => missingTagsFor(s, l, sender)))];
+    if (missing.length) { skip(`No ${missing.map((t) => `{{${t}}}`).join(', ')} (add a fallback, e.g. {{${missing[0]}|there}})`); continue; }
+    seenEmails.add(email);
+    take.push(l);
+  }
+  const skippedList = Object.entries(skipped).map(([reason, count]) => ({ reason, count }));
+  if (!take.length) {
+    return res.status(400).json({ message: 'None of the selected leads can be emailed right now.', skipped: skippedList, queued: 0 });
+  }
+
+  const tz = settings.sending.timezone;
+  const subjectName = steps[0].subject.replace(/\{\{\s*([a-z0-9_]+)\s*(\|[^{}]*)?\}\}/gi, '…').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const name = String(b.name || '').trim().slice(0, 120) || `${subjectName} · ${sydneyDateLabel(new Date(), tz)}`;
+  const campaign = await tx(async (db) => {
+    const c = (await db.query(
+      `INSERT INTO campaigns (name, format, status, origin, template_id, stop_on_reply, quote_previous, started_at)
+       VALUES ($1, $2, 'active', 'outreach', $3, TRUE, TRUE, NOW()) RETURNING *`,
+      // 'plain' even for a designed first email: that step carries its own HTML, and follow-ups are plain replies.
+      [name, 'plain', Number(b.template_id) || null],
+    )).rows[0];
+    for (const s of steps) {
+      // eslint-disable-next-line no-await-in-loop
+      await db.query(
+        'INSERT INTO campaign_steps (campaign_id, step_order, delay_days, subject, body_text, body_html, builder) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+        [c.id, s.step_order, s.delay_days, s.subject, s.body_text, s.body_html, s.builder ? JSON.stringify(s.builder) : null],
+      );
+    }
+    await db.query(
+      `INSERT INTO campaign_leads (campaign_id, lead_id, email)
+       SELECT $1, x.id, x.email FROM UNNEST($2::int[], $3::text[]) AS x(id, email) ON CONFLICT DO NOTHING`,
+      [c.id, take.map((l) => l.id), take.map((l) => l.email)],
+    );
+    return c;
+  });
+
+  const status = await senderStatus();
+  const queue = await queueInfo(settings);
+  const warnings = issues.filter((i) => i.level === 'warn').map((i) => i.message);
+  if (status.paused) warnings.unshift('Sending is paused, so nothing goes out until you resume it (History).');
+  res.json({
+    ok: true,
+    campaign_id: campaign.id,
+    queued: take.length,
+    skipped: skippedList,
+    skipped_total: ids.length - take.length,
+    follow_up: steps[1] ? { delay_days: steps[1].delay_days } : null,
+    warnings,
+    queue,
+    window_open: status.windowOpen,
+    next_window_open: status.nextWindowOpen,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// History: one row per lead per send, with where it's up to
+// ---------------------------------------------------------------------------
+function displayStatus(row) {
+  switch (row.status) {
+    case 'pending': return row.campaign_status === 'active' ? 'queued' : 'paused';
+    case 'in_progress': return 'sent';
+    case 'completed': return 'sent';
+    case 'replied': return 'replied';
+    case 'bounced': return 'bounced';
+    case 'unsubscribed': return 'opted_out';
+    case 'skipped': return 'skipped';
+    case 'failed': return 'failed';
+    case 'cancelled': return 'cancelled';
+    default: return row.status;
+  }
+}
+
+const HISTORY_FILTERS = {
+  queued: "cl.status = 'pending'",
+  sent: "cl.status IN ('in_progress', 'completed')",
+  replied: "cl.status = 'replied'",
+  bounced: "cl.status = 'bounced'",
+  opted_out: "cl.status = 'unsubscribed'",
+  problems: "cl.status IN ('failed', 'skipped')",
+  cancelled: "cl.status = 'cancelled'",
+};
+
+r.get('/outreach/history', async (req, res) => {
+  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const pageSize = 50;
+  const where = [];
+  const params = [];
+  if (HISTORY_FILTERS[req.query.status]) where.push(HISTORY_FILTERS[req.query.status]);
+  if (req.query.campaign) { params.push(Number(req.query.campaign) || 0); where.push(`cl.campaign_id = $${params.length}`); }
+  if (req.query.search) {
+    params.push(`%${String(req.query.search).trim()}%`);
+    where.push(`(cl.email ILIKE $${params.length} OR l.company ILIKE $${params.length} OR cl.first_subject ILIKE $${params.length})`);
+  }
+  const sqlWhere = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [{ rows }, total, counts, settings] = await Promise.all([
+    query(
+      `SELECT cl.id, cl.campaign_id, cl.lead_id, cl.email, cl.status, cl.next_step, cl.next_send_at, cl.last_sent_at, cl.added_at,
+         cl.first_subject, cl.error, c.name AS campaign_name, c.status AS campaign_status, c.format,
+         l.company, l.first_name, l.suburb, l.city, l.vertical, l.category, l.domain, l.instagram, l.phone, l.address, l.personal_line,
+         s1.subject AS step1_subject, s1.builder->>'subject' AS builder_subject, s1.builder IS NOT NULL AS designed,
+         (SELECT COUNT(*)::int FROM campaign_steps s WHERE s.campaign_id = c.id) AS steps,
+         (SELECT COUNT(*)::int FROM messages m WHERE m.campaign_lead_id = cl.id AND m.direction = 'out' AND m.kind = 'campaign') AS sent_count,
+         (SELECT json_build_object('kind', m.kind, 'snippet', m.snippet, 'at', m.created_at) FROM messages m
+            WHERE m.campaign_lead_id = cl.id AND m.direction = 'in' ORDER BY m.created_at DESC LIMIT 1) AS last_in
+       FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
+       LEFT JOIN campaign_steps s1 ON s1.campaign_id = c.id AND s1.step_order = 1
+       ${sqlWhere}
+       ORDER BY COALESCE(cl.last_sent_at, cl.added_at) DESC, cl.id DESC
+       LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      params,
+    ),
+    one(`SELECT COUNT(*)::int AS n FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id ${sqlWhere}`, params),
+    one(`SELECT
+        COUNT(*) FILTER (WHERE cl.status = 'pending')::int AS queued,
+        COUNT(*) FILTER (WHERE cl.status IN ('in_progress', 'completed'))::int AS sent,
+        COUNT(*) FILTER (WHERE cl.status = 'replied')::int AS replied,
+        COUNT(*) FILTER (WHERE cl.status = 'bounced')::int AS bounced,
+        COUNT(*) FILTER (WHERE cl.status = 'unsubscribed')::int AS opted_out,
+        COUNT(*) FILTER (WHERE cl.status IN ('failed', 'skipped'))::int AS problems,
+        COUNT(*) FILTER (WHERE cl.status = 'cancelled')::int AS cancelled,
+        COUNT(*)::int AS all
+      FROM campaign_leads cl`),
+    getSettings(),
+  ]);
+  const tz = settings.sending.timezone;
+  // Not sent yet: show the subject as this lead will get it, not the template with its {{tags}}.
+  const subjectFor = (x) => {
+    if (x.first_subject) return x.first_subject;
+    const template = x.step1_subject || x.builder_subject || '';
+    if (!x.company) return template;
+    const data = mergeData({ ...x, email: x.email }, { senderName: settings.sender.from_name, senderFirstName: settings.sender.first_name });
+    return asciiPunctuation(renderMergeTags(template, data)).replace(/\s+/g, ' ').trim();
+  };
+  const sends = rows.map((x) => {
+    const status = displayStatus(x);
+    let detail = x.error || null;
+    if (status === 'replied' && x.last_in?.snippet) detail = x.last_in.snippet;
+    if (status === 'sent' && x.status === 'in_progress') detail = `Follow-up ${sydneyDateLabel(new Date(x.next_send_at), tz)}, unless they reply`;
+    if (status === 'queued') detail = new Date(x.next_send_at) > new Date() ? `Not before ${sydneyDateLabel(new Date(x.next_send_at), tz)}` : 'Next in line';
+    if (status === 'paused') detail = x.campaign_status === 'draft' ? 'Never started' : 'Paused';
+    return {
+      id: x.id,
+      campaign_id: x.campaign_id,
+      campaign_name: x.campaign_name,
+      lead_id: x.lead_id,
+      business_name: x.company,
+      to_email: x.email,
+      subject: subjectFor(x),
+      designed: x.designed,
+      status,
+      detail,
+      sent_at: x.last_sent_at,
+      queued_at: x.added_at,
+      next_send_at: ['pending', 'in_progress'].includes(x.status) ? x.next_send_at : null,
+      sent_count: x.sent_count,
+      steps: x.steps,
+      can_cancel: ['pending', 'in_progress'].includes(x.status),
+    };
+  });
+  res.json({ sends, total: total.n, page, pages: Math.max(1, Math.ceil(total.n / pageSize)), counts, queue: await queueInfo(settings) });
+});
+
+// Take one lead out of the queue (or stop its follow-up).
+r.post('/outreach/history/:id/cancel', async (req, res) => {
+  const row = await one(
+    `UPDATE campaign_leads SET status = 'cancelled', error = NULL WHERE id = $1 AND status IN ('pending', 'in_progress') RETURNING id`,
+    [req.params.id],
+  );
+  if (!row) return res.status(400).json({ message: 'That email has already gone out or was stopped.' });
+  res.json({ ok: true });
+});
+
+// Cancel everything still waiting to go out (sent emails and their replies are kept).
+r.post('/outreach/queue/clear', async (req, res) => {
+  const includeFollowUps = req.body?.follow_ups === true;
+  const { rowCount } = await query(
+    `UPDATE campaign_leads SET status = 'cancelled', error = NULL WHERE status = ANY($1)`,
+    [includeFollowUps ? ['pending', 'in_progress'] : ['pending']],
+  );
+  res.json({ ok: true, cancelled: rowCount });
+});
+
+r.get('/outreach/queue', async (_req, res) => {
+  const [status, settings] = await Promise.all([senderStatus(), getSettings({ fresh: true })]);
+  res.json({ ...(await queueInfo(settings)), status });
+});
+
+export default r;
