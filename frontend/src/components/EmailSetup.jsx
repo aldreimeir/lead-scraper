@@ -5,67 +5,68 @@ import { useSearchParams } from 'react-router-dom';
 import { del, get, post } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
-  Badge, Button, Callout, ConfirmButton, CopyField, Dot, Field, Input, Loading, cx, useAction, useToast,
+  Badge, Button, Callout, ConfirmButton, CopyField, Field, Input, Led, Loading, Status, cx, useAction, useToast,
 } from './ui.jsx';
 import { IconCheck, IconExternal, IconChevron } from './Icons.jsx';
 import { fmtDate, timeAgo } from '../format.js';
 
 const CONSOLE = 'https://console.cloud.google.com';
-const ext = (href, text) => <a href={href} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1">{text}<IconExternal size={13} /></a>;
+const ext = (href, text) => <a href={href} target="_blank" rel="noreferrer noopener" className="link inline-flex items-center gap-1 font-semibold">{text}<IconExternal size={12} /></a>;
 
+/** One fold-out step of the walkthrough: a keycap number that lights up once the step is done. */
 function Step({ n, title, done, open, onToggle, children, optional }) {
   return (
-    <li className={cx('card overflow-hidden', open && 'ring-1 ring-ink/10')}>
-      <button type="button" onClick={onToggle} className="flex w-full items-center gap-4 px-5 py-4 text-left">
-        <span className={cx('flex h-8 w-8 shrink-0 items-center justify-center rounded-full border font-serif text-[14px]', done ? 'border-good bg-good text-white' : 'border-line-strong text-ink')}>
-          {done ? <IconCheck size={16} /> : n}
+    <li className={cx('glass guide-step', open && 'open', done && 'done')}>
+      <button type="button" onClick={onToggle} className="guide-head" aria-expanded={open}>
+        <span className="step-num">{done ? <IconCheck size={15} /> : n}</span>
+        <span className="min-w-0 flex-1">
+          <span className="guide-title">{title}</span>
+          {optional && <span className="cap ml-2 align-middle">optional</span>}
         </span>
-        <span className="flex-1">
-          <span className="text-[15px] font-medium">{title}</span>
-          {optional && <span className="ml-2 text-xs text-ink-muted">optional</span>}
-        </span>
-        {done && <Badge tone="good">Done</Badge>}
-        <IconChevron className={cx('text-ink-faint transition', open && 'rotate-90')} />
+        {done && <span className="tag tag-green hidden sm:inline-flex">Done</span>}
+        <IconChevron size={16} className={cx('guide-chev', open && 'rotate-90')} />
       </button>
-      {open && <div className="border-t border-line px-5 pb-5 pt-4 text-[13.5px] leading-relaxed text-ink-soft">{children}</div>}
+      {open && <div className="guide-body">{children}</div>}
     </li>
   );
 }
 
 function Instructions({ items }) {
   return (
-    <ol className="list-decimal space-y-2 pl-5 marker:text-ink-faint">
-      {items.map((it, i) => <li key={i} className="pl-1">{it}</li>)}
+    <ol className="guide-list">
+      {items.map((it, i) => <li key={i}>{it}</li>)}
     </ol>
   );
 }
 
+const DNS_TONE = { pass: 'done', warn: 'warn', fail: 'err', unknown: 'idle' };
+const DNS_TAG = { pass: ['good', 'OK'], warn: ['warn', 'Check'], fail: ['bad', 'Fix'], unknown: ['neutral', 'Unknown'] };
+
 function DnsChecks({ dns, loading, onRecheck }) {
-  const tone = { pass: 'good', warn: 'warn', fail: 'bad', unknown: 'neutral' };
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <p>
         Gmail decides between Primary, Promotions and spam partly by checking that mail claiming to be from <b>{dns?.domain || 'your domain'}</b> is really
         authorised. These four DNS records are the foundation; fix any red ones before sending a single campaign email.
       </p>
       {!dns ? <Loading label="Checking DNS…" /> : (
-        <ul className="divide-y divide-line rounded-lg border border-line bg-white">
+        <div className="well">
           {dns.checks.map((c) => (
-            <li key={c.key} className="px-4 py-3">
+            <div key={c.key} className="jrow !block !px-4 !py-3.5">
               <div className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-2 font-medium text-ink"><Dot tone={tone[c.status]} /> {c.label}</span>
-                <Badge tone={tone[c.status]}>{{ pass: 'OK', warn: 'Check', fail: 'Fix', unknown: 'Unknown' }[c.status]}</Badge>
+                <span className="flex items-center gap-2.5 text-[13.5px] font-semibold text-cream-100"><Led tone={DNS_TONE[c.status]} /> {c.label}</span>
+                <Badge tone={DNS_TAG[c.status]?.[0]}>{DNS_TAG[c.status]?.[1]}</Badge>
               </div>
-              <p className="mt-1 text-[13px]">{c.message}</p>
-              {c.found && c.found !== '—' && <p className="mt-1 break-all font-mono text-[11.5px] text-ink-muted">{c.found}</p>}
-              {c.fix && <div className="mt-2 rounded-md bg-paper px-3 py-2 text-[12.5px] text-ink"><span className="font-medium">How to fix: </span>{c.fix}</div>}
-            </li>
+              <p className="mt-1.5 pl-[22px] text-[13px] text-cream-300">{c.message}</p>
+              {c.found && c.found !== '—' && <p className="mono mt-1.5 break-all pl-[22px] text-[11.5px] text-cream-500">{c.found}</p>}
+              {c.fix && <div className="readout mt-2.5 ml-[22px] !py-2.5 text-[12.5px] text-cream-100"><span className="cap-lit mr-1.5">How to fix</span>{c.fix}</div>}
+            </div>
           ))}
-        </ul>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
         <Button size="sm" loading={loading} onClick={onRecheck}>Check again</Button>
-        {dns?.checkedAt && <span className="text-xs text-ink-muted">Checked {timeAgo(dns.checkedAt)}. DNS changes can take up to a few hours to appear.</span>}
+        {dns?.checkedAt && <span className="fhint !mt-0">Checked {timeAgo(dns.checkedAt)}. DNS changes can take up to a few hours to appear.</span>}
       </div>
     </div>
   );
@@ -120,59 +121,70 @@ export default function EmailSetup() {
   }, { success: (r) => `Test sent to ${r.to}. Check it arrived in Primary, then use “Show original” to confirm SPF, DKIM and DMARC pass.` });
   const disconnect = () => run('disconnect', async () => { await post('/gmail/disconnect'); await reload({ quiet: true }); }, { success: 'Gmail disconnected and access revoked.' });
 
+  const tone = status.connected ? 'done' : status.status === 'error' ? 'err' : 'idle';
+  const doneCount = [dns?.ok, status.clientConfigured, status.clientConfigured, status.clientConfigured, status.clientConfigured, status.connected].filter(Boolean).length;
+
   return (
     <div className="space-y-6">
       {returnError && (
         <Callout tone="bad" title="Gmail wasn’t connected" action={<Button size="sm" onClick={() => setReturnError('')}>Dismiss</Button>}>{returnError}</Callout>
       )}
 
-      <section className="card p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="eyebrow">Sending account</div>
-            <div className="mt-2 flex items-center gap-2.5">
-              <Dot tone={status.connected ? 'good' : status.status === 'error' ? 'bad' : 'neutral'} />
-              <span className="font-serif text-2xl">{status.connected ? status.email : status.expectedEmail}</span>
+      <section className="glass">
+        <div className="panel-body !pb-5 !pt-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="cap">Sending account</div>
+              <div className="mt-2.5 flex min-w-0 items-center gap-3">
+                <Led tone={tone} />
+                <span className={cx('truncate text-[22px] font-bold tracking-tight', status.connected ? 'lit' : 'text-cream-100')}>{status.connected ? status.email : status.expectedEmail}</span>
+              </div>
+              <p className="sub mt-1.5">
+                {status.connected
+                  ? `Connected ${fmtDate(status.connectedAt)} · inbox last checked ${status.lastSyncAt ? timeAgo(status.lastSyncAt) : 'not yet'}`
+                  : status.status === 'error' ? 'Google stopped accepting the saved access. Reconnect below.' : 'Not connected yet. Follow the steps below; it takes about 10 minutes.'}
+              </p>
+              {status.lastError && <p className="mt-2 text-[12.5px] text-danger">{status.lastError}</p>}
             </div>
-            <p className="mt-1 text-[13px] text-ink-muted">
-              {status.connected
-                ? `Connected ${fmtDate(status.connectedAt)} · inbox last checked ${status.lastSyncAt ? timeAgo(status.lastSyncAt) : 'not yet'}`
-                : status.status === 'error' ? 'Google stopped accepting the saved access. Reconnect below.' : 'Not connected yet. Follow the steps below; it takes about 10 minutes.'}
-            </p>
-            {status.lastError && <p className="mt-2 text-[13px] text-bad">{status.lastError}</p>}
-          </div>
-          {status.connected && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button loading={busy === 'connect'} onClick={connect}>Reconnect</Button>
-              <ConfirmButton confirmText="Disconnect Gmail?" onConfirm={disconnect}>Disconnect</ConfirmButton>
+              <Status tone={tone}>{status.connected ? 'Connected' : status.status === 'error' ? 'Needs reconnecting' : 'Not connected'}</Status>
+              {status.connected && (
+                <>
+                  <Button loading={busy === 'connect'} onClick={connect}>Reconnect</Button>
+                  <ConfirmButton confirmText="Disconnect Gmail?" onConfirm={disconnect}>Disconnect</ConfirmButton>
+                </>
+              )}
             </div>
-          )}
+          </div>
         </div>
         {status.connected && (
-          <div className="mt-5 flex flex-wrap items-end gap-3 border-t border-line pt-5">
-            <Field label="Send a test email" hint="Best to a personal Gmail address, to see which tab it lands in." className="min-w-[260px] flex-1">
+          <div className="panel-foot !justify-start !items-end">
+            <Field label="Send a test email" hint="Best to a personal Gmail address, to see which tab it lands in." className="min-w-[240px] flex-1">
               <Input value={testTo} onChange={(e) => setTestTo(e.target.value)} placeholder={status.email} />
             </Field>
-            <Button variant="primary" loading={busy === 'test'} onClick={sendTest}>Send test</Button>
+            <Button variant="primary" className="mb-[22px]" loading={busy === 'test'} onClick={sendTest}>Send test</Button>
           </div>
         )}
       </section>
 
       {!status.httpsOk && (
         <Callout tone="warn" title="This app isn’t on an https address yet">
-          Google only accepts https redirect addresses (except localhost). Deploy the app (e.g. on Railway) and set <code>PUBLIC_BASE_URL</code> to its https URL before connecting.
+          Google only accepts https redirect addresses (except localhost). Deploy the app (e.g. on Railway) and set <code className="kbd">PUBLIC_BASE_URL</code> to its https URL before connecting.
         </Callout>
       )}
       {status.httpsOk && !status.publicBaseUrlSet && (
         <Callout tone="gold" title="Tip: set PUBLIC_BASE_URL">
-          The redirect address below comes from the URL you’re using right now. Set <code>PUBLIC_BASE_URL</code> on the server to this exact URL so it never changes
+          The redirect address below comes from the URL you’re using right now. Set <code className="kbd">PUBLIC_BASE_URL</code> on the server to this exact URL so it never changes
           (it’s also used for one-click unsubscribe links).
         </Callout>
       )}
 
       <div>
-        <h2 className="mb-1 text-2xl">Connect Gmail, step by step</h2>
-        <p className="mb-4 text-[13.5px] text-ink-muted">
+        <div className="section-head !mb-2">
+          <h2>Connect Gmail, step by step</h2>
+          <span className="leads-count">{doneCount} / 6 done</span>
+        </div>
+        <p className="sub mb-4 max-w-3xl">
           Emails go out through the Gmail API as {status.expectedEmail}, so they’re signed by Google with your domain, appear in your Sent folder and replies arrive in your inbox.
           You only do this once.
         </p>
@@ -187,7 +199,7 @@ export default function EmailSetup() {
               <>Name it <b>Human Studios Outreach</b>. Under <b>Organisation / Location</b>, choose <b>{status.expectedDomain}</b> (this is what lets you pick “Internal” in step 4).</>,
               <>Click <b>Create</b>, and make sure the new project is selected in the top bar.</>,
             ]} />
-            <p className="mt-3 text-xs text-ink-muted">No billing account is needed for the Gmail API.</p>
+            <p className="fhint mt-3">No billing account is needed for the Gmail API.</p>
           </Step>
 
           <Step n={3} title="Turn on the Gmail API" done={status.clientConfigured} open={openStep === 3} onToggle={() => toggle(3)}>
@@ -214,20 +226,20 @@ export default function EmailSetup() {
             <Instructions items={[
               <>Open {ext(`${CONSOLE}/auth/clients`, 'Google Auth Platform → Clients')} and click <b>Create client</b>.</>,
               <>Application type: <b>Web application</b>. Name: <b>Outreach app</b>.</>,
-              <>Under <b>Authorised JavaScript origins</b>, add:<CopyField className="mt-1.5" value={status.origin} /></>,
-              <>Under <b>Authorised redirect URIs</b>, add exactly:<CopyField className="mt-1.5" value={status.redirectUri} /></>,
+              <>Under <b>Authorised JavaScript origins</b>, add:<CopyField className="mt-2" value={status.origin} /></>,
+              <>Under <b>Authorised redirect URIs</b>, add exactly:<CopyField className="mt-2" value={status.redirectUri} /></>,
               <>Click <b>Create</b>. Copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below.</>,
             ]} />
-            <div className="mt-5 rounded-lg border border-line bg-paper/60 p-4">
+            <div className="readout mt-5 !p-4">
               {status.clientFromEnv ? (
-                <p className="text-[13px]"><Badge tone="good">Set</Badge> The client is set with <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> on the server.</p>
+                <p className="flex flex-wrap items-center gap-2 text-[13px]"><Badge tone="good">Set</Badge> The client is set with <code className="kbd">GOOGLE_CLIENT_ID</code> and <code className="kbd">GOOGLE_CLIENT_SECRET</code> on the server.</p>
               ) : status.clientConfigured ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-[13px]"><Badge tone="good">Saved</Badge> OAuth client saved in the app (secret encrypted).</p>
+                  <p className="flex items-center gap-2 text-[13px]"><Badge tone="good">Saved</Badge> OAuth client saved in the app (secret encrypted).</p>
                   <ConfirmButton size="sm" confirmText="Remove client?" onConfirm={() => run('rmclient', async () => { await del('/gmail/client'); await reload({ quiet: true }); })}>Replace</ConfirmButton>
                 </div>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Client ID"><Input value={client.client_id} onChange={(e) => setClient({ ...client, client_id: e.target.value })} placeholder="…apps.googleusercontent.com" /></Field>
                   <Field label="Client secret"><Input type="password" value={client.client_secret} onChange={(e) => setClient({ ...client, client_secret: e.target.value })} placeholder="GOCSPX-…" autoComplete="off" /></Field>
                   <div className="sm:col-span-2"><Button variant="primary" loading={busy === 'client'} disabled={!client.client_id || !client.client_secret} onClick={saveClient}>Save client</Button></div>
@@ -246,7 +258,7 @@ export default function EmailSetup() {
               <Button variant="primary" loading={busy === 'connect'} disabled={!status.clientConfigured || !status.httpsOk} onClick={connect}>
                 {status.connected ? 'Reconnect Gmail' : `Connect ${status.expectedEmail}`}
               </Button>
-              {!status.clientConfigured && <span className="text-xs text-ink-muted">Finish step 5 first.</span>}
+              {!status.clientConfigured && <span className="fhint !mt-0">Finish step 5 first.</span>}
             </div>
             <Callout tone="info" className="mt-4" title="“Access blocked: this app is blocked by your admin”?">
               In {ext('https://admin.google.com/ac/owl/list?tab=configuredApps', 'Google Admin → Security → API controls')}, find “Human Studios Outreach” and set it to <b>Trusted</b>, then connect again.

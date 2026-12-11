@@ -1,21 +1,89 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { STATUS_TONE, label as statusLabel } from '../format.js';
 
+// Building blocks in the RawLeads instrument-panel style (classes live in instrument.css and studio.css).
 const cx = (...a) => a.filter(Boolean).join(' ');
 export { cx };
 
 // ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+function readPref(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function writePref(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* private mode */ }
+}
+
+/** DARK / LITE theme, saved in this browser. */
+function useThemePref() {
+  const [theme, setTheme] = useState(() => (readPref('hs-theme') === 'light' ? 'light' : 'dark'));
+  useEffect(() => {
+    if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    else document.documentElement.removeAttribute('data-theme');
+    writePref('hs-theme', theme);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#c9c1b0' : '#1b1917');
+  }, [theme]);
+  return [theme, setTheme];
+}
+
+/** Turns the panel animations (lamp flicker, sweeps) off, saved in this browser. */
+export function useReducedMotion() {
+  const [reduce, setReduce] = useState(() => readPref('hs-reduce-motion') === '1');
+  useEffect(() => {
+    if (reduce) document.documentElement.setAttribute('data-reduce-motion', '1');
+    else document.documentElement.removeAttribute('data-reduce-motion');
+    writePref('hs-reduce-motion', reduce ? '1' : '0');
+  }, [reduce]);
+  return [reduce, setReduce];
+}
+
+const ThemeCtx = createContext(null);
+export function ThemeProvider({ children }) {
+  const value = useThemePref();
+  return <ThemeCtx.Provider value={value}>{children}</ThemeCtx.Provider>;
+}
+export const useTheme = () => useContext(ThemeCtx) || ['dark', () => {}];
+
+export function ThemeSwitch() {
+  const [theme, setTheme] = useTheme();
+  const dark = theme !== 'light';
+  return (
+    <div className="theme-toggle-wrap">
+      <span className="tmode">{dark ? 'Dark' : 'Lite'}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={dark}
+        aria-label="Dark theme"
+        className={cx('switch', dark && 'on')}
+        onClick={() => setTheme(dark ? 'light' : 'dark')}
+      >
+        <span className="knob" />
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Buttons & form controls
 // ---------------------------------------------------------------------------
+const VARIANT = {
+  primary: 'btn-teal', gold: 'btn-teal', secondary: 'btn', ghost: 'btn-ghost', danger: 'btn-danger', warn: 'btn-warn',
+  key: 'kbtn', keylit: 'kbtn lit-key',
+};
+
+/** primary = the lit amber key; secondary = dark plastic; key / keylit = small keycaps for table rows. */
 export function Button({ variant = 'secondary', size, loading, className, children, ...rest }) {
+  const isKey = variant === 'key' || variant === 'keylit';
   return (
     <button
       type="button"
-      className={cx('btn', `btn-${variant}`, size === 'sm' && 'btn-sm', className)}
+      className={cx(VARIANT[variant] || 'btn', !isKey && size === 'sm' && 'btn-sm', variant === 'danger' && size !== 'sm' && 'btn-lg', className)}
       disabled={loading || rest.disabled}
       {...rest}
     >
-      {loading && <Spinner className="h-3.5 w-3.5" />}
+      {loading && <Spinner />}
       {children}
     </button>
   );
@@ -24,33 +92,50 @@ export function Button({ variant = 'secondary', size, loading, className, childr
 export function Field({ label, hint, error, children, className, htmlFor }) {
   return (
     <div className={className}>
-      {label && <label className="label" htmlFor={htmlFor}>{label}</label>}
+      {label && <label className="flabel" htmlFor={htmlFor}>{label}</label>}
       {children}
-      {error ? <p className="mt-1 text-xs text-bad">{error}</p> : hint ? <p className="hint">{hint}</p> : null}
+      {error ? <p className="ferr">{error}</p> : hint ? <p className="fhint">{hint}</p> : null}
     </div>
   );
 }
 
+const sized = (className) => (/(^|\s)(w-|max-w-|flex-1|min-w-)/.test(className || '') ? className : cx('w-full', className));
+
 export function Input({ className, ...rest }) {
-  return <input className={cx('input', className)} {...rest} />;
+  return <input className={sized(className)} {...rest} />;
 }
 
 export function Textarea({ className, ...rest }) {
-  return <textarea className={cx('input leading-relaxed', className)} {...rest} />;
+  return <textarea className={sized(className)} {...rest} />;
 }
 
 export function Select({ className, children, ...rest }) {
+  return <select className={sized(className)} {...rest}>{children}</select>;
+}
+
+/** Hardware fader. */
+export function Range({ value, min = 0, max = 100, step = 1, onChange, className, ...rest }) {
+  const fill = max > min ? ((Number(value) - min) / (max - min)) * 100 : 0;
   return (
-    <select className={cx('input pr-8', className)} {...rest}>
-      {children}
-    </select>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className={className}
+      style={{ '--fill': `${Math.max(2, Math.min(100, fill))}%` }}
+      {...rest}
+    />
   );
 }
 
+/** Panel-mounted switch with a label, for settings rows. */
 export function Toggle({ checked, onChange, label, hint, disabled, className }) {
   const id = useId();
   return (
-    <div className={cx('flex items-start gap-3', className)}>
+    <div className={cx('switch-row', disabled && 'disabled', className)}>
       <button
         id={id}
         type="button"
@@ -58,53 +143,64 @@ export function Toggle({ checked, onChange, label, hint, disabled, className }) 
         aria-checked={Boolean(checked)}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={cx(
-          'relative mt-0.5 inline-flex h-5 w-9 shrink-0 rounded-full border transition disabled:opacity-50',
-          checked ? 'border-ink bg-ink' : 'border-line-strong bg-paper-deep',
-        )}
+        className={cx('switch', checked && 'on')}
       >
-        <span className={cx('absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all', checked ? 'left-[18px]' : 'left-0.5')} />
+        <span className="knob" />
       </button>
       {(label || hint) && (
-        <label htmlFor={id} className="cursor-pointer select-none">
-          {label && <span className="block text-sm font-medium text-ink">{label}</span>}
-          {hint && <span className="mt-0.5 block text-xs leading-relaxed text-ink-muted">{hint}</span>}
+        <label htmlFor={id} className="min-w-0 cursor-[inherit] select-none">
+          {label && <span className="block text-[13.5px] font-semibold text-cream-100">{label}</span>}
+          {hint && <span className="sub mt-0.5 block">{hint}</span>}
         </label>
       )}
     </div>
   );
 }
 
-export function Chip({ active, onClick, children, title, disabled }) {
+/** On/off pill with a small lamp, for picking sectors, areas and sources. */
+export function Chip({ active, onClick, children, title, disabled, className }) {
   return (
     <button
       type="button"
       title={title}
       disabled={disabled}
+      aria-pressed={Boolean(active)}
       onClick={onClick}
-      className={cx(
-        'rounded-full border px-3 py-1.5 text-[13px] transition disabled:cursor-not-allowed disabled:opacity-40',
-        active ? 'border-ink bg-ink text-white' : 'border-line-strong bg-white text-ink-soft hover:border-ink-faint hover:text-ink',
-      )}
+      className={cx('pill', active && 'active', className)}
     >
+      <span className="pill-led" />
       {children}
     </button>
   );
 }
 
-export function Checkbox({ checked, onChange, label, indeterminate, className }) {
+/** Recessed segmented selector (Desktop / Mobile, Plain / Designed, Email 1 / Follow-up 1 …). */
+export function Segmented({ options, value, onChange, className, block }) {
+  return (
+    <div className={cx('src-tray', block && 'block', className)} role="tablist">
+      {options.map(([key, text, icon]) => (
+        <button
+          key={key}
+          type="button"
+          role="tab"
+          aria-selected={value === key}
+          onClick={() => onChange(key)}
+          className={cx('src-btn', value === key && 'active')}
+        >
+          {icon}{text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Checkbox({ checked, onChange, label, indeterminate, className, title }) {
   const ref = useRef(null);
   useEffect(() => { if (ref.current) ref.current.indeterminate = Boolean(indeterminate); }, [indeterminate]);
   return (
-    <label className={cx('inline-flex cursor-pointer items-center gap-2', className)}>
-      <input
-        ref={ref}
-        type="checkbox"
-        checked={Boolean(checked)}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 rounded border-line-strong accent-[#151413]"
-      />
-      {label && <span className="text-sm">{label}</span>}
+    <label className={cx('inline-flex cursor-pointer items-center gap-2', className)} title={title}>
+      <input ref={ref} type="checkbox" checked={Boolean(checked)} onChange={(e) => onChange(e.target.checked)} />
+      {label && <span className="text-[13px] text-cream-300">{label}</span>}
     </label>
   );
 }
@@ -112,102 +208,147 @@ export function Checkbox({ checked, onChange, label, indeterminate, className })
 // ---------------------------------------------------------------------------
 // Display
 // ---------------------------------------------------------------------------
-const TONES = {
-  neutral: 'bg-paper-deep text-ink-soft border-line',
-  good: 'bg-good-soft text-good border-good/20',
-  warn: 'bg-warn-soft text-warn border-warn/20',
-  bad: 'bg-bad-soft text-bad border-bad/20',
-  info: 'bg-info-soft text-info border-info/20',
-  gold: 'bg-gold-soft text-gold-dark border-gold-line',
-  dark: 'bg-ink text-white border-ink',
+const TAG = {
+  neutral: 'tag-gray', good: 'tag-green', warn: 'tag-yellow', bad: 'tag-red', info: 'tag-blue', gold: 'tag-teal', brand: 'tag-teal', signal: 'tag-teal',
 };
 
 export function Badge({ tone = 'neutral', children, className, title }) {
-  return (
-    <span title={title} className={cx('inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium', TONES[tone], className)}>
-      {children}
-    </span>
-  );
+  return <span title={title} className={cx('tag', TAG[tone] || TAG.neutral, className)}>{children}</span>;
 }
 
 export function StatusBadge({ status, className }) {
   return <Badge tone={STATUS_TONE[status] || 'neutral'} className={className}>{statusLabel(status)}</Badge>;
 }
 
-export function Dot({ tone = 'neutral', pulse }) {
-  const c = { neutral: 'bg-ink-faint', good: 'bg-good', warn: 'bg-warn', bad: 'bg-bad', info: 'bg-info', gold: 'bg-gold' }[tone];
-  return <span className={cx('inline-block h-2 w-2 shrink-0 rounded-full', c, pulse && 'animate-soft-pulse')} />;
+const LED = { done: 'done', good: 'done', run: 'run', brand: 'run', gold: 'run', queue: 'queue', info: 'queue', err: 'err', bad: 'err', warn: 'warn' };
+
+/** Recessed indicator lamp: done (green), run (amber, pulsing), queue (dim amber), warn, err, idle (unlit). */
+export function Led({ tone = 'idle', small, className, title }) {
+  return <span title={title} className={cx('led', LED[tone], small && 'sm', className)} />;
 }
 
-export function Spinner({ className }) {
+/** Kept for older call sites: a small lamp. */
+export function Dot({ tone = 'neutral', className }) {
+  return <Led tone={tone} small className={className} />;
+}
+
+/** Lamp with an uppercase label (job and campaign states). */
+export function Status({ tone = 'idle', children, className }) {
+  const cls = { done: 'done', good: 'done', run: 'run', queue: 'queue', err: 'err', bad: 'err', warn: 'warn' }[tone] || 'idle';
   return (
-    <svg className={cx('animate-spin', className || 'h-4 w-4')} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.2" strokeWidth="3" />
-      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
+    <span className={cx('status', cls, className)}>
+      <Led tone={tone} />
+      <span className="label">{children}</span>
+    </span>
   );
 }
 
-export function Card({ title, subtitle, actions, children, className, bodyClassName, eyebrow }) {
+export function Spinner({ className }) {
+  return <span className={cx('spin', className)} aria-hidden="true" />;
+}
+
+/** Brushed-metal panel with an optional header and footer. */
+export function Card({ title, subtitle, actions, children, className, bodyClassName, eyebrow, icon, footer, id }) {
   return (
-    <section className={cx('card', className)}>
-      {(title || actions) && (
-        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-5 py-4">
-          <div className="min-w-0">
-            {eyebrow && <div className="eyebrow mb-1">{eyebrow}</div>}
-            {title && <h2 className="text-[19px] leading-tight">{title}</h2>}
-            {subtitle && <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">{subtitle}</p>}
+    <section id={id} className={cx('glass', className)}>
+      {(title || actions || eyebrow) && (
+        <header className="panel-head">
+          <div className="flex min-w-0 items-start gap-3">
+            {icon && <div className="panel-icon">{icon}</div>}
+            <div className="min-w-0">
+              {eyebrow && <div className="cap mb-1">{eyebrow}</div>}
+              {title && <h3 className="panel-title">{title}</h3>}
+              {subtitle && <p className="panel-sub">{subtitle}</p>}
+            </div>
           </div>
           {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
-      <div className={cx('px-5 py-4', bodyClassName)}>{children}</div>
+      <div className={cx('panel-body', bodyClassName)}>{children}</div>
+      {footer && <div className="panel-foot">{footer}</div>}
     </section>
   );
 }
 
-export function Stat({ label, value, sub, tone }) {
+/** Glowing filament sparkline of daily values: real data only, a flat line when there's nothing yet. */
+export function Sparkline({ data = [], height = 34, className }) {
+  const width = 200;
+  if (!data.length || data.every((v) => !v)) {
+    return (
+      <svg className={cx('spark', className)} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+        <line className="flat" x1="0" x2={width} y1={height - 2} y2={height - 2} strokeWidth="1" strokeDasharray="3 4" vectorEffect="non-scaling-stroke" />
+      </svg>
+    );
+  }
+  const max = Math.max(...data, 1);
+  const step = width / Math.max(data.length - 1, 1);
+  const pts = data.map((v, i) => [i * step, height - (v / max) * (height - 6) - 3]);
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
   return (
-    <div className="card px-5 py-4">
-      <div className="eyebrow">{label}</div>
-      <div className={cx('mt-2 font-serif text-[30px] leading-none', tone === 'bad' ? 'text-bad' : tone === 'good' ? 'text-good' : 'text-ink')}>{value}</div>
-      {sub && <div className="mt-2 text-xs text-ink-muted">{sub}</div>}
+    <svg className={cx('spark', className)} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+      <path className="area" d={`${d} L${width},${height} L0,${height} Z`} />
+      <path className="line" d={d} fill="none" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+/** Metal stat tile: small label, big glowing number, optional note and sparkline. */
+export function Stat({ label, value, sub, tone, series, chip, className }) {
+  return (
+    <div className={cx('stat-card', className)}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="stat-l truncate">{label}</div>
+        {chip}
+      </div>
+      <div className={cx('stat-n num', tone)}>{value}</div>
+      {sub && <div className="stat-sub">{sub}</div>}
+      {series && <Sparkline data={series} />}
     </div>
   );
 }
 
-export function Progress({ value = 0, max = 100, tone = 'ink', className }) {
-  const p = max ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
-  const c = { ink: 'bg-ink', gold: 'bg-gold', good: 'bg-good', warn: 'bg-warn', bad: 'bg-bad' }[tone];
+/** Recessed readout (smaller than Stat). */
+export function MiniStat({ label, value, sub, tone }) {
   return (
-    <div className={cx('h-1.5 w-full overflow-hidden rounded-full bg-paper-deep', className)}>
-      <div className={cx('h-full rounded-full transition-all duration-500', c)} style={{ width: `${p}%` }} />
+    <div className="readout min-w-0">
+      <div className="stat-l mb-2 mt-0 truncate">{label}</div>
+      <div className={cx('stat-n num truncate', tone)}>{value}</div>
+      {sub && <div className="mt-1 truncate text-[11px] text-cream-500">{sub}</div>}
+    </div>
+  );
+}
+
+/** Amber filament progress bar in a debossed channel. */
+export function Progress({ value = 0, max = 100, tone, className, size = 'sm' }) {
+  const p = max ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
+  const fill = tone === 'bad' ? { background: 'linear-gradient(180deg,#f29a9a,#d05050)', boxShadow: '0 0 8px rgba(208,80,80,.6)' }
+    : tone === 'neutral' || tone === 'ink' ? { background: 'var(--cream-500)', boxShadow: 'none' } : undefined;
+  return (
+    <div className={cx('usage-bar', size === 'lg' && 'lg', className)}>
+      <div className="usage-fill" style={{ width: `${p}%`, ...fill }} />
     </div>
   );
 }
 
 export function Empty({ title, children, action, icon }) {
   return (
-    <div className="flex flex-col items-center px-6 py-14 text-center">
-      {icon && <div className="mb-4 text-gold">{icon}</div>}
-      <h3 className="text-xl">{title}</h3>
-      {children && <div className="mt-2 max-w-md text-sm leading-relaxed text-ink-muted">{children}</div>}
-      {action && <div className="mt-5">{action}</div>}
+    <div className="empty">
+      {icon && <div className="empty-icon">{icon}</div>}
+      <h3>{title}</h3>
+      {children && <div className="sub">{children}</div>}
+      {action && <div className="mt-5 flex justify-center">{action}</div>}
     </div>
   );
 }
 
 export function Callout({ tone = 'info', title, children, className, action }) {
-  const t = {
-    info: 'border-info/25 bg-info-soft/60', warn: 'border-warn/30 bg-warn-soft/70', bad: 'border-bad/30 bg-bad-soft/70',
-    good: 'border-good/25 bg-good-soft/70', gold: 'border-gold-line bg-gold-soft/70',
-  }[tone];
+  const cls = { info: 'note-info', warn: 'note-warn', bad: 'note-bad', good: 'note-good', gold: 'note-signal', brand: 'note-signal', signal: 'note-signal' }[tone] || 'note-info';
   return (
-    <div className={cx('rounded-lg border px-4 py-3 text-sm leading-relaxed', t, className)}>
+    <div className={cx('note', cls, className)}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          {title && <div className="font-semibold text-ink">{title}</div>}
-          {children && <div className={cx('text-ink-soft', title && 'mt-0.5')}>{children}</div>}
+          {title && <div className="note-title">{title}</div>}
+          {children && <div>{children}</div>}
         </div>
         {action}
       </div>
@@ -218,7 +359,7 @@ export function Callout({ tone = 'info', title, children, className, action }) {
 export function ErrorNote({ error, onRetry }) {
   if (!error) return null;
   return (
-    <Callout tone="bad" title="Couldn’t load this" action={onRetry && <Button size="sm" onClick={() => onRetry()}>Try again</Button>}>
+    <Callout tone="bad" className="mb-4" title="Couldn’t load this" action={onRetry && <Button size="sm" onClick={() => onRetry()}>Try again</Button>}>
       {error.message || String(error)}
     </Callout>
   );
@@ -226,15 +367,16 @@ export function ErrorNote({ error, onRetry }) {
 
 export function Loading({ label = 'Loading…' }) {
   return (
-    <div className="flex items-center gap-2 px-2 py-10 text-sm text-ink-muted">
+    <div className="flex items-center gap-3 px-1 py-10 text-[13px] text-cream-500">
       <Spinner /> {label}
     </div>
   );
 }
 
+/** Keycap tab row; the active key is lit from behind. */
 export function Tabs({ tabs, value, onChange, className }) {
   return (
-    <div className={cx('flex gap-1 overflow-x-auto border-b border-line scrollbar-thin', className)} role="tablist">
+    <div className={cx('src-tabs', className)} role="tablist">
       {tabs.map((t) => (
         <button
           key={t.key}
@@ -242,13 +384,11 @@ export function Tabs({ tabs, value, onChange, className }) {
           role="tab"
           aria-selected={value === t.key}
           onClick={() => onChange(t.key)}
-          className={cx(
-            '-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm transition',
-            value === t.key ? 'border-ink font-medium text-ink' : 'border-transparent text-ink-muted hover:text-ink',
-          )}
+          className={cx('src-tab', value === t.key && 'active')}
         >
+          {t.icon}
           {t.label}
-          {t.count != null && t.count > 0 && <span className="rounded-full bg-gold-soft px-1.5 text-[11px] font-semibold text-gold-dark">{t.count}</span>}
+          {t.count != null && t.count > 0 && <span className="count">{t.count}</span>}
         </button>
       ))}
     </div>
@@ -272,11 +412,9 @@ export function CopyField({ value, className }) {
     setTimeout(() => setCopied(false), 1600);
   };
   return (
-    <div className={cx('flex items-stretch overflow-hidden rounded-md border border-line-strong bg-paper', className)}>
-      <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap px-3 py-2 font-mono text-[12.5px] text-ink scrollbar-thin">{value}</code>
-      <button type="button" onClick={copy} className="shrink-0 border-l border-line-strong bg-white px-3 text-[13px] font-medium text-ink-soft hover:bg-paper-deep">
-        {copied ? 'Copied' : 'Copy'}
-      </button>
+    <div className={cx('copy-field', className)}>
+      <code>{value}</code>
+      <button type="button" onClick={copy} className={cx('kbtn', copied && 'lit-key')}>{copied ? 'Copied' : 'Copy'}</button>
     </div>
   );
 }
@@ -289,29 +427,29 @@ function useEscape(open, onClose) {
     if (!open) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+    return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 }
+
+const CloseIcon = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+);
 
 export function Modal({ open, onClose, title, subtitle, children, footer, wide }) {
   useEscape(open, onClose);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-night/50 px-4 py-10 backdrop-blur-[2px]" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" className={cx('animate-in w-full rounded-xl bg-white shadow-pop', wide ? 'max-w-3xl' : 'max-w-lg')}>
-        <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
-          <div>
-            <h2 className="text-xl">{title}</h2>
-            {subtitle && <p className="mt-1 text-[13px] text-ink-muted">{subtitle}</p>}
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined} className={cx('modal tab-view', wide && 'wide')}>
+        <div className="modal-head">
+          <div className="min-w-0">
+            <h3>{title}</h3>
+            {subtitle && <p className="sub mt-1">{subtitle}</p>}
           </div>
-          <button type="button" onClick={onClose} className="rounded p-1 text-ink-muted hover:bg-paper-deep hover:text-ink" aria-label="Close">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 6l12 12M18 6 6 18" /></svg>
-          </button>
+          <button type="button" onClick={onClose} className="icon-btn -mr-2 -mt-1 shrink-0" aria-label="Close"><CloseIcon /></button>
         </div>
-        <div className="px-6 py-5">{children}</div>
-        {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-paper/50 px-6 py-3">{footer}</div>}
+        <div className="modal-body">{children}</div>
+        {footer && <div className="modal-foot">{footer}</div>}
       </div>
     </div>
   );
@@ -321,21 +459,19 @@ export function Drawer({ open, onClose, title, subtitle, children, actions }) {
   useEscape(open, onClose);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-night/40" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className="animate-slide flex h-full w-full max-w-2xl flex-col bg-paper shadow-pop">
-        <div className="flex items-start justify-between gap-4 border-b border-line bg-white px-6 py-4">
+    <div className="drawer-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <aside className="drawer" role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}>
+        <div className="drawer-head">
           <div className="min-w-0">
-            <h2 className="truncate text-2xl">{title}</h2>
-            {subtitle && <div className="mt-1 text-[13px] text-ink-muted">{subtitle}</div>}
+            <h2 className="truncate">{title}</h2>
+            {subtitle && <div className="mt-1 text-[13px] text-cream-500">{subtitle}</div>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {actions}
-            <button type="button" onClick={onClose} className="rounded p-1 text-ink-muted hover:bg-paper-deep hover:text-ink" aria-label="Close">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 6l12 12M18 6 6 18" /></svg>
-            </button>
+            <button type="button" onClick={onClose} className="icon-btn" aria-label="Close"><CloseIcon size={20} /></button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        <div className="drawer-body">{children}</div>
       </aside>
     </div>
   );
@@ -356,13 +492,11 @@ export function ToastProvider({ children }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex w-[min(380px,calc(100vw-40px))] flex-col gap-2" aria-live="polite">
+      <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={cx('animate-in pointer-events-auto rounded-lg border bg-white px-4 py-3 text-sm shadow-pop', t.tone === 'bad' ? 'border-bad/30' : 'border-line')}>
-            <div className="flex items-start gap-2.5">
-              <span className="mt-1.5"><Dot tone={t.tone} /></span>
-              <span className="leading-relaxed text-ink">{t.message}</span>
-            </div>
+          <div key={t.id} className="toast">
+            <Led tone={t.tone === 'bad' ? 'err' : t.tone === 'warn' ? 'warn' : 'done'} small />
+            <span>{t.message}</span>
           </div>
         ))}
       </div>
@@ -372,7 +506,7 @@ export function ToastProvider({ children }) {
 
 export const useToast = () => useContext(ToastCtx);
 
-/** Runs an async action with a loading flag and a toast on error. */
+/** Runs an async action with a busy flag and a toast on error. */
 export function useAction() {
   const toast = useToast();
   const [busy, setBusy] = useState(null);

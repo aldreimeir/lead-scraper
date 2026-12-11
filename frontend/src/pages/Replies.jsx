@@ -5,7 +5,7 @@ import { useApi, usePoll } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import LeadDrawer from '../components/LeadDrawer.jsx';
 import { Button, Callout, Empty, ErrorNote, Loading, StatusBadge, Tabs, Toggle, cx, useAction } from '../components/ui.jsx';
-import { IconExternal, IconRefresh, IconCheck } from '../components/Icons.jsx';
+import { IconExternal, IconRefresh, IconCheck, IconInbox } from '../components/Icons.jsx';
 import { fmtDate, timeAgo } from '../format.js';
 
 const TABS = [
@@ -51,55 +51,55 @@ export default function Replies() {
         subtitle="Your Gmail inbox is checked every few minutes. Replies, opt-outs, bounces and out-of-office messages on campaign threads are sorted here, and sequences update themselves. Personal mail is never read into the app."
         actions={(
           <>
-            <span className="text-xs text-ink-muted">Last checked {data?.lastSyncAt ? timeAgo(data.lastSyncAt) : 'never'}</span>
+            <span className="user-email-chip !block !max-w-none">Checked {data?.lastSyncAt ? timeAgo(data.lastSyncAt) : 'never'}</span>
             <Button loading={busy === 'sync'} onClick={sync}><IconRefresh size={15} /> Check now</Button>
           </>
         )}
       />
       {gmail && !gmail.connected && (
-        <Callout tone="warn" className="mb-5" title="Gmail isn’t connected" action={<Link to="/settings/email" className="btn btn-secondary btn-sm no-underline hover:no-underline">Connect</Link>}>
+        <Callout tone="warn" className="mb-5" title="Gmail isn’t connected" action={<Link to="/settings/email" className="kbtn">Connect</Link>}>
           Replies can only be picked up once hello@humanstudios.co is connected.
         </Callout>
       )}
-      <Tabs className="mb-4" value={tab} onChange={setTab} tabs={TABS.map((t) => ({ key: t.key, label: t.label, count: unhandled(t) }))} />
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[13px] text-ink-muted">{current.note}</p>
+      <Tabs value={tab} onChange={setTab} tabs={TABS.map((t) => ({ key: t.key, label: t.label, count: unhandled(t) }))} />
+      <div className="my-5 flex flex-wrap items-center justify-between gap-3">
+        <p className="sub">{current.note}</p>
         <Toggle checked={showHandled} onChange={setShowHandled} label="Show handled" />
       </div>
       <ErrorNote error={error} onRetry={reload} />
       {!data && !error ? <Loading /> : data && (
         data.replies.length ? (
-          <ul className="space-y-3">
+          <div className="well">
             {data.replies.map((m) => (
-              <li key={m.id} className={cx('card px-5 py-4', m.handled && 'opacity-60')}>
+              <div key={m.id} className={cx('jrow !block', m.handled && 'opacity-55')}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       {m.lead_id ? (
-                        <button type="button" className="text-[15px] font-medium text-ink hover:underline" onClick={() => setOpenLead(m.lead_id)}>{m.company || m.from_email}</button>
-                      ) : <span className="text-[15px] font-medium">{m.from_email}</span>}
+                        <button type="button" className="bg-transparent text-[15px] font-bold text-cream-100 hover:text-signal-glow" onClick={() => setOpenLead(m.lead_id)}>{m.company || m.from_email}</button>
+                      ) : <span className="text-[15px] font-bold text-cream-100">{m.from_email}</span>}
                       <StatusBadge status={m.kind} />
-                      {m.campaign_name && <span className="text-xs text-ink-muted">in {m.campaign_name}</span>}
+                      {m.campaign_name && <span className="j-date">in {m.campaign_name}</span>}
                     </div>
-                    <div className="mt-0.5 text-xs text-ink-muted">{m.from_email} · {fmtDate(m.created_at)}</div>
+                    <div className="j-date mt-1">{m.from_email} · {fmtDate(m.created_at)}</div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="j-actions shrink-0">
                     {m.gmail_thread_id && gmail?.email && (
-                      <a href={gmailLink(m.gmail_thread_id)} target="_blank" rel="noreferrer noopener" className="btn btn-secondary btn-sm no-underline hover:no-underline"><IconExternal size={14} /> Open in Gmail</a>
+                      <a href={gmailLink(m.gmail_thread_id)} target="_blank" rel="noreferrer noopener" className="kbtn"><IconExternal size={13} /> Open in Gmail</a>
                     )}
-                    <Button size="sm" variant="ghost" loading={busy === `h${m.id}`} onClick={() => markHandled(m, !m.handled)}>
-                      <IconCheck size={15} /> {m.handled ? 'Mark unhandled' : 'Done'}
+                    <Button variant={m.handled ? 'key' : 'keylit'} loading={busy === `h${m.id}`} onClick={() => markHandled(m, !m.handled)}>
+                      <IconCheck size={13} /> {m.handled ? 'Undo' : 'Done'}
                     </Button>
                   </div>
                 </div>
-                {m.subject && <div className="mt-3 text-[13.5px] font-medium">{m.subject}</div>}
-                {m.snippet && <p className="mt-1 whitespace-pre-wrap text-[13.5px] leading-relaxed text-ink-soft">{m.snippet}</p>}
-              </li>
+                {m.subject && <div className="mt-3 text-[13.5px] font-semibold text-cream-100">{m.subject}</div>}
+                {m.snippet && <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-cream-300">{m.snippet}</p>}
+              </div>
             ))}
-          </ul>
+          </div>
         ) : (
-          <div className="card">
-            <Empty title={showHandled ? 'Nothing here yet' : 'All caught up'}>
+          <div className="well">
+            <Empty icon={<IconInbox size={22} />} title={showHandled ? 'Nothing here yet' : 'All caught up'}>
               {tab === 'reply' ? 'When a lead replies to a campaign, it shows up here and their follow-ups stop.' : 'Nothing to review.'}
             </Empty>
           </div>

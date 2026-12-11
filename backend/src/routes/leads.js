@@ -24,6 +24,12 @@ const SORTS = {
   suburb: 'suburb ASC NULLS LAST, quality_score DESC',
 };
 
+/** Tags are short labels you add yourself ("pitch in March", "met at event"): trimmed, lower-case, 40 chars max. */
+export function cleanTag(t) {
+  return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
+}
+const cleanTags = (list) => [...new Set((Array.isArray(list) ? list : [list]).map(cleanTag).filter(Boolean))];
+
 function buildFilter(q) {
   const where = [];
   const params = [];
@@ -39,6 +45,7 @@ function buildFilter(q) {
   if (q.has_email === 'true') where.push('email IS NOT NULL');
   if (q.has_email === 'false') where.push('email IS NULL');
   if (q.not_in_campaign === 'true') where.push('NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id)');
+  if (q.tag) add('$? = ANY(tags)', cleanTag(q.tag));
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
 }
 
@@ -51,7 +58,7 @@ r.get('/leads', async (req, res) => {
     query(
       `SELECT id, company, domain, website_url, email, email_role, email_status, contact_name, first_name, vertical, lead_type,
          category, suburb, phone, instagram, quality_score, tier, sydney_confidence, status, price_median, source, created_at,
-         last_contacted_at, replied_at, no_solicit, contact_form_url
+         last_contacted_at, replied_at, no_solicit, contact_form_url, tags
        FROM leads ${sql} ORDER BY ${order} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     ),
@@ -65,13 +72,36 @@ r.get('/leads/export.csv', async (req, res) => {
   const { rows } = await query(
     `SELECT company, email, email_role, contact_name, first_name, website_url, domain, vertical, lead_type, category, suburb, postcode,
        phone, instagram, linkedin, quality_score, tier, sydney_confidence, sydney_evidence, price_median, status, source, email_source_url,
-       contact_form_url, notes, created_at
+       contact_form_url, notes, array_to_string(tags, '; ') AS tags, created_at
      FROM leads ${sql} ORDER BY quality_score DESC NULLS LAST`,
     params,
   );
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="sydney-leads-${new Date().toISOString().slice(0, 10)}.csv"`);
   res.send(stringifyCsv(rows));
+});
+
+// Every tag in use, most used first (for the tag filter and the bulk "Tag" menu).
+r.get('/leads/tags', async (_req, res) => {
+  const { rows } = await query(`SELECT t AS tag, COUNT(*)::int AS n FROM leads, unnest(tags) AS t GROUP BY t ORDER BY n DESC, t LIMIT 200`);
+  res.json({ tags: rows });
+});
+
+// Adds and/or removes tags on many leads at once. A lead keeps at most 20 tags.
+r.post('/leads/bulk-tag', async (req, res) => {
+  const ids = (req.body?.ids || []).map(Number).filter(Boolean).slice(0, 5000);
+  const add = cleanTags(req.body?.add || []);
+  const remove = cleanTags(req.body?.remove || []);
+  if (!ids.length) return res.status(400).json({ message: 'No leads selected.' });
+  if (!add.length && !remove.length) return res.status(400).json({ message: 'Name a tag to add or remove.' });
+  const { rowCount } = await query(
+    `UPDATE leads SET tags = ARRAY(
+       SELECT t FROM (SELECT DISTINCT unnest(tags || $2::text[]) AS t) x WHERE NOT (t = ANY($3::text[])) ORDER BY t LIMIT 20
+     ), updated_at = NOW()
+     WHERE id = ANY($1)`,
+    [ids, add, remove],
+  );
+  res.json({ updated: rowCount, add, remove });
 });
 
 r.get('/leads/:id', async (req, res) => {
@@ -111,7 +141,7 @@ r.patch('/leads/:id', async (req, res) => {
   if ('vertical' in fields && !VERTICALS[fields.vertical]) delete fields.vertical;
   if ('lead_type' in fields && !LEAD_TYPES[fields.lead_type]) delete fields.lead_type;
   if ('status' in fields && !['new', 'contacted', 'replied', 'bounced', 'unsubscribed'].includes(fields.status)) delete fields.status;
-  if ('tags' in fields) fields.tags = (Array.isArray(fields.tags) ? fields.tags : []).map(String).slice(0, 20);
+  if ('tags' in fields) fields.tags = cleanTags(fields.tags || []).slice(0, 20);
   for (const k of ['personal_line', 'notes']) if (k in fields) fields[k] = fields[k] ? String(fields[k]).slice(0, 2000) : null;
   const keys = Object.keys(fields);
   if (!keys.length) return res.status(400).json({ message: 'Nothing to update.' });

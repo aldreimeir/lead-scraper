@@ -84,13 +84,15 @@ r.delete('/suppressions/:id', async (req, res) => {
 
 // Lightweight status for the sidebar (polled).
 r.get('/nav', async (_req, res) => {
-  const [sender, counts] = await Promise.all([
+  const [sender, counts, activeJob] = await Promise.all([
     senderStatus(),
     one(`SELECT
        (SELECT COUNT(*)::int FROM messages WHERE direction = 'in' AND kind IN ('reply', 'negative') AND NOT handled) AS replies,
        (SELECT COUNT(*)::int FROM scrape_jobs WHERE status IN ('running', 'queued')) AS jobs`),
+    one(`SELECT id, status, qualified, target_count FROM scrape_jobs WHERE status IN ('running', 'queued')
+         ORDER BY (status = 'running') DESC, created_at LIMIT 1`),
   ]);
-  res.json({ sender, replies: counts.replies, jobs: counts.jobs });
+  res.json({ sender, replies: counts.replies, jobs: counts.jobs, activeJob: activeJob || null });
 });
 
 // ---------------------------------------------------------------------------
@@ -98,11 +100,17 @@ r.get('/nav', async (_req, res) => {
 // ---------------------------------------------------------------------------
 r.get('/dashboard', async (_req, res) => {
   const settings = await getSettings();
-  const [leadTotals, byVertical, byType, outreach, jobs, campaigns, recentReplies, sender, gmail] = await Promise.all([
+  const tz = settings.sending.timezone || 'Australia/Sydney';
+  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, gmail] = await Promise.all([
     one(`SELECT COUNT(*)::int AS total,
            COUNT(*) FILTER (WHERE email IS NOT NULL)::int AS with_email,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::int AS new_7d,
            COUNT(*) FILTER (WHERE status = 'new' AND email IS NOT NULL)::int AS ready,
+           COUNT(*) FILTER (WHERE status = 'new' AND email IS NOT NULL AND NOT no_solicit
+             AND NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id))::int AS ready_unassigned,
+           COUNT(*) FILTER (WHERE email_role = 'personal')::int AS named,
+           COUNT(*) FILTER (WHERE email_role = 'marketing')::int AS marketing,
+           COUNT(*) FILTER (WHERE sydney_confidence = 'high')::int AS sydney_verified,
            COUNT(*) FILTER (WHERE tier = 'luxury')::int AS luxury,
            COUNT(*) FILTER (WHERE tier = 'premium')::int AS premium,
            COALESCE(ROUND(AVG(quality_score)), 0)::int AS avg_score
@@ -119,19 +127,49 @@ r.get('/dashboard', async (_req, res) => {
          FROM messages`),
     query(`SELECT id, status, stage, verticals, discovered, crawled, qualified, target_count, created_at, started_at, finished_at, schedule
            FROM scrape_jobs ORDER BY created_at DESC LIMIT 5`),
+    one(`SELECT COUNT(*) FILTER (WHERE status = 'running')::int AS running,
+           COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
+           COUNT(*) FILTER (WHERE status = 'done')::int AS done,
+           COUNT(*) FILTER (WHERE schedule IS NOT NULL)::int AS scheduled
+         FROM scrape_jobs`),
     query(`SELECT c.id, c.name, c.status, c.format,
              COUNT(cl.id)::int AS leads,
              COUNT(cl.id) FILTER (WHERE cl.last_sent_at IS NOT NULL)::int AS contacted,
              COUNT(cl.id) FILTER (WHERE cl.status = 'replied')::int AS replied
            FROM campaigns c LEFT JOIN campaign_leads cl ON cl.campaign_id = c.id
            WHERE c.status IN ('active', 'paused', 'draft') GROUP BY c.id ORDER BY c.updated_at DESC LIMIT 6`),
+    one(`SELECT COUNT(*) FILTER (WHERE status = 'active')::int AS active,
+           COUNT(*) FILTER (WHERE status = 'paused')::int AS paused,
+           COUNT(*) FILTER (WHERE status = 'draft')::int AS draft,
+           COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
+         FROM campaigns`),
     query(`SELECT m.id, m.kind, m.from_email, m.subject, m.snippet, m.created_at, l.company
            FROM messages m LEFT JOIN leads l ON l.id = m.lead_id
            WHERE m.direction = 'in' AND m.kind IN ('reply', 'negative') ORDER BY m.created_at DESC LIMIT 6`),
+    // Last 14 Sydney days, oldest first, for the sparklines.
+    query(`WITH days AS (
+             SELECT generate_series(date_trunc('day', NOW() AT TIME ZONE $1) - INTERVAL '13 days', date_trunc('day', NOW() AT TIME ZONE $1), INTERVAL '1 day') AS d
+           ),
+           l AS (
+             SELECT date_trunc('day', created_at AT TIME ZONE $1) AS d, COUNT(*)::int AS n
+             FROM leads WHERE created_at > NOW() - INTERVAL '15 days' GROUP BY 1
+           ),
+           m AS (
+             SELECT date_trunc('day', created_at AT TIME ZONE $1) AS d,
+               COUNT(*) FILTER (WHERE direction = 'out' AND kind IN ('campaign', 'direct'))::int AS sent,
+               COUNT(*) FILTER (WHERE direction = 'in' AND kind IN ('reply', 'negative'))::int AS replies,
+               COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'bounce')::int AS bounces,
+               COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'unsubscribe')::int AS unsubs
+             FROM messages WHERE created_at > NOW() - INTERVAL '15 days' GROUP BY 1
+           )
+           SELECT to_char(days.d, 'YYYY-MM-DD') AS day, COALESCE(l.n, 0) AS leads, COALESCE(m.sent, 0) AS sent,
+             COALESCE(m.replies, 0) AS replies, COALESCE(m.bounces, 0) AS bounces, COALESCE(m.unsubs, 0) AS unsubs
+           FROM days LEFT JOIN l ON l.d = days.d LEFT JOIN m ON m.d = days.d ORDER BY days.d`, [tz]),
     senderStatus(),
     connectionStatus(),
   ]);
   const rate = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
+  const series = (key) => daily.rows.map((d) => d[key]);
   res.json({
     leads: { ...leadTotals, byVertical: byVertical.rows, byType: byType.rows },
     outreach: {
@@ -139,8 +177,11 @@ r.get('/dashboard', async (_req, res) => {
       reply_rate: rate(outreach.replies_30d, outreach.sent_30d),
       bounce_rate: rate(outreach.bounces_30d, outreach.sent_30d),
     },
+    daily: { days: series('day'), leads: series('leads'), sent: series('sent'), replies: series('replies'), bounces: series('bounces'), unsubs: series('unsubs') },
     jobs: jobs.rows,
+    jobCounts,
     campaigns: campaigns.rows,
+    campaignCounts,
     recentReplies: recentReplies.rows,
     sender,
     gmail: { connected: gmail.connected, email: gmail.email, status: gmail.status, lastError: gmail.lastError, expectedEmail: gmail.expectedEmail },
@@ -148,7 +189,7 @@ r.get('/dashboard', async (_req, res) => {
       verticals: Object.fromEntries(Object.entries(VERTICALS).map(([k, v]) => [k, v.label])),
       leadTypes: Object.fromEntries(Object.entries(LEAD_TYPES).map(([k, v]) => [k, v.label])),
     },
-    timezone: settings.sending.timezone,
+    timezone: tz,
   });
 });
 

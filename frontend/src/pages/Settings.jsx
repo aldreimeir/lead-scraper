@@ -5,7 +5,8 @@ import { useApi, useDebounced } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import EmailSetup from '../components/EmailSetup.jsx';
 import {
-  Badge, Button, Callout, Card, Chip, Dot, ErrorNote, Field, Input, Loading, Select, Tabs, Textarea, Toggle, useAction,
+  Badge, Button, Callout, Card, Chip, ErrorNote, Field, Input, Led, Loading, Select, Status, Tabs, Textarea, Toggle,
+  useAction, useReducedMotion, useTheme,
 } from '../components/ui.jsx';
 import { IconSearch } from '../components/Icons.jsx';
 import { fmtDate } from '../format.js';
@@ -17,6 +18,7 @@ const TABS = [
   { key: 'compliance', label: 'Compliance' },
   { key: 'sources', label: 'Data sources' },
   { key: 'suppressions', label: 'Do not contact' },
+  { key: 'display', label: 'Display' },
 ];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -34,11 +36,23 @@ function useSection(settings, section, onSaved) {
   return { form, set, dirty, save, saving: busy === 'save', reset: () => setForm(structuredClone(settings[section])) };
 }
 
+/** Footer keys for a settings panel: an "unsaved" tag, Discard and Save. */
 function SaveBar({ dirty, saving, onSave, onReset }) {
   return (
-    <div className="flex items-center justify-end gap-2 border-t border-line pt-4">
+    <>
+      {dirty && <span className="tag tag-yellow mr-auto">Unsaved changes</span>}
       {dirty && <Button variant="ghost" onClick={onReset}>Discard</Button>}
       <Button variant="primary" disabled={!dirty} loading={saving} onClick={onSave}>Save</Button>
+    </>
+  );
+}
+
+/** A label and value on one line, divided by hairlines. */
+function Readout({ label, children }) {
+  return (
+    <div className="hairline flex items-baseline justify-between gap-3 py-2.5 first:border-t-0 first:shadow-none">
+      <span className="cap">{label}</span>
+      <span className="num text-right text-[13px] text-cream-100">{children}</span>
     </div>
   );
 }
@@ -64,12 +78,12 @@ function SendingSettings({ settings, onSaved }) {
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      <div className="space-y-6 lg:col-span-2">
+      <div className="min-w-0 space-y-6 lg:col-span-2">
         <Card title="When emails go out" subtitle="Real people send during business hours, so campaigns do too: Sydney time, one at a time, never in bursts.">
           <div className="space-y-5">
             <div>
-              <div className="label">Days</div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flabel">Days</div>
+              <div className="pill-group">
                 {DAYS.map((d, i) => (
                   <Chip key={d} active={form.days.includes(i)} onClick={() => set({ days: form.days.includes(i) ? form.days.filter((x) => x !== i) : [...form.days, i].sort() })}>{d}</Chip>
                 ))}
@@ -88,7 +102,11 @@ function SendingSettings({ settings, onSaved }) {
           </div>
         </Card>
 
-        <Card title="Limits" subtitle="Conservative limits protect humanstudios.co’s reputation. Gmail itself allows far more, but cold email should stay small and steady.">
+        <Card
+          title="Limits"
+          subtitle="Conservative limits protect humanstudios.co’s reputation. Gmail itself allows far more, but cold email should stay small and steady."
+          footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />}
+        >
           <div className="space-y-5">
             <div className="grid gap-4 sm:grid-cols-3">
               <Field label="Daily limit" hint="Ceiling after warm-up"><Input type="number" min="1" max="500" value={form.daily_cap} onChange={(e) => set({ daily_cap: Number(e.target.value) })} /></Field>
@@ -108,29 +126,32 @@ function SendingSettings({ settings, onSaved }) {
               </Select>
             </Field>
             {form.daily_cap > 60 && <Callout tone="warn" title="That’s a lot of cold email from one mailbox">Above roughly 50 a day, spam complaints and Promotions placement rise quickly. Grow volume with more great leads, not a higher cap.</Callout>}
-            <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />
           </div>
         </Card>
       </div>
-      <div className="space-y-6">
+      <div className="min-w-0 space-y-6">
         <Card title="Right now">
           {!status ? <Loading /> : (
-            <div className="space-y-3 text-[13.5px]">
-              <div className="flex items-center gap-2"><Dot tone={status.paused ? 'warn' : status.connected ? 'good' : 'bad'} /> {status.paused ? 'Paused' : status.connected ? 'Active' : 'Gmail not connected'}</div>
-              {status.pausedReason && <p className="text-warn">{status.pausedReason}</p>}
-              <div className="flex justify-between"><span className="text-ink-muted">Today</span><span>{status.sentToday} / {status.dailyCap}</span></div>
-              <div className="flex justify-between"><span className="text-ink-muted">Warm-up day</span><span>{status.warmupEnabled ? status.warmupDay : 'off'}</span></div>
-              <div className="flex justify-between"><span className="text-ink-muted">Window</span><span>{status.windowOpen ? 'Open now' : `Opens ${fmtDate(status.nextWindowOpen)}`}</span></div>
-              <Button className="mt-2 w-full" variant={form.paused ? 'gold' : 'secondary'} loading={busy === 'pause'} onClick={togglePause}>{form.paused ? 'Resume all sending' : 'Pause all sending'}</Button>
+            <div>
+              <Status tone={status.paused ? 'warn' : status.connected ? 'done' : 'err'}>{status.paused ? 'Paused' : status.connected ? 'Active' : 'Gmail not connected'}</Status>
+              {status.pausedReason && <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{status.pausedReason}</p>}
+              <div className="mt-4">
+                <Readout label="Today">{status.sentToday} / {status.dailyCap}</Readout>
+                <Readout label="Warm-up day">{status.warmupEnabled ? status.warmupDay : 'off'}</Readout>
+                <Readout label="Window">{status.windowOpen ? 'Open now' : `Opens ${fmtDate(status.nextWindowOpen)}`}</Readout>
+              </div>
+              <Button className="mt-4 w-full" variant={form.paused ? 'primary' : 'secondary'} loading={busy === 'pause'} onClick={togglePause}>{form.paused ? 'Resume all sending' : 'Pause all sending'}</Button>
             </div>
           )}
         </Card>
         <Card title="Safety checks on every email">
-          <ul className="space-y-2 text-[13px] leading-relaxed text-ink-soft">
-            <li>• Unsubscribes, bounces and “not interested” replies are re-checked right before sending.</li>
-            <li>• Email domains are checked for working mail servers before the first email.</li>
-            <li>• Emails with unfilled merge tags, placeholders, fake “Re:” subjects or link shorteners are blocked.</li>
-            <li>• Sending pauses itself if Gmail access breaks or bounces climb.</li>
+          <ul className="space-y-2.5 text-[13px] leading-relaxed text-cream-300">
+            {[
+              'Unsubscribes, bounces and “not interested” replies are re-checked right before sending.',
+              'Email domains are checked for working mail servers before the first email.',
+              'Emails with unfilled merge tags, placeholders, fake “Re:” subjects or link shorteners are blocked.',
+              'Sending pauses itself if Gmail access breaks or bounces climb.',
+            ].map((t) => <li key={t} className="flex gap-2.5"><Led tone="done" small className="mt-[7px] shrink-0" /><span>{t}</span></li>)}
           </ul>
         </Card>
       </div>
@@ -144,7 +165,11 @@ function SenderSettings({ settings, meta, onSaved }) {
   const fromName = form.from_name || gmail?.displayName || 'Human Studios';
   return (
     <div className="grid gap-6 lg:grid-cols-2">
-      <Card title="Who the email is from" subtitle="A real name gets more replies and is more likely to land in Primary than a brand name alone.">
+      <Card
+        title="Who the email is from"
+        subtitle="A real name gets more replies and is more likely to land in Primary than a brand name alone."
+        footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />}
+      >
         <div className="space-y-5">
           <Field label="From name" hint={`Shown in the inbox. Leave empty to use your Gmail name (${gmail?.displayName || 'not connected'}). e.g. “Alex at Human Studios”.`}>
             <Input value={form.from_name} onChange={(e) => set({ from_name: e.target.value })} placeholder={gmail?.displayName || 'Alex at Human Studios'} />
@@ -158,17 +183,25 @@ function SenderSettings({ settings, meta, onSaved }) {
           <Field label="Reply-to (optional)" hint="Leave empty so replies come back to the sending mailbox, where they’re detected automatically.">
             <Input value={form.reply_to} onChange={(e) => set({ reply_to: e.target.value })} placeholder={meta.senderEmail} />
           </Field>
-          <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />
         </div>
       </Card>
-      <Card title="Preview" subtitle="How the end of every email looks.">
-        <div className="rounded-lg border border-line bg-white">
-          <div className="border-b border-line bg-paper/50 px-4 py-2.5 text-[12.5px]"><span className="text-ink-muted">From </span>{fromName} &lt;{meta.senderEmail}&gt;</div>
-          <div className="prose-email px-4 py-4">
-            {'…\n\nBest,\n'}{form.first_name || '{{sender_first_name}}'}{'\n\n-- \n'}{form.signature}{'\n\n'}{settings.compliance.opt_out_text}
+      <div className="min-w-0">
+        <div className="cap mb-3">Preview · the end of every email</div>
+        <div className="mail">
+          <div className="mail-head">
+            <div className="mail-from">
+              <span className="mail-avatar o-fill">{fromName.trim().charAt(0).toUpperCase() || 'H'}</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-semibold text-cream-100">{fromName} <span className="font-normal text-cream-500">&lt;{meta.senderEmail}&gt;</span></div>
+                <div className="text-[11.5px] text-cream-500">to the lead</div>
+              </div>
+            </div>
+          </div>
+          <div className="mail-paper">
+            {'…\n\nBest,\n'}{form.first_name || '{{sender_first_name}}'}{'\n\n-- \n'}{form.signature}{'\n\n'}<span className="muted">{settings.compliance.opt_out_text}</span>
           </div>
         </div>
-      </Card>
+      </div>
     </div>
   );
 }
@@ -177,7 +210,11 @@ function ComplianceSettings({ settings, meta, onSaved }) {
   const { form, set, dirty, save, saving, reset } = useSection(settings, 'compliance', onSaved);
   return (
     <div className="grid gap-6 lg:grid-cols-2">
-      <Card title="Opt-out" subtitle="Every email includes a way to opt out. It can’t be switched off.">
+      <Card
+        title="Opt-out"
+        subtitle="Every email includes a way to opt out. It can’t be switched off."
+        footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />}
+      >
         <div className="space-y-5">
           <Field label="Opt-out line" hint="Must mention unsubscribe, opt out, remove or stop. A reply-based line keeps the email personal and link-free.">
             <Textarea rows={2} value={form.opt_out_text} onChange={(e) => set({ opt_out_text: e.target.value })} />
@@ -190,26 +227,35 @@ function ComplianceSettings({ settings, meta, onSaved }) {
           />
           {form.list_unsubscribe_header && !meta.httpsOk && <Callout tone="warn">Set PUBLIC_BASE_URL to the app’s https address so the one-click link works. Until then only the email-based unsubscribe is included.</Callout>}
           <Toggle checked={form.skip_no_solicit} onChange={(v) => set({ skip_no_solicit: v })} label="Respect “no unsolicited email” notices" hint="Leads whose website says not to send unsolicited commercial email are never emailed." />
-          <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />
         </div>
       </Card>
       <Card title="Australia’s Spam Act, in short" subtitle="Applies to every commercial email sent from Australia.">
-        <ul className="space-y-3 text-[13.5px] leading-relaxed text-ink-soft">
-          <li><span className="font-medium text-ink">Consent.</span> You may email a business address that is published for enquiries, if your message relates to their business role. The app only uses addresses published on the brand’s own website and records where each was found.</li>
-          <li><span className="font-medium text-ink">Identify yourself.</span> Every email states who sent it. Keep “Human Studios” and your website in the signature.</li>
-          <li><span className="font-medium text-ink">Unsubscribe.</span> Every email has a working opt-out, honoured straight away and permanently (the law allows 5 business days).</li>
-          <li><span className="font-medium text-ink">No-solicit notices.</span> Addresses published with a “no unsolicited email” statement don’t count as consent, so those leads are skipped.</li>
-        </ul>
-        <p className="mt-4 text-xs text-ink-muted">This is a summary, not legal advice. See the ACMA’s guidance on the Spam Act for details.</p>
+        <div className="steps -mt-3">
+          {[
+            ['Consent', 'You may email a business address that is published for enquiries, if your message relates to their business role. The app only uses addresses published on the brand’s own website and records where each was found.'],
+            ['Identify yourself', 'Every email states who sent it. Keep “Human Studios” and your website in the signature.'],
+            ['Unsubscribe', 'Every email has a working opt-out, honoured straight away and permanently (the law allows 5 business days).'],
+            ['No-solicit notices', 'Addresses published with a “no unsolicited email” statement don’t count as consent, so those leads are skipped.'],
+          ].map(([t, d], i) => (
+            <div key={t} className="step !py-3.5">
+              <span className="step-num">{i + 1}</span>
+              <div className="min-w-0">
+                <div className="step-title text-[13.5px]">{t}</div>
+                <p className="sub">{d}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="fhint mt-2">This is a summary, not legal advice. See the ACMA’s guidance on the Spam Act for details.</p>
       </Card>
     </div>
   );
 }
 
 const KEY_HELP = {
-  GOOGLE_MAPS_API_KEY: { title: 'Google Places', steps: 'In the same Google Cloud project, enable “Places API (New)”, create an API key under APIs & Services → Credentials, restrict it to Places API (New), then add it to your hosting variables.', link: 'https://console.cloud.google.com/apis/library/places.googleapis.com' },
-  SERPAPI_KEY: { title: 'SerpAPI', steps: 'Create an account at serpapi.com, copy your API key from the dashboard and add it to your hosting variables. Gives Google Maps and Google web results.', link: 'https://serpapi.com/manage-api-key' },
-  BRAVE_SEARCH_API_KEY: { title: 'Brave Search', steps: 'Sign up at api-dashboard.search.brave.com, subscribe to a Search plan, create a key and add it to your hosting variables.', link: 'https://api-dashboard.search.brave.com' },
+  GOOGLE_MAPS_API_KEY: { steps: 'In the same Google Cloud project, enable “Places API (New)”, create an API key under APIs & Services → Credentials, restrict it to Places API (New), then add it to your hosting variables.', link: 'https://console.cloud.google.com/apis/library/places.googleapis.com' },
+  SERPAPI_KEY: { steps: 'Create an account at serpapi.com, copy your API key from the dashboard and add it to your hosting variables. Gives Google Maps and Google web results.', link: 'https://serpapi.com/manage-api-key' },
+  BRAVE_SEARCH_API_KEY: { steps: 'Sign up at api-dashboard.search.brave.com, subscribe to a Search plan, create a key and add it to your hosting variables.', link: 'https://api-dashboard.search.brave.com' },
 };
 
 function SourceSettings({ settings, meta, onSaved }) {
@@ -220,27 +266,35 @@ function SourceSettings({ settings, meta, onSaved }) {
     setBlocked(text);
     set({ blocked_domains: text.split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean) });
   };
+  const ready = meta.sources.filter((s) => s.available).length;
   return (
     <div className="grid gap-6 lg:grid-cols-2">
-      <Card title="Where leads come from" subtitle="Free sources work without setup. Search keys add Google Maps and web coverage, which finds far more brands.">
-        <ul className="divide-y divide-line">
+      <Card
+        title="Where leads come from"
+        subtitle="Free sources work without setup. Search keys add Google Maps and web coverage, which finds far more brands."
+        actions={<span className="leads-count">{ready} / {meta.sources.length} ready</span>}
+      >
+        <div className="well">
           {meta.sources.map((s) => (
-            <li key={s.key} className="py-3">
+            <div key={s.key} className="jrow !block !px-4 !py-3.5">
               <div className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-2 text-[14px] font-medium"><Dot tone={s.available ? 'good' : 'neutral'} /> {s.label}</span>
+                <span className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-semibold text-cream-100"><Led tone={s.available ? 'done' : 'idle'} /> <span className="truncate">{s.label}</span></span>
                 {s.available ? <Badge tone="good">Ready</Badge> : <Badge>Needs {s.needsKey}</Badge>}
               </div>
               {!s.available && KEY_HELP[s.needsKey] && (
-                <p className="mt-1.5 pl-4 text-[12.5px] leading-relaxed text-ink-muted">
-                  {KEY_HELP[s.needsKey].steps} <a href={KEY_HELP[s.needsKey].link} target="_blank" rel="noreferrer noopener">Open</a>
+                <p className="sub mt-2 pl-[22px]">
+                  {KEY_HELP[s.needsKey].steps} <a href={KEY_HELP[s.needsKey].link} target="_blank" rel="noreferrer noopener" className="link">Open</a>
                 </p>
               )}
-            </li>
+            </div>
           ))}
-        </ul>
-        <p className="mt-3 text-xs text-ink-muted">Keys are read from the server’s environment variables, so they never pass through the browser. Restart the app after adding one.</p>
+        </div>
+        <p className="fhint mt-3">Keys are read from the server’s environment variables, so they never pass through the browser. Restart the app after adding one.</p>
       </Card>
-      <Card title="Scraper">
+      <Card
+        title="Scraper"
+        footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => { reset(); setBlocked((settings.scraper.blocked_domains || []).join('\n')); }} />}
+      >
         <div className="space-y-5">
           <Field label="Never include these domains" hint="One per line. Brands you already work with, competitors, anyone you shouldn’t contact.">
             <Textarea
@@ -251,13 +305,15 @@ function SourceSettings({ settings, meta, onSaved }) {
             />
           </Field>
           <Toggle checked={form.respect_robots} onChange={(v) => set({ respect_robots: v })} label="Follow robots.txt" hint="Skips pages a site asks crawlers not to read. Slightly fewer emails found." />
-          <p className="text-xs text-ink-muted">Checking {meta.scraperConcurrency} websites at a time.</p>
-          <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => { reset(); setBlocked((settings.scraper.blocked_domains || []).join('\n')); }} />
+          <p className="fhint">Checking {meta.scraperConcurrency} websites at a time.</p>
         </div>
       </Card>
     </div>
   );
 }
+
+const REASON = { unsubscribed: 'Unsubscribed', bounced: 'Bounced', not_interested: 'Not interested', manual: 'Added by you', invalid_domain: 'Domain can’t receive mail' };
+const REASON_TONE = { unsubscribed: 'queue', bounced: 'err', not_interested: 'warn', manual: 'idle', invalid_domain: 'err' };
 
 function Suppressions() {
   const [search, setSearch] = useState('');
@@ -271,41 +327,68 @@ function Suppressions() {
     await reload({ quiet: true });
     return r;
   }, { success: (r) => `Added ${r.added}.${r.invalid?.length ? ` Not recognised: ${r.invalid.join(', ')}` : ''}` });
-  const REASON = { unsubscribed: 'Unsubscribed', bounced: 'Bounced', not_interested: 'Not interested', manual: 'Added by you', invalid_domain: 'Domain can’t receive mail' };
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      <Card title="Block addresses" subtitle="Emails or whole domains. They’ll never be emailed and are skipped by campaigns.">
-        <div className="space-y-3">
-          <Textarea rows={5} value={value} onChange={(e) => setValue(e.target.value)} placeholder={'someone@brand.com\nexistingclient.com.au'} />
-          <Button variant="primary" disabled={!value.trim()} loading={busy === 'add'} onClick={add}>Add to list</Button>
-        </div>
+      <Card
+        title="Block addresses"
+        subtitle="Emails or whole domains. They’ll never be emailed and are skipped by campaigns."
+        footer={<Button variant="primary" disabled={!value.trim()} loading={busy === 'add'} onClick={add}>Add to list</Button>}
+      >
+        <Textarea rows={6} value={value} onChange={(e) => setValue(e.target.value)} placeholder={'someone@brand.com\nexistingclient.com.au'} aria-label="Emails or domains to block" />
       </Card>
       <Card
-        className="lg:col-span-2"
-        title={`Do-not-contact list${data ? ` (${data.total})` : ''}`}
+        className="min-w-0 lg:col-span-2"
+        title="Do-not-contact list"
         subtitle="Filled automatically by unsubscribes, bounces and “not interested” replies."
-        bodyClassName="p-0"
+        actions={data && <span className="leads-count">{data.total}</span>}
       >
-        <div className="border-b border-line p-3">
-          <div className="relative">
-            <IconSearch size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" />
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search" className="pl-9" />
-          </div>
+        <div className="relative mb-4">
+          <IconSearch size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-[2] -translate-y-1/2 text-cream-500" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search emails and domains" className="!pl-10" aria-label="Search the do-not-contact list" />
         </div>
         <ErrorNote error={error} onRetry={reload} />
         {!data ? <Loading /> : data.suppressions.length ? (
-          <ul className="max-h-[520px] divide-y divide-line overflow-y-auto scrollbar-thin">
+          <div className="well max-h-[520px] overflow-y-auto">
             {data.suppressions.map((s) => (
-              <li key={s.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13.5px]">
+              <div key={s.id} className="jrow !py-3" style={{ gridTemplateColumns: 'auto minmax(0,1fr) auto' }}>
+                <Led tone={REASON_TONE[s.reason] || 'idle'} small />
                 <div className="min-w-0">
-                  <div className="truncate font-medium">{s.email || `@${s.domain}`}</div>
-                  <div className="text-xs text-ink-muted">{REASON[s.reason] || s.reason} · {fmtDate(s.created_at)}</div>
+                  <div className="truncate text-[13.5px] font-semibold text-cream-100">{s.email || `@${s.domain}`}</div>
+                  <div className="j-date !mt-0.5 !text-left">{REASON[s.reason] || s.reason} · {fmtDate(s.created_at)}</div>
                 </div>
-                <button type="button" className="shrink-0 text-xs text-ink-muted hover:text-bad" onClick={() => run(`rm${s.id}`, async () => { await del(`/suppressions/${s.id}`); await reload({ quiet: true }); })}>Remove</button>
-              </li>
+                <button
+                  type="button"
+                  className="kbtn"
+                  disabled={busy === `rm${s.id}`}
+                  onClick={() => run(`rm${s.id}`, async () => { await del(`/suppressions/${s.id}`); await reload({ quiet: true }); })}
+                >
+                  Remove
+                </button>
+              </div>
             ))}
-          </ul>
-        ) : <p className="px-5 py-8 text-center text-sm text-ink-muted">Nobody on the list yet.</p>}
+          </div>
+        ) : <p className="sub py-8 text-center">{debounced ? 'Nothing matches that search.' : 'Nobody on the list yet.'}</p>}
+      </Card>
+    </div>
+  );
+}
+
+function DisplaySettings() {
+  const [theme, setTheme] = useTheme();
+  const [reduce, setReduce] = useReducedMotion();
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <Card title="Appearance" subtitle="Saved in this browser.">
+        <div className="space-y-5">
+          <Toggle checked={theme !== 'light'} onChange={(v) => setTheme(v ? 'dark' : 'light')} label="Dark panel" hint="Off switches to the light panel. The Dark / Lite switch in the top bar does the same." />
+          <Toggle checked={reduce} onChange={setReduce} label="Reduce motion" hint="Stops the lamp flicker, sweeps and other animations. Your device’s own reduced-motion setting is always respected too." />
+        </div>
+      </Card>
+      <Card title="Typeface">
+        <p className="sub">
+          The panel uses Braun Linear on computers that have it installed. Braun Linear was made for Braun’s exclusive use, so it isn’t shipped with the app.
+          Everywhere else it uses Figtree, an open-licence typeface with similar proportions.
+        </p>
       </Card>
     </div>
   );
@@ -317,14 +400,16 @@ export default function Settings() {
   const { data, error, reload, setData } = useApi('/settings');
   const onSaved = (r) => { if (r) setData(r); else reload({ quiet: true }); };
   const current = TABS.find((t) => t.key === tab) ? tab : 'email';
+  const standalone = ['email', 'suppressions', 'display'];
   return (
     <>
-      <PageHeader title="Settings" />
-      <Tabs className="mb-6" tabs={TABS} value={current} onChange={(k) => navigate(`/settings/${k}`)} />
-      <ErrorNote error={error} onRetry={reload} />
+      <PageHeader title="Settings" subtitle="Gmail, sending limits, your signature and the safeguards that keep email out of spam." />
+      <Tabs className="!mb-6" tabs={TABS} value={current} onChange={(k) => navigate(`/settings/${k}`)} />
+      {!standalone.includes(current) && <ErrorNote error={error} onRetry={reload} />}
       {current === 'email' && <EmailSetup />}
       {current === 'suppressions' && <Suppressions />}
-      {!['email', 'suppressions'].includes(current) && (!data ? !error && <Loading /> : (
+      {current === 'display' && <DisplaySettings />}
+      {!standalone.includes(current) && (!data ? !error && <Loading /> : (
         <>
           {current === 'sending' && <SendingSettings settings={data.settings} onSaved={onSaved} />}
           {current === 'sender' && <SenderSettings settings={data.settings} meta={data.meta} onSaved={onSaved} />}

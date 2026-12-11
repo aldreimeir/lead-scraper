@@ -1,48 +1,7 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-@layer base {
-  html { -webkit-text-size-adjust: 100%; }
-  body { font-feature-settings: 'kern', 'liga'; }
-  h1, h2, h3 { @apply font-serif text-ink; }
-  a { @apply text-gold-dark underline-offset-2 hover:underline; }
-  ::selection { @apply bg-gold-soft; }
-  :focus-visible { @apply outline-none ring-2 ring-gold/50 ring-offset-1 ring-offset-paper; }
-}
-
-@layer components {
-  .card { @apply rounded-lg border border-line bg-white shadow-card; }
-  .label { @apply mb-1.5 block text-[13px] font-medium text-ink-soft; }
-  .hint { @apply mt-1 text-xs leading-relaxed text-ink-muted; }
-  .input {
-    @apply block w-full rounded-md border border-line-strong bg-white px-3 py-2 text-sm text-ink
-      placeholder:text-ink-faint transition focus:border-gold focus:outline-none focus:ring-2 focus:ring-gold/20
-      disabled:bg-paper disabled:text-ink-muted;
-  }
-  .btn {
-    @apply inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border px-3.5 py-2
-      text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50;
-  }
-  .btn-primary { @apply border-ink bg-ink text-white hover:bg-ink-soft; }
-  .btn-gold { @apply border-gold-dark bg-gold-dark text-white hover:bg-gold; }
-  .btn-secondary { @apply border-line-strong bg-white text-ink hover:border-ink-faint hover:bg-paper; }
-  .btn-ghost { @apply border-transparent bg-transparent text-ink-soft hover:bg-paper-deep hover:text-ink; }
-  .btn-danger { @apply border-bad/30 bg-white text-bad hover:bg-bad-soft; }
-  .btn-sm { @apply px-2.5 py-1.5 text-[13px]; }
-  .eyebrow { @apply text-[11px] font-semibold uppercase tracking-[0.18em] text-ink-muted; }
-  .table-head { @apply border-b border-line bg-paper/60 text-left text-[11px] font-semibold uppercase tracking-wider text-ink-muted; }
-  .prose-email { @apply whitespace-pre-wrap break-words font-sans text-[14px] leading-relaxed text-ink; }
-  .kbd { @apply rounded border border-line-strong bg-paper px-1.5 py-0.5 font-mono text-[11px] text-ink-soft; }
-}
-
-@layer utilities {
-  .scrollbar-thin { scrollbar-width: thin; }
-}
-
-@keyframes hs-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-.animate-soft-pulse { animation: hs-pulse 1.6s ease-in-out infinite; }
-@keyframes hs-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.animate-in { animation: hs-in 0.18s ease-out; }
-@keyframes hs-slide { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
-.animate-slide { animation: hs-slide 0.2s ease-out; }
+/* Order matters: Tailwind's reset first, then the instrument panel and Human Studios components,
+   then Tailwind utilities last so a utility class can always adjust a component. */
+@import 'tailwindcss/base';
+@import 'tailwindcss/components';
+@import './instrument.css';
+@import './studio.css';
+@import 'tailwindcss/utilities';

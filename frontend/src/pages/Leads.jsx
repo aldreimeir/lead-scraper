@@ -6,12 +6,22 @@ import { useOptions, labelFor } from '../options.js';
 import { PageHeader } from '../components/Layout.jsx';
 import LeadDrawer, { SydneyBadge } from '../components/LeadDrawer.jsx';
 import {
-  Badge, Button, Checkbox, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, Modal, Select, StatusBadge, useAction, useToast, cx,
+  Badge, Button, Checkbox, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, Modal, Progress, Select, StatusBadge, Tabs, useAction, useToast, cx,
 } from '../components/ui.jsx';
-import { IconDownload, IconPlus, IconSearch, IconUpload } from '../components/Icons.jsx';
+import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconUpload, IconUsers } from '../components/Icons.jsx';
 import { hostname, n, ROLE_LABEL, TIER_LABEL } from '../format.js';
 
-const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'sort', 'page'];
+const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'sort', 'page'];
+
+// Quick views across the top, like the source tabs in RawLeads.
+const VIEWS = [
+  { key: 'all', label: 'All', set: { status: '', has_email: '', not_in_campaign: '' } },
+  { key: 'ready', label: 'Ready to contact', set: { status: 'new', has_email: 'true', not_in_campaign: 'true' } },
+  { key: 'contacted', label: 'Contacted', set: { status: 'contacted', has_email: '', not_in_campaign: '' } },
+  { key: 'replied', label: 'Replied', set: { status: 'replied', has_email: '', not_in_campaign: '' } },
+  { key: 'form', label: 'Form only', set: { status: '', has_email: 'false', not_in_campaign: '' } },
+];
+const viewOf = (f) => VIEWS.find((v) => Object.entries(v.set).every(([k, val]) => (f[k] || '') === val))?.key || null;
 
 function AddToCampaignModal({ open, onClose, leadIds, onDone }) {
   const { data } = useApi(open ? '/campaigns' : null);
@@ -42,7 +52,43 @@ function AddToCampaignModal({ open, onClose, leadIds, onDone }) {
           </Select>
         </Field>
       ) : (
-        <p className="text-sm text-ink-muted">You don’t have a campaign yet. <Link to="/campaigns">Create one first</Link>.</p>
+        <p className="sub">You don’t have a campaign yet. <Link to="/campaigns" className="link">Create one first</Link>.</p>
+      )}
+    </Modal>
+  );
+}
+
+function TagModal({ open, onClose, leadIds, tags, onDone }) {
+  const [text, setText] = useState('');
+  const [busy, run] = useAction();
+  const toast = useToast();
+  useEffect(() => { if (open) setText(''); }, [open]);
+  const apply = (mode, tag) => run(mode, async () => {
+    const r = await post('/leads/bulk-tag', { ids: leadIds, [mode]: [tag] });
+    toast(mode === 'add' ? `Tagged ${n(r.updated)} lead${r.updated === 1 ? '' : 's'} “${r.add[0]}”.` : `Removed “${r.remove[0]}” from ${n(r.updated)}.`);
+    onDone();
+    onClose();
+  });
+  return (
+    <Modal open={open} onClose={onClose} title="Tag leads" subtitle={`${n(leadIds.length)} selected. Tags are your own labels; filter by them any time.`}>
+      <Field label="Add a tag">
+        <div className="flex gap-2">
+          <Input value={text} onChange={(e) => setText(e.target.value)} list="bulk-tag-list" placeholder="e.g. pitch in march" autoFocus onKeyDown={(e) => { if (e.key === 'Enter' && text.trim()) apply('add', text); }} />
+          <datalist id="bulk-tag-list">{tags.map((t) => <option key={t.tag} value={t.tag} />)}</datalist>
+          <Button variant="primary" disabled={!text.trim()} loading={busy === 'add'} onClick={() => apply('add', text)}>Add</Button>
+        </div>
+      </Field>
+      {tags.length > 0 && (
+        <div className="mt-6">
+          <div className="flabel">Or remove one</div>
+          <div className="flex flex-wrap gap-2">
+            {tags.slice(0, 30).map((t) => (
+              <button key={t.tag} type="button" className="chip cursor-pointer" disabled={busy === 'remove'} onClick={() => apply('remove', t.tag)} title={`Remove “${t.tag}” from the selected leads`}>
+                {t.tag} <span className="chip-x !opacity-80">×</span>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
     </Modal>
   );
@@ -68,12 +114,16 @@ function ImportModal({ open, onClose, onDone }) {
       title="Import leads from CSV"
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!file} loading={busy === 'import'} onClick={upload}>Import</Button></>}
     >
-      <p className="mb-4 text-sm leading-relaxed text-ink-soft">
+      <p className="sub mb-4">
         Columns are matched by name: <span className="kbd">company</span> <span className="kbd">email</span> <span className="kbd">website</span> <span className="kbd">first_name</span>{' '}
         <span className="kbd">suburb</span> <span className="kbd">vertical</span> <span className="kbd">instagram</span> <span className="kbd">notes</span>. Duplicates (same website) are skipped.
       </p>
-      <input type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:rounded-md file:border file:border-line-strong file:bg-white file:px-3 file:py-2 file:text-sm" />
-      <p className="hint mt-3">Only import contacts you’re allowed to email: under the Spam Act, the address must be published for business enquiries or you must have consent.</p>
+      <label className="copy-field cursor-pointer !py-2">
+        <span className="kbtn pointer-events-none">Choose file</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-cream-300">{file ? file.name : 'No file chosen (.csv)'}</span>
+        <input type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] || null)} className="sr-only" />
+      </label>
+      <p className="fhint mt-3">Only import contacts you’re allowed to email: under the Spam Act, the address must be published for business enquiries or you must have consent.</p>
     </Modal>
   );
 }
@@ -113,6 +163,15 @@ function AddLeadModal({ open, onClose, onDone }) {
   );
 }
 
+function FilterSelect({ label, value, onChange, children }) {
+  return (
+    <div className="filter-group">
+      <div className="flabel">{label}</div>
+      <Select value={value} onChange={(e) => onChange(e.target.value)} className="!py-2.5">{children}</Select>
+    </div>
+  );
+}
+
 export default function Leads() {
   const options = useOptions();
   const [params, setParams] = useSearchParams();
@@ -123,6 +182,8 @@ export default function Leads() {
   const [openLead, setOpenLead] = useState(null);
   const [modal, setModal] = useState(null);
   const [busy, run] = useAction();
+  const { data: tagData, reload: reloadTags } = useApi('/leads/tags');
+  const tags = tagData?.tags || [];
 
   const setFilter = (patchObj) => {
     const next = new URLSearchParams(params);
@@ -143,6 +204,8 @@ export default function Leads() {
   const toggle = (id) => setSelected((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   const activeFilters = FILTER_KEYS.filter((k) => !['page', 'sort', 'search'].includes(k) && filters[k]).length;
+  const view = viewOf(filters);
+  const refreshAll = () => { reload({ quiet: true }); reloadTags({ quiet: true }); };
 
   const selectAllMatching = () => run('all', async () => {
     const r = await get(`/leads${qs({ ...filters, page: 1, page_size: 500 })}`);
@@ -153,135 +216,166 @@ export default function Leads() {
     <>
       <PageHeader
         title="Leads"
+        count={data ? n(data.total) : undefined}
         subtitle="Found leads are checked for a Sydney address on their own website (imported or hand-added ones are marked “Added manually”). Open a lead to personalise it before it goes into a campaign."
         actions={(
           <>
-            <Button onClick={() => setModal('import')}><IconUpload size={16} /> Import</Button>
-            <a className="btn btn-secondary no-underline hover:no-underline" href={`/api/leads/export.csv${qs({ ...filters, page: undefined })}`}><IconDownload size={16} /> Export</a>
-            <Button onClick={() => setModal('add')}><IconPlus size={16} /> Add</Button>
-            <Link to="/find" className="btn btn-primary no-underline hover:no-underline">Find more</Link>
+            <Button onClick={() => setModal('import')}><IconUpload size={15} /> Import</Button>
+            <a className="btn" href={`/api/leads/export.csv${qs({ ...filters, page: undefined })}`}><IconDownload size={15} /> Export</a>
+            <Button onClick={() => setModal('add')}><IconPlus size={15} /> Add</Button>
+            <Link to="/find" className="btn-teal"><IconSearch size={15} /> Find more</Link>
           </>
         )}
       />
 
-      <div className="card mb-4 p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
-            <IconSearch size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" />
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company, email, suburb…" className="pl-9" />
+      <div className="leads-bar">
+        <Tabs
+          tabs={VIEWS.map((v) => ({ key: v.key, label: v.label }))}
+          value={view}
+          onChange={(key) => setFilter(VIEWS.find((v) => v.key === key).set)}
+        />
+      </div>
+
+      <div className="glass mb-5">
+        <div className="panel-body !pb-4">
+          <div className="relative mb-4">
+            <IconSearch size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-[1] -translate-y-1/2 text-cream-500" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company, email, suburb…" className="!pl-10" aria-label="Search leads" />
           </div>
-          <Select value={filters.vertical} onChange={(e) => setFilter({ vertical: e.target.value })} className="w-auto">
-            <option value="">All sectors</option>
-            {options?.verticals.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
-          </Select>
-          <Select value={filters.lead_type} onChange={(e) => setFilter({ lead_type: e.target.value })} className="w-auto">
-            <option value="">All types</option>
-            {options?.leadTypes.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
-          </Select>
-          <Select value={filters.tier} onChange={(e) => setFilter({ tier: e.target.value })} className="w-auto">
-            <option value="">All tiers</option>
-            {Object.entries(TIER_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </Select>
-          <Select value={filters.status} onChange={(e) => setFilter({ status: e.target.value })} className="w-auto">
-            <option value="">Any status</option>
-            {['new', 'contacted', 'replied', 'bounced', 'unsubscribed'].map((s) => <option key={s} value={s}>{s[0].toUpperCase() + s.slice(1)}</option>)}
-          </Select>
-          <Select value={filters.has_email} onChange={(e) => setFilter({ has_email: e.target.value })} className="w-auto">
-            <option value="">Email or form</option>
-            <option value="true">Has email</option>
-            <option value="false">Form only</option>
-          </Select>
-          <Select value={filters.sort} onChange={(e) => setFilter({ sort: e.target.value })} className="w-auto">
-            <option value="">Best first</option>
-            <option value="newest">Newest</option>
-            <option value="company">A–Z</option>
-            <option value="suburb">By suburb</option>
-          </Select>
+          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none xl:!grid-cols-6">
+            <FilterSelect label="Sector" value={filters.vertical} onChange={(v) => setFilter({ vertical: v })}>
+              <option value="">All sectors</option>
+              {options?.verticals.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Type" value={filters.lead_type} onChange={(v) => setFilter({ lead_type: v })}>
+              <option value="">All types</option>
+              {options?.leadTypes.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Tier" value={filters.tier} onChange={(v) => setFilter({ tier: v })}>
+              <option value="">All tiers</option>
+              {Object.entries(TIER_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Sydney check" value={filters.sydney} onChange={(v) => setFilter({ sydney: v })}>
+              <option value="">Any</option>
+              <option value="high">Verified</option>
+              <option value="medium">Likely</option>
+              <option value="manual">Added manually</option>
+            </FilterSelect>
+            <FilterSelect label="Tag" value={filters.tag} onChange={(v) => setFilter({ tag: v })}>
+              <option value="">Any tag</option>
+              {tags.map((t) => <option key={t.tag} value={t.tag}>{t.tag} ({t.n})</option>)}
+            </FilterSelect>
+            <FilterSelect label="Sort" value={filters.sort} onChange={(v) => setFilter({ sort: v })}>
+              <option value="">Best first</option>
+              <option value="newest">Newest</option>
+              <option value="company">A–Z</option>
+              <option value="suburb">By suburb</option>
+            </FilterSelect>
+          </div>
           {(activeFilters > 0 || filters.search) && (
-            <Button variant="ghost" size="sm" onClick={() => { setSearch(''); setParams(new URLSearchParams(), { replace: true }); }}>Clear</Button>
+            <div className="hairline mt-4 flex flex-wrap items-center gap-2 pt-3">
+              {filters.job && <span className="chip">From search #{filters.job}<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ job: '' })}>×</button></span>}
+              {filters.not_in_campaign && <span className="chip">Not in a campaign<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ not_in_campaign: '' })}>×</button></span>}
+              {filters.tag && <span className="chip">Tag: {filters.tag}<button type="button" className="chip-x" aria-label="Remove" onClick={() => setFilter({ tag: '' })}>×</button></span>}
+              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => { setSearch(''); setParams(new URLSearchParams(), { replace: true }); }}>Clear all filters</Button>
+            </div>
           )}
         </div>
-        {(filters.job || filters.not_in_campaign) && (
-          <div className="mt-2 flex flex-wrap gap-2 text-xs">
-            {filters.job && <Badge tone="info">From search #{filters.job} <button type="button" className="ml-1" onClick={() => setFilter({ job: '' })}>×</button></Badge>}
-            {filters.not_in_campaign && <Badge tone="info">Not in any campaign <button type="button" className="ml-1" onClick={() => setFilter({ not_in_campaign: '' })}>×</button></Badge>}
-          </div>
-        )}
       </div>
 
       {selected.size > 0 && (
-        <div className="sticky top-14 z-20 mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-ink bg-ink px-4 py-2.5 text-sm text-white shadow-pop lg:top-4">
-          <span className="font-medium">{n(selected.size)} selected</span>
+        <div className="bulk-bar">
+          <span className="count">{n(selected.size)} selected</span>
           {data && selected.size < data.total && data.total <= 500 && (
-            <button type="button" className="text-white/70 underline-offset-2 hover:underline" onClick={selectAllMatching}>Select all {n(data.total)}</button>
+            <button type="button" className="kbtn" onClick={selectAllMatching}>Select all {n(data.total)}</button>
           )}
           <span className="flex-1" />
-          <Button size="sm" variant="gold" onClick={() => setModal('campaign')}>Add to campaign</Button>
+          <Button size="sm" variant="primary" onClick={() => setModal('campaign')}><IconSend size={13} /> Add to campaign</Button>
+          <Button variant="key" onClick={() => setModal('tag')}><IconTag size={13} /> Tag</Button>
           <ConfirmButton
+            variant="key"
             size="sm"
-            variant="secondary"
             confirmText={`Delete ${selected.size}?`}
             onConfirm={() => run('delete', async () => { await post('/leads/bulk-delete', { ids: [...selected] }); setSelected(new Set()); await reload({ quiet: true }); }, { success: 'Deleted.' })}
           >
             Delete
           </ConfirmButton>
-          <button type="button" className="text-white/70 hover:text-white" onClick={() => setSelected(new Set())}>Clear</button>
+          <Button variant="key" onClick={() => setSelected(new Set())}>Clear</Button>
         </div>
       )}
 
       <ErrorNote error={error} onRetry={reload} />
-      <div className="card overflow-hidden">
-        {!data && loading ? <Loading /> : rows.length === 0 ? (
-          <Empty title={activeFilters || filters.search ? 'No leads match' : 'No leads yet'} action={!activeFilters && !filters.search && <Link to="/find" className="btn btn-primary no-underline hover:no-underline">Find Sydney leads</Link>}>
+      <div className="well">
+        {!data && loading ? <div className="px-5"><Loading /></div> : rows.length === 0 ? (
+          <Empty
+            icon={<IconUsers size={22} />}
+            title={activeFilters || filters.search ? 'No leads match' : 'No leads yet'}
+            action={!activeFilters && !filters.search && <Link to="/find" className="btn-teal">Find Sydney leads</Link>}
+          >
             {activeFilters || filters.search ? 'Try clearing a filter.' : 'Run a search and verified Sydney brands will appear here.'}
           </Empty>
         ) : (
-          <div className="overflow-x-auto">
-            <table className={cx('w-full min-w-[920px] text-[13.5px]', loading && 'opacity-60')}>
-              <thead className="table-head">
+          <div className="table-scroll">
+            <table className={cx('min-w-[980px]', loading && 'opacity-60')}>
+              <thead>
                 <tr>
-                  <th className="w-10 px-4 py-2.5"><Checkbox checked={allOnPage} indeterminate={!allOnPage && rows.some((r) => selected.has(r.id))} onChange={toggleAll} /></th>
-                  <th className="px-2 py-2.5">Company</th>
-                  <th className="px-2 py-2.5">Contact</th>
-                  <th className="px-2 py-2.5">Sector</th>
-                  <th className="px-2 py-2.5">Suburb</th>
-                  <th className="px-2 py-2.5 text-right">Score</th>
-                  <th className="px-4 py-2.5">Status</th>
+                  <th className="w-10"><Checkbox checked={allOnPage} indeterminate={!allOnPage && rows.some((r) => selected.has(r.id))} onChange={toggleAll} title="Select this page" /></th>
+                  <th>Company</th>
+                  <th>Contact</th>
+                  <th>Sector</th>
+                  <th>Suburb</th>
+                  <th className="!text-right">Score</th>
+                  <th>Status</th>
+                  <th className="w-12" aria-label="Actions" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-line">
+              <tbody>
                 {rows.map((l) => (
-                  <tr key={l.id} className={cx('cursor-pointer transition hover:bg-paper/70', selected.has(l.id) && 'bg-gold-soft/40')} onClick={() => setOpenLead(l.id)}>
-                    <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}><Checkbox checked={selected.has(l.id)} onChange={() => toggle(l.id)} /></td>
-                    <td className="max-w-[240px] px-2 py-3">
-                      <div className="truncate font-medium">{l.company}</div>
-                      <div className="truncate text-xs text-ink-muted">{l.domain || hostname(l.website_url)}</div>
+                  <tr key={l.id} className={cx('clickable', selected.has(l.id) && 'selected')} onClick={() => setOpenLead({ id: l.id })}>
+                    <td onClick={(e) => e.stopPropagation()}><Checkbox checked={selected.has(l.id)} onChange={() => toggle(l.id)} /></td>
+                    <td className="max-w-[260px]">
+                      <div className="td-main truncate">{l.company}</div>
+                      <div className="td-sub truncate">{l.domain || hostname(l.website_url)}</div>
+                      {l.tags?.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {l.tags.slice(0, 3).map((t) => <span key={t} className="tag tag-teal !normal-case !tracking-normal">{t}</span>)}
+                          {l.tags.length > 3 && <span className="tag tag-gray">+{l.tags.length - 3}</span>}
+                        </div>
+                      )}
                     </td>
-                    <td className="max-w-[260px] px-2 py-3">
+                    <td className="max-w-[260px]">
                       {l.email ? (
                         <>
-                          <div className="truncate">{l.email}</div>
-                          <div className="text-xs text-ink-muted">{ROLE_LABEL[l.email_role] || 'Email'}{l.first_name ? ` · ${l.first_name}` : ''}</div>
+                          <div className="truncate text-cream-100">{l.email}</div>
+                          <div className="td-sub">{ROLE_LABEL[l.email_role] || 'Email'}{l.first_name ? ` · ${l.first_name}` : ''}</div>
                         </>
-                      ) : <span className="text-xs text-ink-muted">{l.contact_form_url ? 'Contact form only' : 'No email'}</span>}
+                      ) : <span className="td-sub">{l.contact_form_url ? 'Contact form only' : 'No email'}</span>}
                     </td>
-                    <td className="px-2 py-3">
-                      <div>{labelFor(options, 'verticals', l.vertical)}</div>
-                      <div className="text-xs text-ink-muted">{labelFor(options, 'leadTypes', l.lead_type)}</div>
+                    <td>
+                      <div className="text-cream-100">{labelFor(options, 'verticals', l.vertical)}</div>
+                      <div className="td-sub">{labelFor(options, 'leadTypes', l.lead_type)}</div>
                     </td>
-                    <td className="px-2 py-3">
-                      <div>{l.suburb || 'Sydney'}</div>
-                      <div className="mt-0.5"><SydneyBadge confidence={l.sydney_confidence} /></div>
+                    <td>
+                      <div className="text-cream-100">{l.suburb || 'Sydney'}</div>
+                      <div className="mt-1"><SydneyBadge confidence={l.sydney_confidence} /></div>
                     </td>
-                    <td className="px-2 py-3 text-right">
-                      <div className="font-serif text-lg leading-none">{l.quality_score ?? '—'}</div>
-                      {l.tier && <div className="mt-1 text-[11px] text-gold-dark">{TIER_LABEL[l.tier] || l.tier}</div>}
+                    <td className="text-right">
+                      <div className="stat-n !text-[22px]">{l.quality_score ?? '—'}</div>
+                      {l.quality_score != null && <Progress value={l.quality_score} max={100} className="ml-auto mt-1.5 !w-14" />}
+                      {l.tier && <div className="td-sub">{TIER_LABEL[l.tier] || l.tier}</div>}
                     </td>
-                    <td className="px-4 py-3">
+                    <td>
                       <div className="flex flex-col items-start gap-1">
                         <StatusBadge status={l.status} />
                         {l.no_solicit && <Badge tone="warn">No-solicit</Badge>}
                       </div>
+                    </td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {l.email && !l.no_solicit && !['unsubscribed', 'bounced'].includes(l.status) && (
+                        <button type="button" className="kbtn" title={`Email ${l.company}`} onClick={() => setOpenLead({ id: l.id, startWith: 'email' })}>
+                          <IconMail size={13} />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -289,20 +383,18 @@ export default function Leads() {
             </table>
           </div>
         )}
-        {data && data.total > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3 text-[13px] text-ink-muted">
-            <span>{n(data.total)} leads</span>
-            <div className="flex items-center gap-2">
-              <Button size="sm" disabled={page <= 1} onClick={() => setFilter({ page: String(page - 1) })}>Previous</Button>
-              <span>Page {page} of {pages}</span>
-              <Button size="sm" disabled={page >= pages} onClick={() => setFilter({ page: String(page + 1) })}>Next</Button>
-            </div>
-          </div>
-        )}
       </div>
+      {data && data.total > 0 && (
+        <div className="pagination">
+          <Button size="sm" disabled={page <= 1} onClick={() => setFilter({ page: String(page - 1) })}>Previous</Button>
+          <span className="num">Page {page} of {pages} · {n(data.total)} leads</span>
+          <Button size="sm" disabled={page >= pages} onClick={() => setFilter({ page: String(page + 1) })}>Next</Button>
+        </div>
+      )}
 
-      {openLead && <LeadDrawer leadId={openLead} onClose={() => setOpenLead(null)} onChanged={() => reload({ quiet: true })} />}
+      {openLead && <LeadDrawer leadId={openLead.id} startWith={openLead.startWith} onClose={() => setOpenLead(null)} onChanged={refreshAll} />}
       <AddToCampaignModal open={modal === 'campaign'} onClose={() => setModal(null)} leadIds={[...selected]} onDone={() => { setSelected(new Set()); reload({ quiet: true }); }} />
+      <TagModal open={modal === 'tag'} onClose={() => setModal(null)} leadIds={[...selected]} tags={tags} onDone={refreshAll} />
       <ImportModal open={modal === 'import'} onClose={() => setModal(null)} onDone={() => reload({ quiet: true })} />
       <AddLeadModal open={modal === 'add'} onClose={() => setModal(null)} onDone={() => reload({ quiet: true })} />
     </>

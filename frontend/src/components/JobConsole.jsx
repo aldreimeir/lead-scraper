@@ -1,0 +1,62 @@
+import { useEffect, useState } from 'react';
+import { labelFor } from '../options.js';
+import { n } from '../format.js';
+
+export function elapsedSeconds(job, now = Date.now()) {
+  const start = job.started_at ? new Date(job.started_at).getTime() : null;
+  if (!start) return 0;
+  const end = job.finished_at ? new Date(job.finished_at).getTime() : now;
+  return Math.max(0, Math.round((end - start) / 1000));
+}
+
+export function fmtElapsed(s) {
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+/** The amber CRT readout for a search that is running (or queued). */
+export default function JobConsole({ job, options, actions }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const queued = job.status === 'queued';
+  const secs = elapsedSeconds(job, now);
+  const pct = job.target_count ? Math.min(100, (job.qualified / job.target_count) * 100) : 0;
+  const perMin = secs > 20 ? Math.round((job.crawled / secs) * 60) : null;
+  const sectors = (job.verticals || []).map((v) => labelFor(options, 'verticals', v)).join(' · ');
+  const area = job.areas?.length ? job.areas.map((a) => labelFor(options, 'areas', a)).join(', ') : 'Greater Sydney';
+  return (
+    <div className="console" role="status" aria-live="polite">
+      <div className="con-glow" />
+      <div className="con-scan" />
+      <div className="con-in">
+        <div className="con-top">
+          <span className="con-tag"><i />{queued ? 'Queued' : 'Searching'} · {area}</span>
+          <span className="con-meta">{queued ? 'Starts when the current search ends' : `${fmtElapsed(secs)}${perMin ? ` · ${perMin} sites/min` : ''}`}</span>
+        </div>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="con-title min-w-0">{sectors || 'Lead search'}</div>
+          {actions && <div className="mb-3 flex gap-2">{actions}</div>}
+        </div>
+        <div className="meter">
+          <div className="meter-fill live" style={{ width: `${Math.max(pct, queued ? 0 : 1.5)}%` }} />
+          <div className="meter-segs" />
+        </div>
+        <div className="con-bot">
+          <span className="con-rot min-w-0 truncate">{job.stage || (queued ? 'Waiting' : 'Starting…')}</span>
+          <span className="shrink-0"><b>{n(job.qualified)}</b> / {n(job.target_count)} leads</span>
+        </div>
+        <div className="con-stats">
+          <span><b>{n(job.discovered)}</b>found</span>
+          <span><b>{n(job.crawled)}</b>sites checked</span>
+          <span><b>{n(job.emails_found)}</b>with email</span>
+          <span><b>{n(job.duplicates)}</b>already known</span>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -4,9 +4,10 @@ import { del, post, put, qs } from '../api.js';
 import { useApi, useDebounced } from '../hooks.js';
 import { useOptions } from '../options.js';
 import {
-  Badge, Button, Callout, Card, ConfirmButton, Dot, Empty, ErrorNote, Field, Input, Loading, Modal, Select, StatusBadge, Tabs, Textarea, Toggle, cx, useAction, useToast,
+  Badge, Button, Callout, Card, ConfirmButton, Empty, ErrorNote, Field, Input, Led, Loading, Modal, Segmented, Select, Stat, Status, StatusBadge, Tabs,
+  Textarea, Toggle, cx, useAction, useToast,
 } from '../components/ui.jsx';
-import { IconPause, IconPlay, IconPlus, IconSend, IconTrash } from '../components/Icons.jsx';
+import { IconMonitor, IconPause, IconPlay, IconPlus, IconSend, IconSmartphone, IconTrash, IconUsers } from '../components/Icons.jsx';
 import { fmtDate, label, n, timeUntil } from '../format.js';
 
 const TAG_INSERT = {
@@ -15,6 +16,8 @@ const TAG_INSERT = {
   personal_line: '{{personal_line|I came across your recent work and had a few ideas.}}',
   sender_first_name: '{{sender_first_name|The Human Studios team}}',
 };
+const TONE = { active: 'run', paused: 'warn', draft: 'idle', completed: 'done' };
+const LABEL = { active: 'Sending', paused: 'Paused', draft: 'Draft', completed: 'Finished' };
 
 function fromData(data) {
   const c = data.campaign;
@@ -30,34 +33,38 @@ function fromData(data) {
 
 function LintPanel({ lint }) {
   if (!lint) return null;
-  const tone = lint.level === 'good' ? 'good' : lint.level === 'ok' ? 'warn' : 'bad';
+  const tone = lint.level === 'good' ? 'done' : lint.level === 'ok' ? 'warn' : 'err';
   const text = { good: 'Reads like a personal email', ok: 'Mostly fine, a few things to tidy', risky: 'Fix these before sending' }[lint.level];
   return (
-    <div className="rounded-lg border border-line bg-white p-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <div className="eyebrow">Inbox readiness</div>
-          <div className="mt-1 flex items-center gap-2 text-[14px] font-medium"><Dot tone={tone} /> {text}</div>
+    <div className="glass">
+      <div className="panel-body">
+        <div className="readiness">
+          <div>
+            <div className="cap mb-2">Inbox readiness</div>
+            <Status tone={tone}>{text}</Status>
+          </div>
+          <div className={cx('stat-n num', tone === 'done' ? 'good' : tone === 'err' ? 'bad' : '')}>{lint.score}</div>
         </div>
-        <div className={cx('font-serif text-3xl', tone === 'good' ? 'text-good' : tone === 'warn' ? 'text-warn' : 'text-bad')}>{lint.score}</div>
+        {lint.issues.length > 0 && (
+          <ul className="hairline mt-4 space-y-2 pt-3 text-[12.5px] leading-relaxed">
+            {lint.issues.map((i) => (
+              <li key={i.code + i.message} className="flex gap-2.5">
+                <Led tone={i.level === 'error' ? 'err' : i.level === 'warn' ? 'warn' : 'idle'} small className="mt-1" />
+                <span className={i.level === 'error' ? 'text-danger' : 'text-cream-300'}>{i.message}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
-      {lint.issues.length > 0 && (
-        <ul className="mt-3 space-y-1.5 border-t border-line pt-3 text-[12.5px] leading-relaxed">
-          {lint.issues.map((i) => (
-            <li key={i.code + i.message} className="flex gap-2">
-              <span className="mt-1.5"><Dot tone={i.level === 'error' ? 'bad' : i.level === 'warn' ? 'warn' : 'neutral'} /></span>
-              <span className={i.level === 'error' ? 'text-bad' : 'text-ink-soft'}>{i.message}</span>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
 
+/** Live preview in the RawLeads style: inbox chrome on metal, the message itself on paper, Desktop or Mobile. */
 function Preview({ campaignId, draft, steps, leads }) {
   const [stepOrder, setStepOrder] = useState(1);
   const [leadId, setLeadId] = useState('');
+  const [device, setDevice] = useState('desktop');
   const [preview, setPreview] = useState(null);
   const debounced = useDebounced(draft, 450);
   useEffect(() => { if (stepOrder > steps.length) setStepOrder(steps.length || 1); }, [steps.length, stepOrder]);
@@ -70,38 +77,62 @@ function Preview({ campaignId, draft, steps, leads }) {
     return () => { cancelled = true; };
   }, [campaignId, debounced, stepOrder, leadId]);
 
+  const fromName = (preview?.from || '').replace(/\s*<.*$/, '') || 'Human Studios';
+  const fromEmail = (preview?.from || '').match(/<([^>]+)>/)?.[1] || '';
+  const mobile = device === 'mobile';
+  const chrome = (
+    <>
+      <div className="mail-head">
+        <div className="flex items-start justify-between gap-3">
+          <div className="mail-subject min-w-0">{preview?.subject || <span className="text-danger">(no subject)</span>}</div>
+          <span className="cap shrink-0">Inbox</span>
+        </div>
+        <div className="mail-from">
+          <span className="mail-avatar o-fill">{fromName.charAt(0).toUpperCase()}</span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold text-cream-100">{fromName} <span className="font-normal text-cream-500">&lt;{fromEmail}&gt;</span></div>
+            <div className="truncate text-[11.5px] text-cream-500">to {preview?.to || 'recipient'}{preview?.lead?.sample ? ' (sample lead)' : ''}</div>
+          </div>
+          <span className="shrink-0 text-[11px] text-cream-500">just now</span>
+        </div>
+      </div>
+      {preview?.html ? (
+        <iframe title="Designed email preview" sandbox="" srcDoc={preview.html} className="mail-frame" />
+      ) : (
+        <div className={cx('mail-paper max-h-[600px] overflow-y-auto', mobile && 'mobile')}>{preview?.text}</div>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="cap">Live preview <span className="normal-case tracking-normal text-faint">· updates as you type</span></span>
+        <Segmented
+          value={device}
+          onChange={setDevice}
+          options={[['desktop', 'Desktop', <IconMonitor key="d" />], ['mobile', 'Mobile', <IconSmartphone key="m" />]]}
+        />
+      </div>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex rounded-md border border-line-strong bg-white p-0.5">
-          {steps.map((_, i) => (
-            <button key={i} type="button" onClick={() => setStepOrder(i + 1)} className={cx('rounded px-2.5 py-1 text-[12.5px]', stepOrder === i + 1 ? 'bg-ink text-white' : 'text-ink-soft hover:text-ink')}>
-              {i === 0 ? 'Email 1' : `Follow-up ${i}`}
-            </button>
-          ))}
-        </div>
-        <Select value={leadId} onChange={(e) => setLeadId(e.target.value)} className="w-auto flex-1 py-1.5 text-[13px]">
+        {steps.length > 1 && (
+          <Segmented
+            value={String(stepOrder)}
+            onChange={(v) => setStepOrder(Number(v))}
+            options={steps.map((_, i) => [String(i + 1), i === 0 ? 'Email 1' : `Follow-up ${i}`])}
+          />
+        )}
+        <Select value={leadId} onChange={(e) => setLeadId(e.target.value)} className="min-w-[160px] flex-1 !py-2 text-[13px]" aria-label="Preview as lead">
           <option value="">{leads.length ? 'First lead in campaign' : 'Sample lead'}</option>
           {leads.slice(0, 200).map((l) => <option key={l.lead_id} value={l.lead_id}>{l.company}</option>)}
         </Select>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
-        {preview?.error ? <p className="p-4 text-sm text-bad">{preview.error}</p> : !preview ? <Loading label="Rendering…" /> : (
-          <>
-            <div className="space-y-1 border-b border-line bg-paper/50 px-4 py-3 text-[12.5px]">
-              <div><span className="inline-block w-14 text-ink-muted">From</span>{preview.from}</div>
-              <div><span className="inline-block w-14 text-ink-muted">To</span>{preview.to || '—'}{preview.lead?.sample && <Badge className="ml-2">sample</Badge>}</div>
-              <div className="font-medium"><span className="inline-block w-14 font-normal text-ink-muted">Subject</span>{preview.subject || <span className="text-bad">(no subject)</span>}</div>
-            </div>
-            {preview.html ? (
-              <iframe title="Designed email preview" sandbox="" srcDoc={preview.html} className="h-[520px] w-full bg-white" />
-            ) : (
-              <div className="prose-email max-h-[560px] overflow-y-auto px-5 py-4 scrollbar-thin">{preview.text}</div>
-            )}
-          </>
-        )}
-      </div>
+      {preview?.error ? <Callout tone="bad">{preview.error}</Callout> : !preview ? <div className="well px-5"><Loading label="Rendering…" /></div> : (
+        mobile
+          ? <div className="mail mobile"><div className="mail-shell">{chrome}</div></div>
+          : <div className="mail">{chrome}</div>
+      )}
       {preview?.lint && <LintPanel lint={preview.lint} />}
     </div>
   );
@@ -124,47 +155,46 @@ function StepEditor({ index, step, onChange, onRemove, mergeTags, canRemove }) {
   };
   const isFirst = index === 0;
   return (
-    <div className="card">
-      <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
-        <div className="flex items-center gap-3">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-ink font-serif text-[13px] text-white">{index + 1}</span>
-          {isFirst ? <span className="font-medium">First email</span> : (
-            <span className="flex flex-wrap items-center gap-2 text-[13.5px]">
+    <section className="glass">
+      <div className="panel-head !items-center">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <span className="step-num">{index + 1}</span>
+          {isFirst ? <span className="panel-title">First email</span> : (
+            <span className="flex flex-wrap items-center gap-2 text-[13px] text-cream-300">
               Wait
-              <Input type="number" min="1" max="60" value={step.delay_days} onChange={(e) => onChange({ delay_days: Number(e.target.value) || 1 })} className="w-16 py-1 text-center" />
+              <Input type="number" min="1" max="60" value={step.delay_days} onChange={(e) => onChange({ delay_days: Number(e.target.value) || 1 })} className="w-16 !py-1.5 text-center" aria-label="Days to wait" />
               days, then reply in the same thread
-              <span className="text-ink-muted">(sent on the next sending day, inside your hours)</span>
+              <span className="text-cream-500">(on the next sending day, inside your hours)</span>
             </span>
           )}
         </div>
-        {canRemove && <button type="button" onClick={onRemove} className="rounded p-1.5 text-ink-muted hover:bg-bad-soft hover:text-bad" title="Remove this email"><IconTrash size={16} /></button>}
+        {canRemove && <button type="button" onClick={onRemove} className="kbtn" title="Remove this email" aria-label="Remove this email"><IconTrash size={13} /></button>}
       </div>
-      <div className="space-y-4 px-5 py-4">
+      <div className="panel-body space-y-4">
         <Field label={isFirst ? 'Subject' : 'Subject (optional)'} hint={isFirst ? 'Short and specific, like you’d write to one person. No exclamation marks.' : 'Leave empty to reply as “Re: your first subject”, which keeps it in the same thread.'}>
           <Input ref={subjectRef} value={step.subject} onFocus={() => { lastFocus.current = 'subject'; }} onChange={(e) => onChange({ subject: e.target.value })} placeholder={isFirst ? 'Quick idea for {{company}}' : 'Re: (first subject)'} />
         </Field>
         <Field label="Message">
-          <Textarea ref={bodyRef} rows={isFirst ? 12 : 7} value={step.body_text} onFocus={() => { lastFocus.current = 'body_text'; }} onChange={(e) => onChange({ body_text: e.target.value })} className="font-sans" />
+          <Textarea ref={bodyRef} rows={isFirst ? 12 : 7} value={step.body_text} onFocus={() => { lastFocus.current = 'body_text'; }} onChange={(e) => onChange({ body_text: e.target.value })} />
         </Field>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-xs text-ink-muted">Insert</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="cap mr-1">Insert</span>
           {mergeTags.map((t) => (
-            <button key={t.key} type="button" title={t.label} onClick={() => insert(t.key)} className="rounded border border-line-strong bg-paper px-2 py-0.5 font-mono text-[11.5px] text-ink-soft hover:border-ink-faint hover:text-ink">
-              {t.key}
-            </button>
+            <button key={t.key} type="button" title={t.label} onClick={() => insert(t.key)} className="kbtn merge-key">{`{{${t.key}}}`}</button>
           ))}
         </div>
-        <p className="text-xs text-ink-muted">Your signature and the opt-out line are added below the message automatically.</p>
+        <p className="fhint">Your signature and the opt-out line are added below the message automatically.</p>
       </div>
-    </div>
+    </section>
   );
 }
 
 function AddLeadsModal({ open, onClose, campaignId, onDone }) {
   const options = useOptions();
-  const [f, setF] = useState({ vertical: '', lead_type: '', min_score: '40', sydney: '' });
+  const [f, setF] = useState({ vertical: '', lead_type: '', min_score: '40', sydney: '', tag: '' });
   const query = qs({ ...f, has_email: 'true', status: 'new', not_in_campaign: 'true', page_size: 500 });
   const { data, loading } = useApi(open ? `/leads${query}` : null);
+  const { data: tagData } = useApi(open ? '/leads/tags' : null);
   const [busy, run] = useAction();
   const toast = useToast();
   const add = () => run('add', async () => {
@@ -206,8 +236,17 @@ function AddLeadsModal({ open, onClose, campaignId, onDone }) {
             <option value="high">Verified only</option>
           </Select>
         </Field>
+        {(tagData?.tags || []).length > 0 && (
+          <Field label="Tag" className="sm:col-span-2">
+            <Select value={f.tag} onChange={(e) => setF({ ...f, tag: e.target.value })}>
+              <option value="">Any tag</option>
+              {tagData.tags.map((t) => <option key={t.tag} value={t.tag}>{t.tag} ({t.n})</option>)}
+            </Select>
+          </Field>
+        )}
       </div>
-      <div className="mt-5 rounded-md bg-paper px-4 py-3 text-sm">
+      <div className="readout mt-5 flex items-center gap-3 text-[13px] text-cream-300">
+        <Led tone={loading || !data ? 'queue' : data.rows.length ? 'done' : 'idle'} />
         {loading || !data ? 'Counting…' : data.rows.length ? `${n(data.rows.length)} leads match${data.total > data.rows.length ? ` (first ${n(data.rows.length)} of ${n(data.total)})` : ''}.` : 'No new leads match these filters.'}
       </div>
     </Modal>
@@ -294,41 +333,37 @@ export default function CampaignEditor() {
 
   return (
     <>
-      <div className="mb-6">
-        <Link to="/campaigns" className="text-[13px] text-ink-muted">← Campaigns</Link>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <input
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1 py-0.5 font-serif text-[30px] leading-tight text-ink hover:border-line focus:border-gold focus:bg-white focus:outline-none"
-              aria-label="Campaign name"
-            />
-            <StatusBadge status={c.status} />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {dirty && <span className="text-xs text-warn">Unsaved changes</span>}
-            <Button disabled={!dirty} loading={busy === 'save'} onClick={() => run('save', () => save())}>Save</Button>
-            <Button disabled={!connected} title={connected ? '' : 'Connect Gmail first'} onClick={() => setModal('test')}><IconSend size={15} /> Send test</Button>
-            {c.status === 'active' ? (
-              <Button loading={busy === 'pause'} onClick={pause}><IconPause size={15} /> Pause</Button>
-            ) : c.status !== 'completed' && (
-              <Button variant="primary" loading={busy === 'start'} onClick={start}><IconPlay size={15} /> {c.status === 'paused' ? 'Resume' : 'Start'}</Button>
-            )}
-          </div>
+      <div className="trail cap"><Link to="/campaigns">← Campaigns</Link></div>
+      <div className="section-head !mb-2 !flex-nowrap max-lg:!flex-wrap">
+        <div className="flex min-w-0 flex-1 items-center gap-4">
+          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className="title-input" aria-label="Campaign name" />
+          <Status tone={TONE[c.status]} className="shrink-0">{LABEL[c.status] || c.status}</Status>
         </div>
-        {c.paused_reason && <p className="mt-2 text-sm text-warn">{c.paused_reason}</p>}
-        {!connected && gmail && (
-          <Callout tone="warn" className="mt-4" title="Gmail isn’t connected" action={<Link to="/settings/email" className="btn btn-secondary btn-sm no-underline hover:no-underline">Connect</Link>}>
-            You can write and preview emails now. Connect hello@humanstudios.co to send tests and start the campaign.
-          </Callout>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {dirty && <span className="tag tag-yellow">Unsaved</span>}
+          <Button disabled={!dirty} loading={busy === 'save'} onClick={() => run('save', () => save())}>Save</Button>
+          <Button disabled={!connected} title={connected ? '' : 'Connect Gmail first'} onClick={() => setModal('test')}><IconSend size={14} /> Send test</Button>
+          {c.status === 'active' ? (
+            <Button loading={busy === 'pause'} onClick={pause}><IconPause size={14} /> Pause</Button>
+          ) : c.status !== 'completed' && (
+            <Button variant="primary" loading={busy === 'start'} onClick={start}><IconPlay size={14} /> {c.status === 'paused' ? 'Resume' : 'Start'}</Button>
+          )}
+        </div>
       </div>
+      {c.paused_reason && <p className="mb-2 text-[13px] text-caution">{c.paused_reason}</p>}
+      {!connected && gmail && (
+        <Callout tone="warn" className="mb-4 mt-3" title="Gmail isn’t connected" action={<Link to="/settings/email" className="kbtn">Connect</Link>}>
+          You can write and preview emails now. Connect hello@humanstudios.co to send tests and start the campaign.
+        </Callout>
+      )}
 
-      <div className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
-        {[['Leads', s.leads], ['Waiting', s.pending], ['In sequence', s.in_progress], ['Replied', s.replied], ['Bounced', s.bounced], ['Opted out', s.unsubscribed]].map(([k, v]) => (
-          <div key={k} className="card px-4 py-3"><div className="eyebrow">{k}</div><div className="mt-1 font-serif text-2xl">{n(v || 0)}</div></div>
-        ))}
+      <div className="stats-row mt-5 !grid-cols-3 lg:!grid-cols-6">
+        <Stat label="Leads" value={n(s.leads || 0)} tone="cream" />
+        <Stat label="Waiting" value={n(s.pending || 0)} tone="cream" />
+        <Stat label="In sequence" value={n(s.in_progress || 0)} tone="cream" />
+        <Stat label="Replied" value={n(s.replied || 0)} tone={s.replied ? 'good' : 'cream'} />
+        <Stat label="Bounced" value={n(s.bounced || 0)} tone={s.bounced ? 'bad' : 'cream'} />
+        <Stat label="Opted out" value={n(s.unsubscribed || 0)} tone="cream" />
       </div>
 
       <Tabs
@@ -339,25 +374,21 @@ export default function CampaignEditor() {
       />
 
       {tab === 'emails' && (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,440px)]">
-          <div className="space-y-4">
-            <Card bodyClassName="py-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,460px)]">
+          <div className="min-w-0 space-y-5">
+            <div className="glass">
+              <div className="panel-body flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="label mb-1">Format</div>
-                  <div className="flex rounded-md border border-line-strong bg-white p-0.5">
-                    {[['plain', 'Plain text · recommended'], ['html', 'Designed']].map(([k, l]) => (
-                      <button key={k} type="button" onClick={() => setDraft({ ...draft, format: k })} className={cx('rounded px-3 py-1.5 text-[13px]', draft.format === k ? 'bg-ink text-white' : 'text-ink-soft hover:text-ink')}>{l}</button>
-                    ))}
-                  </div>
+                  <div className="flabel">Format</div>
+                  <Segmented value={draft.format} onChange={(k) => setDraft({ ...draft, format: k })} options={[['plain', 'Plain text · recommended'], ['html', 'Designed']]} />
                 </div>
-                <p className="max-w-md text-xs leading-relaxed text-ink-muted">
+                <p className="sub max-w-md">
                   {draft.format === 'plain'
                     ? 'Sent exactly like an email typed in Gmail: no images, no tracking, no HTML. This is what lands in Primary.'
                     : 'Adds a restrained Human Studios layout. Gmail is more likely to file designed emails under Promotions, so use it for people who already know you.'}
                 </p>
               </div>
-            </Card>
+            </div>
             {draft.steps.map((st, i) => (
               <StepEditor
                 key={i}
@@ -372,15 +403,15 @@ export default function CampaignEditor() {
             {draft.steps.length < 6 && (
               <button
                 type="button"
+                className="add-step"
                 onClick={() => setDraft({ ...draft, steps: [...draft.steps, { subject: '', body_text: 'Hi {{first_name|there}},\n\n\n\n{{sender_first_name|The Human Studios team}}', body_html: '', delay_days: 4 }] })}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong py-4 text-[13.5px] text-ink-soft hover:border-ink-faint hover:text-ink"
               >
-                <IconPlus size={16} /> Add a follow-up
+                <IconPlus size={15} /> Add a follow-up
               </button>
             )}
-            {draft.steps.length > 3 && <p className="text-xs text-warn">More than two follow-ups rarely helps and raises spam complaints. Three emails in total is the sweet spot.</p>}
+            {draft.steps.length > 3 && <p className="text-[12.5px] text-caution">More than two follow-ups rarely helps and raises spam complaints. Three emails in total is the sweet spot.</p>}
           </div>
-          <div className="xl:sticky xl:top-6 xl:self-start">
+          <div className="min-w-0 xl:sticky xl:top-0 xl:self-start">
             <Preview campaignId={id} draft={draft} steps={draft.steps} leads={leads} />
           </div>
         </div>
@@ -390,64 +421,66 @@ export default function CampaignEditor() {
         <Card
           title="Leads in this campaign"
           subtitle="Each lead gets the sequence in order. It stops when they reply, bounce or opt out."
-          actions={<Button variant="primary" size="sm" onClick={() => setModal('leads')}><IconPlus size={15} /> Add leads</Button>}
-          bodyClassName="p-0"
+          actions={<Button variant="primary" size="sm" onClick={() => setModal('leads')}><IconPlus size={14} /> Add leads</Button>}
         >
           {leads.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-[13.5px]">
-                <thead className="table-head"><tr><th className="px-5 py-2.5">Company</th><th className="px-2 py-2.5">Email</th><th className="px-2 py-2.5">Status</th><th className="px-2 py-2.5">Next</th><th className="px-2 py-2.5">Last sent</th><th className="px-5 py-2.5" /></tr></thead>
-                <tbody className="divide-y divide-line">
-                  {leads.map((l) => (
-                    <tr key={l.id}>
-                      <td className="px-5 py-2.5 font-medium">{l.company}</td>
-                      <td className="px-2 py-2.5">{l.email}</td>
-                      <td className="px-2 py-2.5"><StatusBadge status={l.status} />{l.error && <div className="mt-1 max-w-[220px] text-xs text-bad">{l.error}</div>}</td>
-                      <td className="px-2 py-2.5 text-ink-muted">
-                        {['pending', 'in_progress'].includes(l.status) ? `${l.next_step === 1 ? 'Email 1' : `Follow-up ${l.next_step - 1}`} · ${c.status === 'active' ? timeUntil(l.next_send_at) : label(c.status)}` : '—'}
-                      </td>
-                      <td className="px-2 py-2.5 text-ink-muted">{l.last_sent_at ? fmtDate(l.last_sent_at) : '—'}</td>
-                      <td className="px-5 py-2.5 text-right">
-                        {!l.last_sent_at && (
-                          <button type="button" className="text-xs text-ink-muted hover:text-bad" onClick={() => run('remove', async () => { await del(`/campaigns/${id}/leads/${l.id}`); await reload({ quiet: true }); })}>Remove</button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="well">
+              <div className="table-scroll">
+                <table className="min-w-[760px]">
+                  <thead><tr><th>Company</th><th>Email</th><th>Status</th><th>Next</th><th>Last sent</th><th aria-label="Actions" /></tr></thead>
+                  <tbody>
+                    {leads.map((l) => (
+                      <tr key={l.id}>
+                        <td className="td-main">{l.company}</td>
+                        <td className="text-cream-300">{l.email}</td>
+                        <td><StatusBadge status={l.status} />{l.error && <div className="mt-1 max-w-[220px] text-xs text-danger">{l.error}</div>}</td>
+                        <td className="j-date">
+                          {['pending', 'in_progress'].includes(l.status) ? `${l.next_step === 1 ? 'Email 1' : `Follow-up ${l.next_step - 1}`} · ${c.status === 'active' ? timeUntil(l.next_send_at) : label(c.status)}` : '—'}
+                        </td>
+                        <td className="j-date">{l.last_sent_at ? fmtDate(l.last_sent_at) : '—'}</td>
+                        <td className="text-right">
+                          {!l.last_sent_at && (
+                            <button type="button" className="kbtn" title="Remove from campaign" onClick={() => run('remove', async () => { await del(`/campaigns/${id}/leads/${l.id}`); await reload({ quiet: true }); })}>Remove</button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ) : (
-            <Empty title="No leads yet" action={<Button variant="primary" onClick={() => setModal('leads')}>Add leads</Button>}>Add new leads with an email, filtered by sector, type and score.</Empty>
+            <Empty icon={<IconUsers size={22} />} title="No leads yet" action={<Button variant="primary" onClick={() => setModal('leads')}>Add leads</Button>}>Add new leads with an email, filtered by sector, type, score and tag.</Empty>
           )}
         </Card>
       )}
 
       {tab === 'settings' && (
         <div className="grid gap-6 lg:grid-cols-2">
-          <Card title="Campaign settings">
+          <Card title="Campaign settings" footer={<Button variant="primary" disabled={!dirty} loading={busy === 'save'} onClick={() => run('save', () => save())}>Save</Button>}>
             <div className="space-y-5">
               <Field label="Daily limit for this campaign" hint="Optional. The account-wide limit and warm-up still apply.">
                 <Input type="number" min="1" max="500" value={draft.daily_limit} onChange={(e) => setDraft({ ...draft, daily_limit: e.target.value })} placeholder="No extra limit" className="w-40" />
               </Field>
               <Toggle checked={draft.stop_on_reply} onChange={(v) => setDraft({ ...draft, stop_on_reply: v })} label="Stop when they reply" hint="Strongly recommended. Following up after a reply looks automated." />
               <Toggle checked={draft.quote_previous} onChange={(v) => setDraft({ ...draft, quote_previous: v })} label="Quote the previous email in follow-ups" hint="Like a real Gmail reply, so they have the context." />
-              <div className="flex justify-end"><Button variant="primary" disabled={!dirty} loading={busy === 'save'} onClick={() => run('save', () => save())}>Save</Button></div>
             </div>
           </Card>
           <Card title="How sending works" subtitle="Set once for every campaign in Settings → Sending.">
-            <ul className="space-y-2 text-[13.5px] leading-relaxed text-ink-soft">
-              <li>• One email at a time, spaced out randomly across Sydney business hours.</li>
-              <li>• Daily cap with a warm-up that grows slowly, plus an hourly cap.</li>
-              <li>• At most two emails per company domain per day.</li>
-              <li>• Every address is re-checked against unsubscribes and bounces right before it’s sent.</li>
-              <li>• Sending pauses itself if bounces climb above the safe limit.</li>
+            <ul className="space-y-2.5 text-[13px] leading-relaxed text-cream-300">
+              {[
+                'One email at a time, spaced out randomly across Sydney business hours.',
+                'Daily cap with a warm-up that grows slowly, plus an hourly cap.',
+                'At most two emails per company domain per day.',
+                'Every address is re-checked against unsubscribes and bounces right before it’s sent.',
+                'Sending pauses itself if bounces climb above the safe limit.',
+              ].map((t) => <li key={t} className="flex gap-2.5"><Led tone="run" small className="mt-1.5 !animate-none" />{t}</li>)}
             </ul>
-            <Link to="/settings/sending" className="mt-4 inline-block text-[13px]">Sending settings →</Link>
+            <Link to="/settings/sending" className="link mt-4 inline-block text-[12.5px]">Sending settings →</Link>
           </Card>
           <Card title="Delete campaign" className="lg:col-span-2">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <p className="text-sm text-ink-muted">Removes the campaign and its schedule. Sent emails stay in your Gmail; leads stay in your list.</p>
+              <p className="sub">Removes the campaign and its schedule. Sent emails stay in your Gmail; leads stay in your list.</p>
               <ConfirmButton confirmText="Delete campaign?" onConfirm={() => run('delete', async () => { await del(`/campaigns/${id}`); navigate('/campaigns'); }, { success: 'Campaign deleted.' })}>Delete campaign</ConfirmButton>
             </div>
           </Card>
@@ -459,4 +492,3 @@ export default function CampaignEditor() {
     </>
   );
 }
-

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { post } from '../api.js';
-import { Button, Callout, Field, Input } from '../components/ui.jsx';
+import { Button, Callout, Field, Input, Led, ThemeSwitch } from '../components/ui.jsx';
 
 export default function Login({ onLogin, configured }) {
   const [username, setUsername] = useState('');
@@ -23,43 +23,31 @@ export default function Login({ onLogin, configured }) {
   };
 
   return (
-    <div className="flex min-h-screen">
-      <div className="relative hidden w-[46%] flex-col justify-between overflow-hidden bg-night p-12 text-night-text lg:flex">
-        <div className="font-serif text-[15px] tracking-brand text-white">HUMAN STUDIOS</div>
-        <div>
-          <p className="max-w-md font-serif text-[34px] leading-snug text-white">
-            Sydney’s fashion, beauty and fragrance houses, found and introduced, one considered email at a time.
-          </p>
-          <p className="mt-6 text-sm text-night-muted">Lead finding and Gmail outreach for hello@humanstudios.co</p>
+    <div className="auth-wrap flex-col gap-6">
+      <form onSubmit={submit} className="auth-card" aria-label="Sign in">
+        <div className="auth-logo">Human<span>Studios</span></div>
+        <div className="mb-7 flex items-center justify-center gap-2.5">
+          <Led tone={configured ? 'done' : 'warn'} small />
+          <span className="cap">Outreach · Sydney</span>
         </div>
-        <div className="text-[12px] uppercase tracking-[0.22em] text-night-muted">Outreach · Sydney</div>
-        <div className="pointer-events-none absolute -right-24 top-1/3 h-80 w-80 rounded-full border border-gold/20" />
-        <div className="pointer-events-none absolute -right-10 top-[42%] h-48 w-48 rounded-full border border-gold/30" />
-      </div>
-      <div className="flex flex-1 items-center justify-center px-6 py-16">
-        <form onSubmit={submit} className="w-full max-w-sm">
-          <div className="mb-8 lg:hidden">
-            <div className="font-serif text-[15px] tracking-brand">HUMAN STUDIOS</div>
-          </div>
-          <h1 className="text-[32px]">Sign in</h1>
-          <p className="mt-2 text-sm text-ink-muted">Use the username and password set on the server.</p>
-          {!configured && (
-            <Callout tone="warn" className="mt-6" title="Login isn’t set up yet">
-              Set <code>AUTH_PASSWORD</code> (and <code>AUTH_USER</code>) in your hosting environment variables, then reload.
-            </Callout>
-          )}
-          <div className="mt-8 space-y-4">
-            <Field label="Username" htmlFor="u">
-              <Input id="u" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
-            </Field>
-            <Field label="Password" htmlFor="p">
-              <Input id="p" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-            </Field>
-            {error && <p className="text-sm text-bad">{error}</p>}
-            <Button type="submit" variant="primary" className="w-full py-2.5" loading={busy} disabled={!username || !password}>Sign in</Button>
-          </div>
-        </form>
-      </div>
+        {!configured && (
+          <Callout tone="warn" className="mb-6" title="Login isn’t set up yet">
+            Set <code className="kbd">AUTH_PASSWORD</code> (and <code className="kbd">AUTH_USER</code>) in your hosting environment variables, then reload.
+          </Callout>
+        )}
+        <div className="space-y-4">
+          <Field label="Username" htmlFor="u">
+            <Input id="u" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
+          </Field>
+          <Field label="Password" htmlFor="p">
+            <Input id="p" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          </Field>
+          {error && <div className="err-bar !mb-0" role="alert">{error}</div>}
+          <Button type="submit" variant="primary" className="!mt-6 w-full justify-center py-3" loading={busy} disabled={!username || !password}>Sign in</Button>
+        </div>
+        <p className="fhint mt-6 text-center">Lead finding and Gmail outreach for hello@humanstudios.co. Use the username and password set on the server.</p>
+      </form>
+      <ThemeSwitch />
     </div>
   );
 }

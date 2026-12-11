@@ -30,7 +30,7 @@ export default function App() {
     if (auth.user) get('/scrape/options').then(setOptions).catch(() => {});
   }, [auth.user]);
 
-  if (auth.loading) return <div className="mx-auto max-w-md pt-24"><Loading /></div>;
+  if (auth.loading) return <div className="auth-wrap"><Loading label="Starting up…" /></div>;
   if (!auth.user) return <Login configured={auth.configured} onLogin={(user) => setAuth({ loading: false, user, configured: true })} />;
 
   return (

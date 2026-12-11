@@ -27,8 +27,14 @@ const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_c
   created_at, started_at, finished_at`;
 
 r.get('/scrape-jobs', async (_req, res) => {
-  const { rows } = await query(`SELECT ${LIST_COLS} FROM scrape_jobs ORDER BY created_at DESC LIMIT 60`);
-  res.json({ jobs: rows });
+  const [{ rows }, totals] = await Promise.all([
+    query(`SELECT ${LIST_COLS} FROM scrape_jobs ORDER BY created_at DESC LIMIT 60`),
+    one(`SELECT COUNT(*)::int AS leads,
+           COUNT(*) FILTER (WHERE status = 'new' AND email IS NOT NULL AND NOT no_solicit
+             AND NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id))::int AS ready_unassigned
+         FROM leads`),
+  ]);
+  res.json({ jobs: rows, totals });
 });
 
 r.post('/scrape-jobs', async (req, res) => {
@@ -56,12 +62,15 @@ r.post('/scrape-jobs', async (req, res) => {
 r.get('/scrape-jobs/:id', async (req, res) => {
   const job = await one('SELECT * FROM scrape_jobs WHERE id = $1', [req.params.id]);
   if (!job) return res.status(404).json({ message: 'Not found' });
-  const { rows: leads } = await query(
-    `SELECT id, company, domain, email, email_role, vertical, lead_type, suburb, quality_score, tier, sydney_confidence, created_at
-     FROM leads WHERE scrape_job_id = $1 ORDER BY created_at DESC LIMIT 200`,
-    [job.id],
-  );
-  res.json({ job, leads });
+  const [{ rows: leads }, { rows: roles }] = await Promise.all([
+    query(
+      `SELECT id, company, domain, email, email_role, vertical, lead_type, suburb, quality_score, tier, sydney_confidence, created_at
+       FROM leads WHERE scrape_job_id = $1 ORDER BY created_at DESC LIMIT 200`,
+      [job.id],
+    ),
+    query(`SELECT COALESCE(email_role, 'none') AS role, COUNT(*)::int AS n FROM leads WHERE scrape_job_id = $1 GROUP BY 1`, [job.id]),
+  ]);
+  res.json({ job, leads, roles: Object.fromEntries(roles.map((r) => [r.role, r.n])) });
 });
 
 r.post('/scrape-jobs/:id/cancel', async (req, res) => {
