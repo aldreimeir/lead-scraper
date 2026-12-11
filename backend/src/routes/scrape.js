@@ -3,6 +3,7 @@ import { query, one } from '../db.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 import { AREAS } from '../scraper/sydney.js';
 import { sourceStatus } from '../scraper/discovery.js';
+import { directoryStatus, rebuildDirectory } from '../scraper/directory.js';
 import { REJECT_LABELS } from '../scraper/pipeline.js';
 import { enqueueJob, cancelJob } from '../jobs/runner.js';
 import { normalizeWebsite } from '../scraper/filters.js';
@@ -11,15 +12,27 @@ const r = Router();
 r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
 const pick = (arr, allowed) => (Array.isArray(arr) ? arr.filter((x) => allowed.includes(x)) : []);
 
-r.get('/scrape/options', (_req, res) => {
+r.get('/scrape/options', async (_req, res) => {
   res.json({
     verticals: Object.entries(VERTICALS).map(([key, v]) => ({ key, label: v.label, hint: v.hint })),
     leadTypes: Object.entries(LEAD_TYPES).map(([key, v]) => ({ key, label: v.label, hint: v.hint })),
     areas: Object.entries(AREAS).map(([key, a]) => ({ key, label: a.label })),
     sources: sourceStatus(),
+    directory: await directoryStatus(),
     rejectLabels: REJECT_LABELS,
     defaults: { target_count: 50, min_score: 40, require_email: true, strict_hq: false },
+    maxTarget: 500,
   });
+});
+
+// The Sydney business directory (Overture Maps): status, and a manual refresh.
+r.get('/scrape/directory', async (_req, res) => {
+  res.json({ directory: await directoryStatus() });
+});
+
+r.post('/scrape/directory/refresh', async (_req, res) => {
+  if (!rebuildDirectory()) return res.status(400).json({ message: 'The business directory is switched off (DIRECTORY_DISABLED).' });
+  res.status(202).json({ directory: await directoryStatus() });
 });
 
 const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, status, stage,

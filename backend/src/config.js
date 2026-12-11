@@ -50,16 +50,23 @@ export const config = {
     overpassUrls: (process.env.OVERPASS_URLS || 'https://overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter')
       .split(',').map((s) => s.trim()).filter(Boolean),
     duckDuckGoUrl: process.env.DUCKDUCKGO_URL || 'https://html.duckduckgo.com/html/',
+    // The Sydney business directory (Overture Maps open data, free). OVERTURE_RELEASE pins a release.
+    overtureBase: trimSlash(process.env.OVERTURE_BASE) || 'https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com',
+    overtureRelease: (process.env.OVERTURE_RELEASE || '').trim(),
+    directoryDisabled: process.env.DIRECTORY_DISABLED === 'true',
+    directoryRefreshDays: num(process.env.DIRECTORY_REFRESH_DAYS, 7),
   },
 
   scraper: {
-    concurrency: Math.min(32, num(process.env.SCRAPER_CONCURRENCY, 12)),
+    // Websites checked at once. Each one is a different site, so this is gentle on every host.
+    concurrency: Math.min(48, num(process.env.SCRAPER_CONCURRENCY, 24)),
     perHostConcurrency: 2,
     requestTimeoutMs: num(process.env.SCRAPER_TIMEOUT_MS, 9000),
     maxPagesPerSite: num(process.env.SCRAPER_MAX_PAGES, 8),
     userAgent: process.env.SCRAPER_USER_AGENT
       || 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     cacheDays: num(process.env.SCRAPER_CACHE_DAYS, 30),
+    // Longest one search may run; big targets get longer (see pipeline.js).
     jobTimeoutMs: num(process.env.SCRAPER_JOB_TIMEOUT_MIN, 25) * 60 * 1000,
   },
 

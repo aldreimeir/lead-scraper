@@ -9,6 +9,8 @@ import { resolveWebsite } from './sources/resolve.js';
 import { crawlSite } from './crawl/site.js';
 import { evaluateCrawl, insertLead, Rejection } from './evaluate.js';
 import { hostOf, rootDomain, normalizeWebsite, isBlockedHost } from './filters.js';
+import { REJECT_CACHE_DAYS, rejectStillApplies } from './cache-rules.js';
+import { placesConfigured } from './sources/places.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { sleep } from '../utils/pool.js';
 
@@ -31,30 +33,67 @@ export const REJECT_LABELS = {
   blocked: 'On your blocked list',
 };
 
-// Outcomes worth remembering so repeat scrapes don't re-crawl the same dead ends.
-const CACHEABLE = { not_sydney: 30, no_email: 21, parked: 60, mass_market: 90, no_solicit: 90, not_a_brand_site: 90, unreachable: 3 };
-
-class PriorityQueue {
-  constructor() { this.items = []; }
-
-  push(item) {
-    // Binary insert, highest priority first; FIFO within a priority.
-    let lo = 0;
-    let hi = this.items.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.items[mid].priority >= item.priority) lo = mid + 1; else hi = mid;
-    }
-    this.items.splice(lo, 0, item);
+// Highest priority first, first-in first-out within a priority. A binary heap, so a search can
+// queue thousands of directory places cheaply. `bulk` counts queued directory places separately.
+export class PriorityQueue {
+  constructor() {
+    this.heap = [];
+    this.seq = 0;
+    this.bulk = 0;
   }
 
-  shift() { return this.items.shift(); }
+  static #before(a, b) {
+    return a.priority > b.priority || (a.priority === b.priority && a.seq < b.seq);
+  }
 
-  get size() { return this.items.length; }
+  push(item) {
+    const h = this.heap;
+    const entry = { ...item, seq: this.seq };
+    this.seq += 1;
+    if (entry.bulk) this.bulk += 1;
+    h.push(entry);
+    let i = h.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (!PriorityQueue.#before(h[i], h[parent])) break;
+      [h[i], h[parent]] = [h[parent], h[i]];
+      i = parent;
+    }
+  }
+
+  shift() {
+    const h = this.heap;
+    if (!h.length) return undefined;
+    const top = h[0];
+    const last = h.pop();
+    if (h.length) {
+      h[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let best = i;
+        if (l < h.length && PriorityQueue.#before(h[l], h[best])) best = l;
+        if (r < h.length && PriorityQueue.#before(h[r], h[best])) best = r;
+        if (best === i) break;
+        [h[i], h[best]] = [h[best], h[i]];
+        i = best;
+      }
+    }
+    if (top.bulk) this.bulk -= 1;
+    return top;
+  }
+
+  get size() { return this.heap.length; }
+}
+
+/** How long one search may run: the configured limit, longer for big targets (45 min for 500). */
+export function jobTimeoutMs(target) {
+  return Math.max(config.scraper.jobTimeoutMs, Math.round((15 + target * 0.06) * 60000));
 }
 
 function candidatePriority(c, base) {
-  let p = base;
+  let p = Number.isFinite(c.priority) ? c.priority : base;
   if (c.maps?.priceLevel === 'PRICE_LEVEL_VERY_EXPENSIVE') p += 12;
   else if (c.maps?.priceLevel === 'PRICE_LEVEL_EXPENSIVE') p += 8;
   if (c.maps?.rating >= 4.5 && c.maps?.ratingCount >= 30) p += 4;
@@ -80,11 +119,12 @@ export async function runScrapeJob(job, { signal } = {}) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
+  const target = Math.max(1, Math.min(1000, job.target_count || 50));
+  const limitMs = jobTimeoutMs(target);
   let timedOut = false;
-  const timeout = setTimeout(() => { timedOut = true; abort(); }, config.scraper.jobTimeoutMs);
+  const timeout = setTimeout(() => { timedOut = true; abort(); }, limitMs);
   const sig = controller.signal;
 
-  const target = Math.max(1, Math.min(1000, job.target_count || 50));
   const stats = {
     discovered: 0, crawled: 0, qualified: 0, emails_found: 0, rejected: 0, duplicates: 0,
   };
@@ -104,7 +144,7 @@ export async function runScrapeJob(job, { signal } = {}) {
     dirty = true;
   };
   const bumpSource = (source, key, n = 1) => {
-    sourceStats[source] = sourceStats[source] || { found: 0, new: 0, qualified: 0, errors: 0 };
+    sourceStats[source] = sourceStats[source] || { found: 0, new: 0, checked: 0, qualified: 0, errors: 0 };
     sourceStats[source][key] += n;
     dirty = true;
   };
@@ -139,21 +179,31 @@ export async function runScrapeJob(job, { signal } = {}) {
   // ---- Existing state: leads we already have, suppressed addresses, recently rejected domains.
   const [existingRows, cacheRows, suppressions] = await Promise.all([
     query('SELECT domain, LOWER(email) AS email FROM leads'),
-    query(`SELECT domain, reason, crawled_at FROM domain_cache WHERE outcome = 'rejected' AND crawled_at > NOW() - INTERVAL '90 days'`),
+    query(`SELECT domain, reason, data, crawled_at FROM domain_cache WHERE outcome = 'rejected' AND crawled_at > NOW() - INTERVAL '90 days'`),
     loadSuppressions(),
   ]);
   const existingDomains = new Set(existingRows.rows.map((r) => r.domain).filter(Boolean));
   const existingEmails = new Set(existingRows.rows.map((r) => r.email).filter(Boolean));
+  // Websites rejected recently for a reason that still applies to this search are skipped.
   const recentRejects = new Map();
   for (const r of cacheRows.rows) {
-    const days = CACHEABLE[r.reason];
-    if (days && Date.now() - new Date(r.crawled_at).getTime() < days * 86400000) recentRejects.set(r.domain, r.reason);
+    if (rejectStillApplies(r, job)) recentRejects.set(r.domain, r.reason);
   }
   const blocked = settings.scraper?.blocked_domains || [];
 
   const queue = new PriorityQueue();
   const claimed = new Set(); // root domains seen in this job
   const namedSeen = new Set();
+  const directorySkipped = {};
+
+  // Why a website would be skipped before crawling, or null.
+  const skipReason = (root, { manual = false } = {}) => {
+    if (claimed.has(root)) return 'queued';
+    if (isBlockedHost(root, blocked)) return 'blocked';
+    if (existingDomains.has(root)) return 'duplicate';
+    if (!manual && recentRejects.has(root)) return 'seen_recently';
+    return null;
+  };
 
   const enqueue = (c, basePriority) => {
     if (sig.aborted) return;
@@ -176,12 +226,20 @@ export async function runScrapeJob(job, { signal } = {}) {
     stats.discovered += 1;
     if (isBlockedHost(host, blocked)) { reject('blocked'); return; }
     if (existingDomains.has(root)) { stats.duplicates += 1; return; }
-    if (recentRejects.has(root)) { reject('seen_recently'); return; }
+    // Websites you add by hand are always checked again.
+    if (c.source !== 'manual' && recentRejects.has(root)) { reject('seen_recently'); return; }
     bumpSource(c.source, 'new');
     queue.push({ ...c, website, priority: candidatePriority(c, basePriority) });
   };
 
-  const { tasks, sources, verticals } = planDiscovery(job);
+  const { tasks, sources, verticals } = planDiscovery(job, {
+    exclude: (root) => skipReason(root),
+    log: (msg) => note('info', msg),
+    onSkipped: (skipped) => {
+      for (const [k, v] of Object.entries(skipped)) directorySkipped[k] = (directorySkipped[k] || 0) + v;
+    },
+    limit: Math.min(15000, Math.max(1500, target * 25)),
+  });
   note('info', `Searching ${verticals.length} sector${verticals.length > 1 ? 's' : ''} with ${sources.join(', ') || 'no sources'} — target ${target} leads`);
   if (!tasks.length) note('warn', 'No discovery sources are available. Add an API key or enable OpenStreetMap/editorial sources.');
 
@@ -220,7 +278,8 @@ export async function runScrapeJob(job, { signal } = {}) {
     };
     const runners = Array.from({ length: 3 }, async () => {
       while (pending.length && !done()) {
-        while (queue.size > config.scraper.concurrency * 8 && !done()) {
+        // Pause searching while plenty of work is queued (directory places don't count: they're a reserve).
+        while (queue.size - queue.bulk > config.scraper.concurrency * 8 && !done()) {
           // eslint-disable-next-line no-await-in-loop
           await sleep(250, sig);
         }
@@ -259,13 +318,13 @@ export async function runScrapeJob(job, { signal } = {}) {
     const crawl = await crawlSite(candidate.website, { signal: sig, respectRobots: settings.scraper?.respect_robots });
     if (sig.aborted && !crawl.ok) return;
     stats.crawled += 1;
-    dirty = true;
-    const cacheReject = (domain, reason, detail) => {
-      if (!domain || !CACHEABLE[reason]) return;
+    bumpSource(candidate.source, 'checked');
+    const cacheReject = (domain, reason, detail, data = null) => {
+      if (!domain || !REJECT_CACHE_DAYS[reason]) return;
       query(
         `INSERT INTO domain_cache (domain, outcome, reason, data, crawled_at) VALUES ($1, 'rejected', $2, $3, NOW())
          ON CONFLICT (domain) DO UPDATE SET outcome = 'rejected', reason = EXCLUDED.reason, data = EXCLUDED.data, crawled_at = NOW()`,
-        [domain, reason, JSON.stringify({ detail })],
+        [domain, reason, JSON.stringify({ detail, ...(data || {}) })],
       ).catch(() => {});
     };
 
@@ -289,7 +348,7 @@ export async function runScrapeJob(job, { signal } = {}) {
     } catch (err) {
       if (!(err instanceof Rejection)) throw err;
       reject(err.reason);
-      cacheReject(root, err.reason, err.detail);
+      cacheReject(root, err.reason, err.detail, err.data);
       note('skip', `✗ ${crawl.name || root} — ${REJECT_LABELS[err.reason] || err.reason}${err.detail ? ` (${err.detail})` : ''}`);
       return;
     }
@@ -349,10 +408,20 @@ export async function runScrapeJob(job, { signal } = {}) {
 
   const cancelled = (await query('SELECT cancel_requested FROM scrape_jobs WHERE id = $1', [job.id])).rows[0]?.cancel_requested;
   if (cancelled) finalStatus = 'cancelled';
-  else if (timedOut) note('warn', `Stopped at the ${Math.round(config.scraper.jobTimeoutMs / 60000)}-minute limit for one scrape.`);
-  const summary = stats.qualified >= target
-    ? `Done — found ${stats.qualified} new Sydney leads`
-    : `Finished — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (all sources searched)`;
+  else if (timedOut) note('warn', `Stopped at the ${Math.round(limitMs / 60000)}-minute limit for one search. Run it again to carry on from here.`);
+  const reached = stats.qualified >= target;
+  let summary;
+  if (reached) summary = `Done — found ${stats.qualified} new Sydney leads`;
+  else if (timedOut) summary = `Stopped — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (time limit)`;
+  else summary = `Finished — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (no more places to check)`;
+  if (finalStatus === 'done' && !reached && !timedOut) {
+    const known = (directorySkipped.duplicate || 0) + stats.duplicates;
+    const recent = (directorySkipped.seen_recently || 0) + (rejectStats.seen_recently || 0);
+    const tips = ['add more sectors or areas', 'lower the minimum score'];
+    if (job.require_email !== false) tips.push('allow leads with only a contact form');
+    if (!placesConfigured()) tips.push('add a Google Maps key in Settings → Data sources');
+    note('warn', `Every place this search can reach has been checked: ${known} are already in your leads and ${recent} were checked recently. For more, ${tips.join(', ')}.`);
+  }
   if (finalStatus === 'done') note('info', summary);
   stage = finalStatus === 'done' ? summary : (finalStatus === 'cancelled' ? 'Cancelled' : 'Failed');
   await flush({ status: finalStatus, error, finished_at: new Date().toISOString() });

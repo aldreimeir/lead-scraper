@@ -10,9 +10,12 @@ import {
 import { overpass } from './sources/osm.js';
 import { mineEditorial } from './sources/editorial.js';
 import { starterCandidates } from './sources/starter.js';
+import { ensureDirectory, directoryCandidates } from './directory.js';
 import { hostOf, normalizeWebsite, isNonBrandHost, isEditorialHost, isMassMarket } from './filters.js';
+import { config } from '../config.js';
 
 export const SOURCES = {
+  overture: { label: 'Sydney business directory (Overture Maps, free)', available: () => !config.sources.directoryDisabled, defaultOn: true },
   google_places: { label: 'Google Places', needsKey: 'GOOGLE_MAPS_API_KEY', available: placesConfigured, defaultOn: true },
   serpapi: { label: 'SerpAPI (Google Maps + Search)', needsKey: 'SERPAPI_KEY', available: serpConfigured, defaultOn: true },
   brave: { label: 'Brave Search', needsKey: 'BRAVE_SEARCH_API_KEY', available: braveConfigured, defaultOn: true },
@@ -68,11 +71,38 @@ export function splitWebResults(results) {
   return { brands, articles };
 }
 
+// Resolves when `signal` aborts, so a cancelled search doesn't wait for a slow download.
+const whenAborted = (signal, value) => new Promise((resolve) => {
+  if (signal?.aborted) resolve(value);
+  else signal?.addEventListener('abort', () => resolve(value), { once: true });
+});
+
+/** The directory task: builds the directory on first use, then hands over the places not tried yet. */
+function directoryTask(job, ctx) {
+  return {
+    source: 'overture',
+    label: 'Sydney business directory',
+    priority: 75,
+    run: async (signal) => {
+      const d = await Promise.race([ensureDirectory({ log: ctx.log }), whenAborted(signal, { ready: false, error: 'cancelled' })]);
+      if (signal?.aborted) return { candidates: [] };
+      if (!d.ready) return { error: `Sydney business directory unavailable: ${d.error || 'not ready'}` };
+      const { candidates, skipped } = await directoryCandidates(job, { exclude: ctx.exclude, limit: ctx.limit });
+      ctx.onSkipped?.(skipped);
+      const parts = [];
+      if (skipped.duplicate) parts.push(`${skipped.duplicate} already in your leads`);
+      if (skipped.seen_recently) parts.push(`${skipped.seen_recently} checked recently`);
+      ctx.log?.(`Sydney business directory: ${candidates.length} places to check${parts.length ? ` (skipping ${parts.join(', ')})` : ''}`);
+      return { candidates };
+    },
+  };
+}
+
 /**
  * Returns tasks: { source, label, priority, run(signal) -> { candidates, named, articles, error } }.
- * `ctx.mineArticles(urls, extra)` lets web-search tasks hand listicles to the editorial miner.
+ * `ctx`: exclude(rootDomain) -> skip reason or null, log(msg), onSkipped(counts), limit (directory places).
  */
-export function planDiscovery(job) {
+export function planDiscovery(job, ctx = {}) {
   const sources = new Set(selectedSources(job));
   const verticals = (job.verticals?.length ? job.verticals : Object.keys(VERTICALS)).filter((v) => VERTICALS[v]);
   const types = job.lead_types || [];
@@ -138,6 +168,7 @@ export function planDiscovery(job) {
   }
 
   const startTasks = [];
+  if (sources.has('overture')) startTasks.push(directoryTask(job, ctx));
   if (sources.has('starter')) {
     startTasks.push({ source: 'starter', label: 'Curated Sydney list', priority: 100, run: async () => ({ candidates: starterCandidates(verticals) }) });
   }

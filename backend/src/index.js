@@ -17,6 +17,7 @@ import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email
 import { getSettings } from './settings.js';
 import { getMailbox } from './email/mailbox.js';
 import { startJobRunner, stopJobRunner } from './jobs/runner.js';
+import { warmDirectory } from './scraper/directory.js';
 import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
 
@@ -152,6 +153,7 @@ if (isMain) {
     console.log(`[server] listening on :${config.port}`);
     if (!config.workers.disabled) {
       startJobRunner().catch((err) => console.error('[jobs] failed to start:', err.message));
+      warmDirectory();
       startSender();
       startInboxSync();
     }

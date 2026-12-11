@@ -5,10 +5,11 @@ import { fetchText } from '../crawl/fetcher.js';
 import { inBbox, postcodeIsSydney } from '../sydney.js';
 import { LUXURY_HOUSE_NAMES } from '../taxonomy.js';
 
-export function buildOverpassQuery(tagPairs, bbox, { limit = 400 } = {}) {
+// Only places with a website: a name alone needs a slow lookup and rarely becomes a lead.
+export function buildOverpassQuery(tagPairs, bbox, { limit = 3000 } = {}) {
   const b = `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
-  const parts = tagPairs.map(([k, v]) => `nwr["${k}"="${v}"]["name"](${b});`).join('\n  ');
-  return `[out:json][timeout:40];\n(\n  ${parts}\n);\nout center tags ${limit};`;
+  const parts = tagPairs.map(([k, v]) => `nwr["${k}"="${v}"]["name"][~"^(website|contact:website|url)$"~"."](${b});`).join('\n  ');
+  return `[out:json][timeout:60];\n(\n  ${parts}\n);\nout center tags ${limit};`;
 }
 
 const isChainBrand = (tags) => {
@@ -65,8 +66,8 @@ export async function overpass(tagPairs, bbox, { signal, extra = {}, includeChai
       method: 'POST',
       kind: 'json',
       signal,
-      timeoutMs: 45000,
-      maxBytes: 8_000_000,
+      timeoutMs: 70000,
+      maxBytes: 20_000_000,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ data: query }).toString(),
     });

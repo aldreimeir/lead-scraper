@@ -1,5 +1,6 @@
 // Unit tests for the pure parts of the app: spam lint, sending rules, reply sorting, email
-// building, Sydney checks, contact extraction and lead scoring. No database or network needed.
+// building, Sydney checks, contact extraction, lead scoring and the lead finder's directory and
+// queue. No database or network needed.
 //   node --test test/unit.test.js
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,6 +23,12 @@ const text = await import('../src/utils/text.js');
 const crypto = await import('../src/crypto.js');
 const unsub = await import('../src/email/unsubscribe.js');
 const { DEFAULT_SETTINGS } = await import('../src/settings.js');
+const placesMap = await import('../src/scraper/places-map.js');
+const overture = await import('../src/scraper/sources/overture.js');
+const cacheRules = await import('../src/scraper/cache-rules.js');
+const { PriorityQueue, jobTimeoutMs } = await import('../src/scraper/pipeline.js');
+const { buildOverpassQuery } = await import('../src/scraper/sources/osm.js');
+const { VERTICALS } = await import('../src/scraper/taxonomy.js');
 
 const codes = (r) => r.issues.map((i) => i.code);
 const SENDING = { days: [1, 2, 3, 4, 5], start_time: '08:30', end_time: '17:00', timezone: 'Australia/Sydney' };
@@ -592,5 +599,154 @@ describe('send queue estimate', () => {
     const fri6pm = new Date('2026-12-11T07:00:00Z');
     assert.equal(policy.estimateFinish(5, s, { sentToday: 10, sendingDays: 0 }, fri6pm).date, '2026-12-14');
     assert.equal(policy.estimateFinish(0, s, {}, fri11am), null);
+  });
+});
+
+describe('Sydney business directory (Overture Maps places)', () => {
+  const row = (over = {}) => ({
+    id: 'p1',
+    names: { primary: 'Maison Test Atelier' },
+    websites: ['https://www.maisontestatelier.com.au/collections?ref=map'],
+    basic_category: 'designer_clothing',
+    taxonomy: { primary: 'designer_clothing', hierarchy: ['shopping', 'designer_clothing'], alternates: [] },
+    addresses: [{ freeform: '12 Oxford St', locality: 'Paddington', postcode: '2021', region: 'NSW', country: 'AU' }],
+    bbox: { xmin: 151.229, xmax: 151.229, ymin: -33.8847, ymax: -33.8847 },
+    operating_status: 'open',
+    confidence: 0.9,
+    brand: null,
+    ...over,
+  });
+
+  it('labels every category with a word the sector classifier knows', () => {
+    for (const [key, c] of Object.entries(placesMap.CATEGORY_MAP)) {
+      if (key === 'shopping') continue; // deliberately neutral: the website decides
+      const { scores } = score.classifyVertical(c.label);
+      for (const v of c.verticals) {
+        assert.ok(VERTICALS[v], `${key}: unknown sector ${v}`);
+        assert.ok(scores[v] >= 1, `${key}: "${c.label}" doesn't read as ${v}`);
+      }
+    }
+  });
+
+  it('maps categories, falling back to a specific parent but never to "shopping"', () => {
+    assert.deepEqual(placesMap.mapCategory({ primary: 'jewelry_store' }), { category: 'jewelry_store', label: 'Jewellery store', verticals: ['luxury'], weight: 22 });
+    const kimono = placesMap.mapCategory({ primary: 'kimono_store', hierarchy: ['shopping', 'fashion_and_apparel_store', 'clothing_store', 'kimono_store'] });
+    assert.deepEqual(kimono, { category: 'kimono_store', label: 'Kimono store (clothing store)', verticals: ['fashion'], weight: 10 });
+    assert.equal(placesMap.mapCategory({ primary: 'auto_parts_store', hierarchy: ['shopping', 'auto_parts_store'] }), null);
+    assert.equal(placesMap.mapCategory({ primary: 'cafe' }), null);
+    const withAlt = placesMap.mapCategory({ primary: 'home_goods_store', alternates: ['candle_store'] });
+    assert.deepEqual(withAlt.verticals.sort(), ['fragrance', 'luxury']);
+    assert.equal(withAlt.weight, 18);
+  });
+
+  it('turns a place into a directory record', () => {
+    const r = placesMap.placeToRecord(row());
+    assert.equal(r.domain, 'maisontestatelier.com.au');
+    assert.equal(r.website, 'https://www.maisontestatelier.com.au/');
+    assert.deepEqual(r.verticals, ['fashion']);
+    assert.equal(r.label, 'Designer clothing label');
+    assert.equal(r.suburb, 'Paddington');
+    assert.equal(r.postcode, '2021');
+    assert.equal(r.address, '12 Oxford St, Paddington, NSW, 2021');
+    assert.equal(r.chain, false);
+    // Category 30, close to the CBD, a premium postcode and a confident match all add up.
+    assert.ok(r.weight > 45 && r.weight < 52, `weight ${r.weight}`);
+    assert.ok(placesMap.placeToRecord(row({ addresses: [], bbox: { xmin: 150.95, xmax: 150.95, ymin: -33.75, ymax: -33.75 } })).weight < r.weight);
+  });
+
+  it('skips places that cannot be leads', () => {
+    assert.equal(placesMap.placeToRecord(row({ operating_status: 'permanently_closed' })), null);
+    assert.equal(placesMap.placeToRecord(row({ websites: ['https://instagram.com/maisontest'] })), null);
+    assert.equal(placesMap.placeToRecord(row({ websites: ['https://www.fresha.com/a/maison-test'] })), null);
+    assert.equal(placesMap.placeToRecord(row({ websites: ['https://www.kmart.com.au/store/12'] })), null);
+    assert.equal(placesMap.placeToRecord(row({ websites: [] })), null);
+    assert.equal(placesMap.placeToRecord(row({ taxonomy: { primary: 'cafe' }, basic_category: 'cafe' })), null);
+    assert.equal(placesMap.placeToRecord(row({ bbox: { xmin: 144.96, xmax: 144.96, ymin: -37.81, ymax: -37.81 } })), null);
+    assert.equal(placesMap.placeToRecord(row({ addresses: [{ locality: 'Wollongong', postcode: '2500' }] })), null);
+    // A social link first, then the real site: use the real site.
+    assert.equal(placesMap.placeToRecord(row({ websites: ['https://facebook.com/x', 'maisontest.com.au'] })).domain, 'maisontest.com.au');
+  });
+
+  it('keeps one record per website and tries chains last', () => {
+    const byDomain = new Map();
+    for (let i = 0; i < 7; i += 1) {
+      placesMap.mergeRecord(byDomain, placesMap.placeToRecord(row({ id: `c${i}`, websites: [`https://testchain.com.au/stores/${i}`], taxonomy: { primary: 'clothing_store' } })));
+    }
+    placesMap.mergeRecord(byDomain, placesMap.placeToRecord(row()));
+    placesMap.mergeRecord(byDomain, placesMap.placeToRecord(row({ names: { primary: 'Zimmermann' }, websites: ['https://www.zimmermann.com/'], brand: { wikidata: 'Q1', names: { primary: 'Zimmermann' } } })));
+    const recs = Object.fromEntries(placesMap.finishRecords(byDomain).map((r) => [r.domain, r]));
+    assert.equal(recs['testchain.com.au'].locations, 7);
+    assert.equal(recs['testchain.com.au'].chain, true);
+    assert.ok(recs['testchain.com.au'].weight < recs['maisontestatelier.com.au'].weight - 25);
+    assert.equal(recs['zimmermann.com'].chain, false, 'luxury houses are not chains');
+    assert.ok(recs['zimmermann.com'].weight > recs['maisontestatelier.com.au'].weight);
+  });
+
+  it('reads S3 listings and picks the row groups that cover Sydney', () => {
+    const xml = `<?xml version="1.0"?><ListBucketResult><Contents><Key>release/2026-11-18.0/theme=places/type=place/part-00013-a&amp;b.zstd.parquet</Key><LastModified>x</LastModified><Size>812345</Size></Contents>
+      <CommonPrefixes><Prefix>release/2026-10-21.0/</Prefix></CommonPrefixes><CommonPrefixes><Prefix>release/2026-11-18.0/</Prefix></CommonPrefixes>
+      <NextContinuationToken>tok&amp;en</NextContinuationToken></ListBucketResult>`;
+    const l = overture.parseListing(xml);
+    assert.deepEqual(l.files, [{ key: 'release/2026-11-18.0/theme=places/type=place/part-00013-a&b.zstd.parquet', size: 812345 }]);
+    assert.deepEqual(l.prefixes, ['release/2026-10-21.0/', 'release/2026-11-18.0/']);
+    assert.equal(l.next, 'tok&en');
+
+    const col = (path, min, max) => ({ meta_data: { path_in_schema: path.split('.'), statistics: { min_value: min, max_value: max } } });
+    const group = (n, x0, x1, y0, y1) => ({ num_rows: BigInt(n), columns: [col('id', 'a', 'z'), col('bbox.xmin', x0, x1), col('bbox.xmax', x0, x1), col('bbox.ymin', y0, y1), col('bbox.ymax', y0, y1)] });
+    const md = { row_groups: [group(10, 144.9, 145.1, -37.9, -37.7), group(20, 151.0, 151.3, -33.95, -33.8), group(5, 150.0, 150.7, -34.5, -34.0)] };
+    assert.deepEqual(overture.rowGroupsInBbox(md, sydney.GREATER_SYDNEY_BBOX), [{ rowStart: 10, rowEnd: 30 }, { rowStart: 30, rowEnd: 35 }]);
+    assert.throws(() => overture.rowGroupsInBbox({ row_groups: [{ num_rows: 3, columns: [col('id', 'a', 'z')] }] }, sydney.GREATER_SYDNEY_BBOX), /statistics/);
+  });
+});
+
+describe('lead finder queue and repeat searches', () => {
+  it('serves the highest priority first, in arrival order within a priority', () => {
+    const q = new PriorityQueue();
+    const order = [['a', 50], ['b', 80], ['c', 50], ['d', 99, true], ['e', 80, true], ['f', 10]];
+    for (const [name, priority, bulk] of order) q.push({ name, priority, bulk });
+    assert.equal(q.size, 6);
+    assert.equal(q.bulk, 2);
+    const out = [];
+    while (q.size) out.push(q.shift().name);
+    assert.deepEqual(out, ['d', 'b', 'e', 'a', 'c', 'f']);
+    assert.equal(q.bulk, 0);
+    assert.equal(q.shift(), undefined);
+    const big = new PriorityQueue();
+    for (let i = 0; i < 5000; i += 1) big.push({ priority: (i * 7919) % 1000 });
+    let prev = Infinity;
+    while (big.size) { const p = big.shift().priority; assert.ok(p <= prev); prev = p; }
+  });
+
+  it('gives big searches more time', () => {
+    assert.equal(jobTimeoutMs(50), 25 * 60000);
+    assert.equal(jobTimeoutMs(500), 45 * 60000);
+  });
+
+  it('skips sites rejected recently only while the reason still applies', () => {
+    const now = Date.parse('2026-12-11T00:00:00Z');
+    const at = (days) => new Date(now - days * 86400000).toISOString();
+    const job = { verticals: ['fashion'], lead_types: [], min_score: 40, require_email: true, strict_hq: false };
+    const applies = (reason, data, days = 1, j = job) => cacheRules.rejectStillApplies({ reason, data, crawled_at: at(days) }, j, now);
+    assert.equal(applies('not_sydney', {}), true);
+    assert.equal(applies('not_sydney', {}, 31), false, 'expired');
+    assert.equal(applies('unreachable', {}, 2), true);
+    assert.equal(applies('unreachable', {}, 4), false);
+    assert.equal(applies('busy', {}), false, 'never remembered');
+    assert.equal(applies('off_vertical', { verticals: ['fashion', 'beauty'] }), true);
+    assert.equal(applies('off_vertical', { verticals: ['beauty'] }), false, 'a different sector gets a fresh look');
+    assert.equal(applies('off_type', { leadType: 'concept_store' }, 1, { ...job, lead_types: ['indie_brand'] }), true);
+    assert.equal(applies('off_type', { leadType: 'concept_store' }, 1, { ...job, lead_types: [] }), false);
+    assert.equal(applies('low_score', { score: 30 }), true);
+    assert.equal(applies('low_score', { score: 30 }, 1, { ...job, min_score: 20 }), false, 'a lower bar re-checks it');
+    assert.equal(applies('not_sydney_hq', {}), false);
+    assert.equal(applies('not_sydney_hq', {}, 1, { ...job, strict_hq: true }), true);
+    assert.equal(applies('no_email', {}), true);
+    assert.equal(applies('no_email', {}, 1, { ...job, require_email: false }), false);
+  });
+
+  it('asks OpenStreetMap only for places with a website', () => {
+    const q = buildOverpassQuery([['shop', 'clothes']], sydney.GREATER_SYDNEY_BBOX);
+    assert.match(q, /nwr\["shop"="clothes"\]\["name"\]\[~"\^\(website\|contact:website\|url\)\$"~"\."\]\(-34\.12,150\.6,-33\.55,151\.35\);/);
+    assert.match(q, /out center tags 3000;/);
   });
 });

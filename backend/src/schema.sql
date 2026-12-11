@@ -266,3 +266,38 @@ ALTER TABLE campaign_steps ADD COLUMN IF NOT EXISTS builder JSONB;
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'campaign'; -- campaign | outreach
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS template_id INTEGER;
 CREATE INDEX IF NOT EXISTS idx_messages_rfc ON messages(rfc_message_id) WHERE rfc_message_id IS NOT NULL;
+
+-- The Sydney business directory: places with a website from Overture Maps' open data, one row per
+-- website domain, rebuilt when a new monthly release is out. Searches draw fresh candidates from it.
+-- (No emails or phone numbers are stored here; contact details come from each brand's own site.)
+CREATE TABLE IF NOT EXISTS place_index (
+  domain TEXT PRIMARY KEY,
+  place_id TEXT,
+  name TEXT NOT NULL,
+  website TEXT NOT NULL,
+  category TEXT,
+  label TEXT,
+  verticals TEXT[] NOT NULL DEFAULT '{}',
+  weight REAL NOT NULL DEFAULT 0,
+  chain BOOLEAN NOT NULL DEFAULT FALSE,
+  locations INTEGER NOT NULL DEFAULT 1,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  address TEXT,
+  suburb TEXT,
+  postcode TEXT,
+  confidence REAL
+);
+CREATE INDEX IF NOT EXISTS idx_place_index_verticals ON place_index USING GIN (verticals);
+CREATE INDEX IF NOT EXISTS idx_domain_cache_rejected ON domain_cache(crawled_at) WHERE outcome = 'rejected';
+
+-- One-time: searches saved with a hand-picked list of sources before the business directory existed
+-- (re-runs and schedules) use the directory too.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM settings WHERE key = 'state:migration:directory_source') THEN
+    UPDATE scrape_jobs SET sources = array_append(sources, 'overture')
+      WHERE cardinality(sources) > 0 AND NOT ('overture' = ANY(sources));
+    INSERT INTO settings (key, value) VALUES ('state:migration:directory_source', 'true'::jsonb);
+  END IF;
+END $$;

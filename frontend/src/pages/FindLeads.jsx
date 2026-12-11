@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { del, patch, post } from '../api.js';
 import { useApi, useLocalStorage, usePoll } from '../hooks.js';
@@ -36,6 +36,7 @@ const DEFAULT_FORM = {
   keywords: '',
   seed_urls: '',
   sources: [],
+  sources_v: 2,
   schedule: '',
 };
 
@@ -51,6 +52,12 @@ function SearchForm({ options, onStarted }) {
   const [advanced, setAdvanced] = useState(false);
   const [busy, run] = useAction();
   const set = (patchObj) => setForm((f) => ({ ...f, ...patchObj }));
+  // Source lists picked before the business directory existed get it switched on.
+  useEffect(() => {
+    if ((form.sources_v || 1) < 2) {
+      set({ sources_v: 2, sources: form.sources.length && !form.sources.includes('overture') ? [...form.sources, 'overture'] : form.sources });
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const sources = options.sources;
   const missingKeys = sources.filter((s) => s.needsKey && !s.available);
   const civicOnly = form.verticals.length === 1 && form.verticals[0] === 'gov_civic';
@@ -131,9 +138,9 @@ function SearchForm({ options, onStarted }) {
         </div>
 
         <div className="filter-section grid gap-6 sm:grid-cols-2">
-          <Field label={`How many leads · ${form.target_count}`} hint="The search stops when it reaches this many verified leads.">
+          <Field label={`How many leads · ${form.target_count}`} hint="Up to 500. The search stops when it reaches this many verified leads.">
             <div className="flex items-center gap-4 pt-1">
-              <Range min={10} max={300} step={10} value={Math.min(300, form.target_count)} onChange={(v) => set({ target_count: v })} className="flex-1" />
+              <Range min={10} max={500} step={10} value={Math.min(500, form.target_count)} onChange={(v) => set({ target_count: v })} className="flex-1" />
               <Input type="number" min="1" max="500" value={form.target_count} onChange={(e) => set({ target_count: Math.min(500, Number(e.target.value) || 1) })} className="w-20 text-center" aria-label="Number of leads" />
             </div>
           </Field>
@@ -193,9 +200,9 @@ function SearchForm({ options, onStarted }) {
         </div>
 
         {missingKeys.length > 0 && (
-          <Callout tone="signal" title="Get more (and better) leads with a search key">
-            Free sources (OpenStreetMap, DuckDuckGo, Sydney editorial, the curated list) work out of the box. Adding {missingKeys.map((s) => s.needsKey).join(' or ')} unlocks Google Maps and
-            Google web search coverage. See <Link to="/settings/sources" className="link">Settings → Data sources</Link>.
+          <Callout tone="signal" title="Optional: add a search key for even more">
+            The free sources work out of the box, led by the Sydney business directory ({options.directory?.count ? `${n(options.directory.count)} Sydney websites` : 'it downloads on the first search'}).
+            Adding {missingKeys.map((s) => s.needsKey).join(' or ')} adds Google Maps and Google web search on top. See <Link to="/settings/sources" className="link">Settings → Data sources</Link>.
           </Callout>
         )}
         {civicOnly && form.require_email && (
@@ -206,8 +213,13 @@ function SearchForm({ options, onStarted }) {
   );
 }
 
+const SOURCE_NAME = {
+  overture: 'Sydney business directory', google_places: 'Google Places', serpapi: 'Google (SerpAPI)', serpapi_maps: 'Google Maps (SerpAPI)', brave: 'Brave Search',
+  osm: 'OpenStreetMap', editorial: 'Sydney editorial', starter: 'Curated list', duckduckgo: 'DuckDuckGo', manual: 'Added by you',
+};
+
 const HOW = [
-  ['Discover', 'Google Maps and web search (with a key), DuckDuckGo, OpenStreetMap, Sydney editorial like Broadsheet, and a curated list of Sydney labels and institutions.'],
+  ['Discover', 'The Sydney business directory (about 17,000 Sydney shops, studios and institutions with a website, from Overture Maps’ open data), Google Maps and web search (with a key), OpenStreetMap, Sydney editorial like Broadsheet, and a curated list of Sydney labels. Each search starts with the places you haven’t tried yet, best first.'],
   ['Visit each website', 'Contact, about, team, press and stockist pages are read in parallel, so a site takes about two seconds. Busy sites are backed off, not hammered.'],
   ['Verify Sydney', 'Addresses, “designed in Sydney” statements, store locators and 02 numbers. Interstate and overseas brands without a Sydney base are dropped.'],
   ['Pick the best inbox', 'Named people, marketing and PR first, then hello@ and info@. No-reply, privacy and support inboxes are skipped, and so are sites that ask not to be emailed.'],
@@ -276,10 +288,10 @@ function JobDetail({ jobId, running, options }) {
             <div className="cap mb-2">Sources</div>
             <div className="well">
               <table>
-                <thead><tr><th>Source</th><th>Found</th><th>New</th><th>Leads</th></tr></thead>
+                <thead><tr><th>Source</th><th>Found</th><th>New</th><th>Checked</th><th>Leads</th></tr></thead>
                 <tbody>
                   {sourceStats.map(([k, s]) => (
-                    <tr key={k}><td className="capitalize">{k.replace(/_/g, ' ')}</td><td className="num">{n(s.found)}</td><td className="num">{n(s.new)}</td><td className="num">{n(s.qualified)}</td></tr>
+                    <tr key={k}><td>{SOURCE_NAME[k] || options.sources?.find((x) => x.key === k)?.label || k.replace(/_/g, ' ')}</td><td className="num">{n(s.found)}</td><td className="num">{n(s.new)}</td><td className="num">{s.checked == null ? '—' : n(s.checked)}</td><td className="num">{n(s.qualified)}</td></tr>
                   ))}
                 </tbody>
               </table>

@@ -4,11 +4,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startMockGoogle } from './helpers/mockGoogle.js';
+import { startMockS3 } from './helpers/mockS3.js';
 
 const DB = process.env.TEST_DATABASE_URL;
 const skip = !DB || !/test/i.test(DB) ? 'set TEST_DATABASE_URL to a throwaway Postgres database (name containing "test")' : false;
 
 let mock;
+let s3;
 let server;
 let base;
 let mods;
@@ -43,7 +45,9 @@ const header = (msg, name) => msg.headers.find((h) => h.name.toLowerCase() === n
 before(async () => {
   if (skip) return;
   mock = await startMockGoogle();
+  s3 = await startMockS3();
   Object.assign(process.env, {
+    OVERTURE_BASE: s3.base,
     DATABASE_URL: DB,
     AUTH_USER: 'studio',
     AUTH_PASSWORD: 'correct horse battery',
@@ -78,6 +82,7 @@ after(async () => {
   if (skip) return;
   server?.close();
   await mock?.close();
+  await s3?.close();
   await mods?.db.pool.end();
 });
 
@@ -640,4 +645,70 @@ test('Outreach: designed email is multipart and safe; follow-ups wait for a fres
 
 after(async () => {
   await smtp?.close();
+});
+
+test('Sydney business directory: built from the open map data, fresh places for every search', { skip }, async () => {
+  const dir = await import('../src/scraper/directory.js');
+  const built = await dir.ensureDirectory({ wait: true, log: () => {} });
+  assert.equal(built.ready, true, JSON.stringify(built));
+  assert.equal(built.release, s3.latest, 'the newest numbered release, not a beta');
+  const rows = Object.fromEntries((await mods.db.query('SELECT * FROM place_index')).rows.map((r) => [r.domain, r]));
+  // Closed, social-only, mass-market, off-sector and out-of-Sydney places are left out.
+  assert.deepEqual(Object.keys(rows).sort(), [
+    'harbourtestjewellery.com.au', 'kimonotesthouse.com.au', 'maisontestatelier.com.au', 'testcandlestudio.com.au',
+    'testchainstore.com.au', 'testmuseum.org.au', 'testsurfco.com.au', 'zimmermann.com',
+  ]);
+  assert.equal(rows['maisontestatelier.com.au'].website, 'https://www.maisontestatelier.com.au/');
+  assert.equal(rows['maisontestatelier.com.au'].suburb, 'Paddington');
+  assert.deepEqual(rows['testcandlestudio.com.au'].verticals.sort(), ['fragrance', 'luxury']);
+  assert.equal(rows['testchainstore.com.au'].locations, 7);
+  assert.equal(rows['testchainstore.com.au'].chain, true);
+  assert.equal(rows['zimmermann.com'].chain, false);
+  // Only the Sydney row groups were downloaded: the Melbourne-only file was skipped after its footer.
+  const fetchedBefore = s3.state.rangeRequests;
+  assert.equal((await dir.ensureDirectory({ log: () => {} })).ready, true);
+  assert.equal(s3.state.rangeRequests, fetchedBefore, 'a ready directory is not downloaded again');
+
+  const opts = await api('GET', '/api/scrape/options');
+  assert.equal(opts.data.directory.count, 8);
+  assert.equal(opts.data.maxTarget, 500);
+  assert.ok(opts.data.sources.find((s) => s.key === 'overture' && s.available && s.defaultOn));
+
+  // Best first (the luxury house, then the designer label), chains last; leads you have are skipped.
+  const { candidates, skipped } = await dir.directoryCandidates(
+    { verticals: ['fashion'], areas: [], lead_types: [] },
+    { exclude: (d) => (d === 'kimonotesthouse.com.au' ? 'duplicate' : null) },
+  );
+  // (A chain is listed under its location nearest the CBD.)
+  assert.deepEqual(candidates.map((c) => c.name), ['Zimmermann', 'Maison Test Atelier', 'Test Chain Store 5']);
+  assert.deepEqual(skipped, { duplicate: 1 });
+  const c = candidates[1];
+  assert.equal(c.source, 'overture');
+  assert.equal(c.vertical, 'fashion');
+  assert.equal(c.maps.inSydney, true);
+  assert.equal(c.maps.category, 'Designer clothing label');
+  assert.ok(candidates[0].priority > c.priority && c.priority > candidates[2].priority);
+  const beaches = await dir.directoryCandidates({ verticals: ['outdoor', 'fashion'], areas: ['northern_beaches'] });
+  assert.deepEqual(beaches.candidates.map((x) => x.name), ['Test Surf Co']);
+
+  // A search crawls the directory's places (unreachable here), then the next search skips them.
+  await mods.db.query(`UPDATE place_index SET website = 'http://' || replace(domain, '.', '-') || '.invalid/'`);
+  const { runScrapeJob } = await import('../src/scraper/pipeline.js');
+  const newJob = () => mods.db.one(`INSERT INTO scrape_jobs (verticals, sources, target_count, min_score, status) VALUES ('{fashion}', '{overture}', 5, 40, 'running') RETURNING *`);
+  const first = await runScrapeJob(await newJob());
+  assert.equal(first.status, 'done');
+  assert.equal(first.crawled, 4);
+  assert.equal(first.qualified, 0);
+  const j1 = await mods.db.one('SELECT * FROM scrape_jobs ORDER BY id DESC LIMIT 1');
+  assert.equal(j1.source_stats.overture.found, 4);
+  assert.equal(j1.source_stats.overture.checked, 4);
+  assert.equal(j1.reject_stats.unreachable, 4);
+  assert.ok(j1.log.some((l) => /Sydney business directory: 4 places to check/.test(l.msg)), JSON.stringify(j1.log));
+  assert.match(j1.stage, /no more places to check/);
+
+  const second = await runScrapeJob(await newJob());
+  assert.equal(second.crawled, 0, 'recently checked sites are not crawled again');
+  const j2 = await mods.db.one('SELECT * FROM scrape_jobs ORDER BY id DESC LIMIT 1');
+  assert.equal(j2.reject_stats.seen_recently, 4);
+  assert.ok(j2.log.some((l) => /4 were checked recently/.test(l.msg)), JSON.stringify(j2.log));
 });

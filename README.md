@@ -47,10 +47,16 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 - **Quality score (0–100)** with reasons you can read: published email and its role, Sydney evidence,
   price point (from the brand's own product data), luxury or premium language, Instagram, Google
   rating. Discount and mass-market sites are rejected, and so are sites outside the chosen sectors.
-- **Fast.** 12 websites are read at once (2 per host), with 9-second timeouts, at most 8 pages per
-  site, and a 30-day cache so repeat searches don't re-crawl. Sources are queried in parallel, and the crawl
-  stops early on a site once a good contact is found. Progress, a live log and the reasons sites were
-  skipped are shown as it runs.
+- **Fresh leads on every search.** The Sydney business directory (about 17,000 Sydney shops, studios
+  and institutions with a website in these sectors, from Overture Maps' open data) gives every search a
+  deep pool to draw from, best prospects first. Places already in your leads are skipped, and so are sites
+  checked recently for a reason that still applies (no email: 3 weeks; not in Sydney: a month; a different
+  sector: only while you search the same sectors; below your quality bar: only while the bar is as high).
+  When everything a search can reach has been checked, it says so and suggests how to widen it.
+- **Fast, up to 500 leads a search.** 24 websites are read at once (2 per host), with 9-second timeouts and
+  at most 8 pages per site. Sources are queried in parallel, and the crawl stops early on a site once a good
+  contact is found. Big searches get more time (45 minutes for 500). Progress, a live log, each source's
+  numbers and the reasons sites were skipped are shown as it runs.
 - **Polite.** A site that answers "too many requests" is paused (honouring its Retry-After) and asked
   once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
 - **Spam Act aware.** Sites that say they don't want unsolicited email are skipped automatically.
@@ -330,17 +336,23 @@ spam-complaint rate and domain reputation once you're sending regularly.
 
 ## Data sources
 
-Free sources work with no setup. Each search key adds a source and finds noticeably more brands.
+Free sources work with no setup, led by the Sydney business directory. Each search key adds another source.
 
 | Source | Key | Notes |
 |---|---|---|
+| **Sydney business directory** | none | Every Greater Sydney place with a website in Overture Maps' open places data, filtered to these sectors (fashion boutiques, jewellers, cosmetics and fragrance stores, homewares, outdoor and surf stores, audio and camera stores, museums, galleries, councils and more): about 17,000 websites. Downloaded on the first search (about a minute, ~60 MB) and refreshed when Overture publishes a new monthly release. Settings → Data sources shows its size and has a **Refresh now** button |
 | Curated Sydney list | none | Hand-picked Sydney brands, stockists and cultural institutions. Each one is still verified by reading its site |
 | Sydney editorial | none | Brand round-ups from Sydney fashion, beauty and lifestyle publications |
-| OpenStreetMap | none | Shops and venues tagged inside Greater Sydney |
+| OpenStreetMap | none | Shops and venues with a website inside Greater Sydney |
 | DuckDuckGo | none | Free web search fallback. Often rate-limited, so treat it as a bonus |
 | **Google Places** | `GOOGLE_MAPS_API_KEY` | Best for stores, showrooms and institutions. In the same Google Cloud project, enable **Places API (New)**, create an API key (**APIs & Services → Credentials**) and restrict it to Places API (New). Needs billing on the project; Google includes a monthly free allowance. |
 | **SerpAPI** | `SERPAPI_KEY` | Google Maps and Google web results. [serpapi.com](https://serpapi.com) |
 | **Brave Search** | `BRAVE_SEARCH_API_KEY` | Independent web index, good for indie labels. [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) |
+
+Business directory data © Overture Maps Foundation and contributors, under CDLA-Permissive-2.0, Apache-2.0 and
+CC0 ([overturemaps.org](https://overturemaps.org)). Only names, websites, categories and locations are kept from
+it, in the app's own database; contact details always come from each brand's own website. The data isn't stored
+in this repository.
 
 Keys are read from the server's environment, so they never pass through the browser. Settings → Data sources
 shows which are active. You can also add domains you never want to contact (existing clients, competitors),
@@ -391,7 +403,9 @@ They cover: both connect flows refusing a wrong account (and a bad app password 
 single-part email from hello@; one email per tick with unsubscribe headers; Send to N leads queuing with the
 reasons leads were skipped; follow-ups threading with the real Message-ID and waiting for a fresh inbox;
 replies read over IMAP stopping follow-ups; bounces suppressing addresses; Builder emails being multipart and
-escaped; cancelling; one-click unsubscribe; and holding (not failing) when Gmail's daily limit is hit.
+escaped; cancelling; one-click unsubscribe; holding (not failing) when Gmail's daily limit is hit; and the
+Sydney business directory being built from a stand-in for Overture's bucket (only the Sydney part downloaded),
+then a search crawling its places and the next search skipping the ones just checked.
 
 ---
 
@@ -409,8 +423,12 @@ escaped; cancelling; one-click unsubscribe; and holding (not failing) when Gmail
 | `GOOGLE_MAPS_API_KEY` | no | Google Places (New) lead source |
 | `SERPAPI_KEY` | no | SerpAPI lead source |
 | `BRAVE_SEARCH_API_KEY` | no | Brave Search lead source |
-| `SCRAPER_CONCURRENCY` | no | Websites checked at once. Default 12, max 32 |
+| `SCRAPER_CONCURRENCY` | no | Websites checked at once. Default 24, max 48 |
 | `SCRAPER_MAX_PAGES` / `SCRAPER_TIMEOUT_MS` / `SCRAPER_CACHE_DAYS` | no | Crawl depth, timeout, cache |
+| `SCRAPER_JOB_TIMEOUT_MIN` | no | Longest a search may run. Default 25 minutes; bigger targets get more (45 for 500) |
+| `OVERTURE_RELEASE` | no | Pin the business directory to one Overture release (e.g. `2026-11-18.0`). Default: the newest |
+| `DIRECTORY_DISABLED` | no | `true` switches the Sydney business directory off |
+| `DIRECTORY_REFRESH_DAYS` | no | How often to check for a new Overture release. Default 7 |
 | `SENDER_TICK_MS` / `INBOX_SYNC_MS` | no | Sender and inbox-check intervals |
 | `DISABLE_WORKERS` | no | `true` turns off the background loops (read-only copy) |
 

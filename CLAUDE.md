@@ -24,6 +24,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 
 - `backend/`: Express 5 API on Node 22 (ESM) and Postgres. `src/schema.sql` is applied by `src/migrate.js`
   on every start. Lead finder in `src/scraper/`, sending, inbox sync and spam checks in `src/email/`.
+  The finder's main free source is the Sydney business directory (`src/scraper/directory.js`): the Sydney part
+  of Overture Maps' open places data, downloaded at runtime in a small child process into the `place_index`
+  table, mapped onto our sectors by `places-map.js`.
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
@@ -48,3 +51,5 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 - Keep the Spam Act safeguards: an opt-out in every email, honoured at once, and no emailing sites that ask
   not to be contacted.
 - Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.
+- Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
+  or phone numbers. Contact details come only from each brand's own website.

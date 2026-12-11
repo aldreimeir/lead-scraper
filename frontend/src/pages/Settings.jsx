@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { del, post, put, qs } from '../api.js';
-import { useApi, useDebounced } from '../hooks.js';
+import { useApi, useDebounced, usePoll } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import {
   Badge, Button, Callout, Card, Chip, ErrorNote, Field, Input, Led, Loading, Select, Status, Tabs, Textarea, Toggle,
   useAction, useReducedMotion, useTheme,
 } from '../components/ui.jsx';
 import { IconSearch } from '../components/Icons.jsx';
-import { fmtDate } from '../format.js';
+import { fmtDate, n, timeAgo } from '../format.js';
 
 // The email connection lives in Outreach → Settings (RawLeads' layout); /settings/email redirects there.
 const TABS = [
@@ -257,6 +257,38 @@ const KEY_HELP = {
   BRAVE_SEARCH_API_KEY: { steps: 'Sign up at api-dashboard.search.brave.com, subscribe to a Search plan, create a key and add it to your hosting variables.', link: 'https://api-dashboard.search.brave.com' },
 };
 
+// The Sydney business directory (Overture Maps): size, release, and a manual refresh.
+function DirectoryStatus() {
+  const { data, reload } = useApi('/scrape/directory');
+  const [busy, run] = useAction();
+  const d = data?.directory;
+  usePoll(() => reload({ quiet: true }), 3000, Boolean(d?.building));
+  if (!d) return null;
+  const refresh = () => run('refresh', async () => {
+    await post('/scrape/directory/refresh', {});
+    await reload({ quiet: true });
+  }, { success: 'Downloading the latest directory. It takes about a minute.' });
+  return (
+    <div className="well mt-4">
+      <div className="jrow !block !px-4 !py-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-semibold text-cream-100">
+            <Led tone={d.building ? 'run' : d.count ? 'done' : 'idle'} /> <span className="truncate">Sydney business directory</span>
+          </span>
+          {d.enabled && <Button variant="key" onClick={refresh} loading={busy === 'refresh'} disabled={d.building}>{d.building ? 'Downloading…' : 'Refresh now'}</Button>}
+        </div>
+        <p className="sub mt-2 pl-[22px]">
+          {!d.enabled && 'Switched off on this server (DIRECTORY_DISABLED).'}
+          {d.enabled && d.count > 0 && `${n(d.count)} Sydney shops, studios and institutions with a website, from Overture Maps (${d.release}), updated ${timeAgo(d.builtAt)}. Searches start with the ones you haven’t tried yet. Checks for a new monthly release every week.`}
+          {d.enabled && !d.count && (d.building ? 'Downloading now (about a minute)…' : 'Downloads automatically on the first search (about a minute, once).')}
+        </p>
+        {d.enabled && d.error && <p className="fhint mt-1 pl-[22px] text-signal">Last download failed: {d.error}{d.count ? '. The current directory is still in use.' : ''}</p>}
+        <p className="fhint mt-1 pl-[22px]">Data © Overture Maps Foundation and contributors (CDLA-Permissive-2.0, Apache-2.0, CC0). No emails or phone numbers are taken from it: contact details come from each brand’s own website.</p>
+      </div>
+    </div>
+  );
+}
+
 function SourceSettings({ settings, meta, onSaved }) {
   const { form, set, dirty, save, saving, reset } = useSection(settings, 'scraper', onSaved);
   const [blocked, setBlocked] = useState((settings.scraper.blocked_domains || []).join('\n'));
@@ -270,7 +302,7 @@ function SourceSettings({ settings, meta, onSaved }) {
     <div className="grid gap-6 lg:grid-cols-2">
       <Card
         title="Where leads come from"
-        subtitle="Free sources work without setup. Search keys add Google Maps and web coverage, which finds far more brands."
+        subtitle="Free sources work without setup, led by the Sydney business directory. Search keys add Google Maps and web search on top."
         actions={<span className="leads-count">{ready} / {meta.sources.length} ready</span>}
       >
         <div className="well">
@@ -288,6 +320,7 @@ function SourceSettings({ settings, meta, onSaved }) {
             </div>
           ))}
         </div>
+        <DirectoryStatus />
         <p className="fhint mt-3">Keys are read from the server’s environment variables, so they never pass through the browser. Restart the app after adding one.</p>
       </Card>
       <Card

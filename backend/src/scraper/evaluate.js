@@ -10,10 +10,12 @@ import { cleanCompanyName } from '../utils/text.js';
 const CONCEPT_TEXT_RE = /\b(concept store|multi-?brand|curated (selection|edit|mix) of|brands we (stock|carry)|our brands|designers we stock|stockist of|independent designers from|shop by designer|shop by brand)\b/i;
 
 export class Rejection extends Error {
-  constructor(reason, detail) {
+  // `data` is remembered with the rejection so later searches can tell whether it still applies.
+  constructor(reason, detail, data = null) {
     super(detail || reason);
     this.reason = reason;
     this.detail = detail || null;
+    this.data = data;
   }
 }
 
@@ -38,7 +40,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
 
   const text = `${crawl.classifyText} ${candidate.maps?.category || ''} ${candidate.category || ''}`;
   const name = cleanCompanyName(
-    (['google_places', 'serpapi_maps', 'osm', 'starter'].includes(candidate.source) && candidate.name) || crawl.name || candidate.name || domain,
+    (['google_places', 'serpapi_maps', 'osm', 'overture', 'starter'].includes(candidate.source) && candidate.name) || crawl.name || candidate.name || domain,
   );
 
   // ---- Vertical: what the site is actually about (the search that found it is only a hint).
@@ -48,11 +50,11 @@ export async function evaluateCrawl(candidate, crawl, opts) {
   const allowed = job.verticals?.length ? job.verticals : Object.keys(VERTICALS);
   if (!allowed.includes(vertical)) {
     const alt = allowed.filter((v) => raw(v) >= 1).sort((a, b) => raw(b) - raw(a))[0];
-    if (!alt) throw new Rejection('off_vertical', `looks like ${VERTICALS[vertical]?.label || 'something else'}`);
+    if (!alt) throw new Rejection('off_vertical', `looks like ${VERTICALS[vertical]?.label || 'something else'}`, { verticals: allowed });
     vertical = alt;
   }
   if (raw(vertical) < 1 && !candidate.seededSydney && candidate.source !== 'manual') {
-    throw new Rejection('off_vertical', 'no sign of the selected sectors on the site');
+    throw new Rejection('off_vertical', 'no sign of the selected sectors on the site', { verticals: allowed });
   }
 
   // ---- Luxury / mass-market positioning
@@ -85,7 +87,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
   const leadType = leadTypeFor({ vertical, domain: crawl.domain, name, crawl, candidate, text });
   if (job.lead_types?.length && !job.lead_types.includes(leadType)) {
     // Civic organisations come from the Government & civic sector; don't drop them for a type filter.
-    if (!(leadType === 'civic' && allowed.includes('gov_civic'))) throw new Rejection('off_type', `classified as ${leadType.replace('_', ' ')}`);
+    if (!(leadType === 'civic' && allowed.includes('gov_civic'))) throw new Rejection('off_type', `classified as ${leadType.replace('_', ' ')}`, { leadType });
   }
 
   // ---- Spam Act: published "no unsolicited email" notices withdraw inferred consent.
@@ -131,7 +133,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     noSolicit: Boolean(crawl.noSolicit),
     keyPerson: crawl.people?.[0] || null,
   });
-  if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`);
+  if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`, { score: scored.score });
 
   const phone = maps?.phone || crawl.phones.find((p) => /^\(02\)/.test(p)) || crawl.phones[0] || null;
   const hqAddress = crawl.structuredAddresses?.[0] || crawl.textAddresses?.[0] || null;
