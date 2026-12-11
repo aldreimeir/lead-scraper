@@ -60,12 +60,17 @@ textarea { line-height: 1.6; resize: vertical; }
 .lamp .label { font-size: .56rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--cream-300); }
 .lamp .val { font-size: .62rem; font-weight: 700; color: var(--cream-500); font-variant-numeric: tabular-nums; }
 .lamp:hover .label { color: var(--text); }
+.leads-count { white-space: nowrap; }
 .navkey .key-badge { position: absolute; top: -7px; right: -7px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px;
   display: grid; place-items: center; font-size: 10px; font-weight: 800; letter-spacing: 0; line-height: 1; z-index: 2; }
 .navkey .key-led { position: absolute; top: 8px; right: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--signal-glow);
   box-shadow: 0 0 6px 1px rgba(232,118,52,.85); animation: pulse 1.4s ease-in-out infinite; }
-@media (max-width: 1400px) { .user-email-chip { display: none; } }
-@media (max-width: 1240px) { .lamp .label, .lamp .val { display: none; } .lamp { padding: 0 11px; } }
+/* The reference centres the nav tray absolutely; with the lamps on the right it would run into them,
+   so it sits in the flow instead, centred in the space between the brand plate and the right cluster. */
+.keytray.nav-tray { position: static; left: auto; transform: none; margin: 0 auto; }
+.topbar-right { flex-shrink: 0; }
+@media (max-width: 1480px) { .user-email-chip { display: none; } }
+@media (max-width: 1320px) { .lamp .label, .lamp .val { display: none; } .lamp { padding: 0 11px; } }
 @media (max-width: 1100px) {
   .topbar { flex-wrap: wrap; row-gap: 10px; }
   .keytray.nav-tray { position: static; left: auto; transform: none; order: 3; width: 100%; justify-content: center; margin-top: 2px; }

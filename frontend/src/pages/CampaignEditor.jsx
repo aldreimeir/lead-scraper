@@ -335,7 +335,7 @@ export default function CampaignEditor() {
     <>
       <div className="trail cap"><Link to="/campaigns">← Campaigns</Link></div>
       <div className="section-head !mb-2 !flex-nowrap max-lg:!flex-wrap">
-        <div className="flex min-w-0 flex-1 items-center gap-4">
+        <div className="flex min-w-0 flex-1 items-center gap-4 max-lg:basis-full">
           <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className="title-input" aria-label="Campaign name" />
           <Status tone={TONE[c.status]} className="shrink-0">{LABEL[c.status] || c.status}</Status>
         </div>
