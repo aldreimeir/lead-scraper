@@ -1,0 +1,39 @@
+# Notes for Claude
+
+Human Studios Outreach finds high-end brands and institutions that can be met in Sydney, and emails them in
+plain text from hello@humanstudios.co through Google Workspace Gmail. README.md covers the features, the
+Railway deploy and the Gmail walkthrough.
+
+## Standing instruction from the owner: ship every change
+
+The owner doesn't want to do anything by hand to see a change live. When you've made a change they asked for:
+
+1. Check it: `cd backend && npm test` (unit tests; the end-to-end tests also run when `TEST_DATABASE_URL`
+   points at a throwaway Postgres database whose name contains "test"), and `cd frontend && npm run build`.
+2. Commit and push to your session's `claude/...` branch. You don't need to ask first, and no pull request
+   is needed.
+
+The rest is automatic (`.github/workflows/ci.yml`). GitHub Actions runs the full test suite and builds the
+dashboard. When that passes on a `claude/*` branch, `main` moves to the tested commit (or the branch is
+merged, if `main` has moved on). Railway deploys `main`, so the live site updates a few minutes after the push.
+
+If the release fails (failing tests, or a merge conflict with `main`), the site keeps running the previous
+version. Fix it on your branch and push again. For a conflict, merge `origin/main` into your branch first.
+
+## Layout
+
+- `backend/`: Express 5 API on Node 22 (ESM) and Postgres. `src/schema.sql` is applied by `src/migrate.js`
+  on every start. Lead finder in `src/scraper/`, sending, inbox sync and spam checks in `src/email/`.
+  In production it also serves `frontend/dist`.
+- `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`.
+- Tests: `backend/test/unit.test.js` (no database) and `backend/test/integration.test.js` (fakes Google's
+  OAuth and Gmail APIs).
+
+## Things to keep true
+
+- Leads must be meetable in Sydney.
+- Email goes out from hello@humanstudios.co only, in plain text by default. Don't add open or click
+  tracking, images or link shorteners: they push cold email into Promotions or spam.
+- Keep the Spam Act safeguards: an opt-out in every email, honoured at once, and no emailing sites that ask
+  not to be contacted.
+- Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.

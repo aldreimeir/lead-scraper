@@ -131,6 +131,8 @@ The dashboard, the API, the scraper queue, the sender and the inbox sync all run
 from the `Dockerfile` in this repo, and `railway.json` already selects it.
 
 1. **Create the project.** In Railway: **New Project → Deploy from GitHub repo** → choose this repo.
+   Railway deploys `main` and redeploys by itself whenever `main` changes. You can check the branch under the
+   service's **Settings → Source**.
 2. **Add Postgres.** In the project: **+ New → Database → PostgreSQL**.
 3. **Set variables** on the app service (**Variables** tab). See [`.env.example`](.env.example):
 
@@ -155,6 +157,19 @@ from the `Dockerfile` in this repo, and `railway.json` already selects it.
 Keep **one replica**: the sender takes a database lock so two copies can't double-send, but there's no
 benefit to running more. On start the container runs `node src/migrate.js` (creates or updates the tables)
 and then the app. `/healthz` is the health check.
+
+### How changes go live
+
+Every change deploys itself. Nothing needs merging or redeploying by hand.
+
+1. Claude Code pushes changes to a `claude/…` branch.
+2. GitHub Actions runs the full test suite and builds the dashboard ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+3. If everything passes, `main` moves to that commit automatically. If anything fails, `main` stays as it is,
+   and the live site keeps running the previous version.
+4. Railway sees the change to `main` and redeploys. A new version only takes over once its health check passes,
+   so a version that fails to start never replaces the running one.
+
+Edits made directly on `main` (for example on github.com) deploy straight away. The tests still run on them.
 
 ---
 
@@ -265,6 +280,8 @@ One-click unsubscribe headers are only added when `PUBLIC_BASE_URL` is https.
 Production-style run: `npm run build && npm start`, which serves everything on one port.
 
 ## Tests
+
+GitHub Actions runs the full suite on every push. To run it yourself:
 
 ```bash
 npm test

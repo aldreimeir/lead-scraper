@@ -1,0 +1,105 @@
+# Tests every push. When the tests pass on a claude/* branch (where Claude Code works), main is moved
+# to that exact commit, and Railway redeploys main automatically. Nobody has to merge or redeploy by hand.
+name: Test and release
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+
+      - name: Unit and end-to-end tests
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/hs_test
+        run: npm test
+
+      - name: Install dashboard
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Build dashboard
+        working-directory: frontend
+        run: npm run build
+
+  release:
+    name: Release to main
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/claude/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: release-main
+      cancel-in-progress: false
+    steps:
+      - name: Move main to the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+          status=$(gh api "repos/$REPO/compare/$main_sha...$SHA" --jq .status)
+          case "$status" in
+            identical|behind)
+              msg="main already includes $SHA." ;;
+            ahead)
+              # main is an ancestor of this commit: fast-forward, so main is exactly what was tested.
+              gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$SHA" -F force=false --silent
+              msg="main fast-forwarded to $SHA from $BRANCH. Railway will redeploy it." ;;
+            diverged)
+              # main moved on (e.g. another session released first): merge instead of overwriting it.
+              if ! gh api -X POST "repos/$REPO/merges" -f base=main -f head="$SHA" \
+                   -f commit_message="Merge $BRANCH into main" --silent; then
+                echo "::error::$BRANCH can't be merged into main automatically (merge conflict). Merge origin/main into $BRANCH, fix the conflict and push again."
+                exit 1
+              fi
+              msg="Merged $BRANCH into main. Railway will redeploy it." ;;
+            *)
+              echo "::error::Unexpected compare status: $status"; exit 1 ;;
+          esac
+          echo "$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
