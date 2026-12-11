@@ -649,8 +649,13 @@ after(async () => {
 
 test('Sydney business directory: built from the open map data, fresh places for every search', { skip }, async () => {
   const dir = await import('../src/scraper/directory.js');
-  const built = await dir.ensureDirectory({ wait: true, log: () => {} });
+  // The server starts the download on its own; a search that starts meanwhile says it's waiting for it.
+  const warm = await dir.ensureDirectory({ wait: false, log: () => {} });
+  assert.equal(warm.building, true);
+  const waitLog = [];
+  const built = await dir.ensureDirectory({ wait: true, log: (m) => waitLog.push(m) });
   assert.equal(built.ready, true, JSON.stringify(built));
+  assert.ok(waitLog.some((m) => /Waiting for the Sydney business directory/.test(m)), JSON.stringify(waitLog));
   assert.equal(built.release, s3.latest, 'the newest numbered release, not a beta');
   const rows = Object.fromEntries((await mods.db.query('SELECT * FROM place_index')).rows.map((r) => [r.domain, r]));
   // Closed, social-only, mass-market, off-sector and out-of-Sydney places are left out.

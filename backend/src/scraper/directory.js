@@ -153,11 +153,13 @@ export async function ensureDirectory({ wait = true, log = (m) => console.log(`[
   if (status.failedAt && Date.now() - new Date(status.failedAt).getTime() < RETRY_MISSING_AFTER_MS && !building) {
     return { ready: false, count: 0, error: status.error || 'download failed' };
   }
+  const joining = Boolean(building); // e.g. the download the server starts on its own
   const pending = startBuild({ log });
   if (!wait) {
     pending.catch((err) => console.error('[directory] build failed:', err.message));
     return { ready: false, count: 0, error: null, building: true };
   }
+  if (joining) log('Waiting for the Sydney business directory to finish downloading (first search only, under a minute)');
   try {
     const s = await pending;
     return { ready: true, count: s.count, release: s.release, error: null };
