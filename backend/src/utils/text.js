@@ -108,3 +108,13 @@ export function truncate(s, n) {
 export function firstWord(s) {
   return String(s || '').trim().split(/\s+/)[0] || '';
 }
+
+/** Tags are short labels you add yourself ("pitch in March", "met at event"): trimmed, lower-case, 40 chars max. */
+export function cleanTag(t) {
+  return String(t ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
+}
+
+/** A tag list without blanks or repeats. */
+export function cleanTags(list) {
+  return [...new Set((Array.isArray(list) ? list : [list]).map(cleanTag).filter(Boolean))];
+}

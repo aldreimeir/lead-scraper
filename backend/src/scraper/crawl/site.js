@@ -3,6 +3,7 @@ import { fetchText, fetchJson, robotsAllows } from './fetcher.js';
 import { extractPage } from './extract.js';
 import { hostOf, normalizeWebsite, isNonBrandHost, looksParked, detectNoSolicit } from '../filters.js';
 import { rankEmails, isGoodPrimary, aliasDomainsOf, median } from '../score.js';
+import { mergePeople } from './people.js';
 import { parseAuAddresses, sydneyStatement, otherCityStatement, isSydneyLandline } from '../sydney.js';
 import { cleanCompanyName } from '../../utils/text.js';
 
@@ -21,8 +22,14 @@ const INTENTS = [
   },
   {
     intent: 'about', weight: 55,
-    seg: /^(about|about-?us|about-[a-z0-9]{2,24}|our-?story|the-?story|story|who-?we-?are|our-?studio|the-?studio|studio|philosophy|our-?founders?|founders?|the-?brand|ethos|our-?world|the-?house|maison|heritage|team|our-?team)$/,
-    text: /^(about|about us|our story|the story|who we are|studio|the studio|our studio|philosophy|our founders?|founders?|the brand|ethos|our world|the house|heritage|team|our team)$/,
+    seg: /^(about|about-?us|about-[a-z0-9]{2,24}|our-?story|the-?story|story|who-?we-?are|our-?studio|the-?studio|studio|philosophy|the-?brand|ethos|our-?world|the-?house|maison|heritage)$/,
+    text: /^(about|about us|our story|the story|who we are|studio|the studio|our studio|philosophy|the brand|ethos|our world|the house|heritage)$/,
+  },
+  {
+    // Who runs the brand: founders, the team, leadership. Read for names (and personal inboxes).
+    intent: 'team', weight: 50,
+    seg: /^(team|our-?team|the-?team|meet-?the-?team|meet-?us|people|our-?people|founders?|our-?founders?|the-?founders?|meet-?the-?founders?|leadership|our-?leadership|staff|our-?staff|studio-?team)$/,
+    text: /^(team|our team|the team|meet the team|meet us|people|our people|founders?|our founders?|the founders?|meet the founders?|leadership|our leadership|staff|our staff)$/,
   },
   {
     intent: 'stockists', weight: 50,
@@ -222,6 +229,7 @@ export async function crawlSite(websiteUrl, {
   const firstOf = (intent) => ranked.find((p) => p.intent === intent);
   const wave1 = ['contact', 'press', 'about'].map(firstOf).filter(Boolean).map((p) => p.url);
   if (!firstOf('contact')) wave1.push(isShopify ? `${origin}/pages/contact` : `${base}/contact`);
+  if (wave1.length < 4 && firstOf('team') && !firstOf('about')) wave1.push(firstOf('team').url);
   if (wave1.length < 3 && firstOf('stockists')) wave1.push(firstOf('stockists').url);
 
   let shopMeta = null;
@@ -234,20 +242,28 @@ export async function crawlSite(websiteUrl, {
   await Promise.all([...wave1.map((u) => fetchPage(u)), ...shopifyTasks]);
 
   const allFound = () => pages.flatMap((p) => p.emails.map((e) => ({ ...e, source_url: p.url })));
-  let emails = rankEmails(allFound(), domain, aliasDomainsOf(allFound(), domain));
+  const peopleNow = () => mergePeople(pages.map((p) => p.people), allFound());
+  const rank = () => rankEmails(allFound(), domain, aliasDomainsOf(allFound(), domain), peopleNow());
+  let emails = rank();
 
-  // ---- Wave 2: only when we still lack a good contact at the brand itself.
-  if (!isGoodPrimary(emails[0]) && !sig.aborted && pages.length < maxPages) {
-    const wave2 = ranked
-      .filter((p) => !wave1.includes(p.url) && ['contact', 'press', 'partners', 'stockists', 'about', 'faq'].includes(p.intent))
-      .map((p) => p.url);
-    if (isShopify) wave2.push(`${origin}/pages/contact-us`);
-    else if (!firstOf('contact')) wave2.push(`${base}/contact-us`);
-    const policy = ranked.find((p) => p.intent === 'policy' && /privacy/i.test(p.url))?.url
-      || (isShopify ? `${origin}/policies/privacy-policy` : null);
-    if (policy) wave2.push(policy);
+  // ---- Wave 2: when we still lack a good contact at the brand itself, or anyone to name.
+  const needEmail = !isGoodPrimary(emails[0]);
+  const team = firstOf('team');
+  const needName = Boolean(team) && !wave1.includes(team.url) && !peopleNow().length && emails[0]?.role !== 'personal';
+  if ((needEmail || needName) && !sig.aborted && pages.length < maxPages) {
+    const wave2 = needName ? [team.url] : [];
+    if (needEmail) {
+      wave2.push(...ranked
+        .filter((p) => !wave1.includes(p.url) && ['contact', 'press', 'partners', 'stockists', 'about', 'team', 'faq'].includes(p.intent))
+        .map((p) => p.url));
+      if (isShopify) wave2.push(`${origin}/pages/contact-us`);
+      else if (!firstOf('contact')) wave2.push(`${base}/contact-us`);
+      const policy = ranked.find((p) => p.intent === 'policy' && /privacy/i.test(p.url))?.url
+        || (isShopify ? `${origin}/policies/privacy-policy` : null);
+      if (policy) wave2.push(policy);
+    }
     await Promise.all([...new Set(wave2)].slice(0, maxPages - pages.length).map((u) => fetchPage(u)));
-    emails = rankEmails(allFound(), domain, aliasDomainsOf(allFound(), domain));
+    emails = rank();
   }
 
   // ---- Aggregate signals across pages.
@@ -311,6 +327,7 @@ export async function crawlSite(websiteUrl, {
     phones,
     socials,
     abn: pages.map((p) => p.abn).find(Boolean) || null,
+    people: peopleNow(),
     contactUrl: contactPage?.url || null,
     contactFormUrl: formPage?.url || null,
     shopify,

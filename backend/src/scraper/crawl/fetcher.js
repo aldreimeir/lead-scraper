@@ -1,5 +1,5 @@
 import { config } from '../../config.js';
-import { Limiter } from '../../utils/pool.js';
+import { Limiter, sleep } from '../../utils/pool.js';
 
 // Global request limiter: N in flight overall, max 2 at once per host (polite + fast).
 export const requestLimiter = new Limiter(
@@ -19,11 +19,82 @@ function charsetOf(contentType) {
   try { return new TextDecoder(cs) && cs; } catch { return 'utf-8'; }
 }
 
+// ---- Per-host backoff ----
+// A site that answers 429/503 is given a pause (its Retry-After, or an increasing delay); one that
+// keeps answering 403 is left alone for ten minutes. Requests to a paused host wait if the pause
+// is short, otherwise they fail fast with 'host_backoff' instead of hammering it.
+const hostState = new Map(); // host -> { until, strikes }
+const MAX_WAIT_MS = 4000;
+const MAX_PAUSE_MS = 120_000;
+const BLOCK_MS = 10 * 60_000;
+
+function retryAfterMs(value, now) {
+  if (value == null || value === '') return null;
+  const secs = Number(value);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+/** Records how a host answered; returns how long it should be left alone (ms). */
+export function noteHostResponse(host, status, retryAfter = null, now = Date.now()) {
+  if (!host) return 0;
+  const st = hostState.get(host) || { until: 0, strikes: 0 };
+  if (status === 429 || status === 503) {
+    st.strikes += 1;
+    const wait = retryAfterMs(retryAfter, now) ?? 1500 * 2 ** Math.min(st.strikes - 1, 6);
+    st.until = now + Math.min(wait, MAX_PAUSE_MS);
+  } else if (status === 403) {
+    st.strikes += 1;
+    if (st.strikes >= 3) st.until = now + BLOCK_MS;
+  } else if (status >= 200 && status < 400) {
+    if (!st.strikes) return 0;
+    st.strikes = 0;
+    st.until = 0;
+  } else {
+    return hostWaitMs(host, now);
+  }
+  hostState.delete(host);
+  hostState.set(host, st);
+  if (hostState.size > 5000) hostState.delete(hostState.keys().next().value);
+  return Math.max(0, st.until - now);
+}
+
+/** How long until a host may be asked again (0 = now). */
+export function hostWaitMs(host, now = Date.now()) {
+  const st = hostState.get(host);
+  return st && st.until > now ? st.until - now : 0;
+}
+
+export function resetHostBackoff() {
+  hostState.clear();
+}
+
 /**
  * Fetch a URL with hard limits. Never throws: returns { ok:false, error } instead.
  * kind: 'html' accepts HTML/XHTML/text, 'json' accepts JSON, 'any' accepts anything textual.
+ * A 429/503 with a short Retry-After is retried once, after the pause.
  */
-export async function fetchText(url, {
+export async function fetchText(url, opts = {}) {
+  let host;
+  try { host = new URL(url).host; } catch { return { ok: false, error: 'bad_url', url }; }
+  const { signal } = opts;
+  for (let attempt = 0; ; attempt += 1) {
+    const wait = hostWaitMs(host);
+    if (wait > 0) {
+      if (wait > MAX_WAIT_MS || signal?.aborted) return { ok: false, url, status: 429, error: 'host_backoff' };
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(wait, signal);
+      if (signal?.aborted) return { ok: false, url, error: 'aborted' };
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const r = await fetchOnce(url, host, opts);
+    if (attempt === 0 && (r.status === 429 || r.status === 503) && hostWaitMs(host) <= MAX_WAIT_MS && !signal?.aborted) continue;
+    return r;
+  }
+}
+
+async function fetchOnce(url, host, {
   timeoutMs = config.scraper.requestTimeoutMs,
   maxBytes = 1_500_000,
   kind = 'html',
@@ -32,8 +103,6 @@ export async function fetchText(url, {
   method = 'GET',
   body,
 } = {}) {
-  let host;
-  try { host = new URL(url).host; } catch { return { ok: false, error: 'bad_url', url }; }
   const started = Date.now();
   return requestLimiter.run(async () => {
     if (signal?.aborted) return { ok: false, error: 'aborted', url };
@@ -47,6 +116,7 @@ export async function fetchText(url, {
         signal: combined,
         headers: { ...BROWSER_HEADERS, ...(kind === 'json' ? { Accept: 'application/json' } : {}), ...headers },
       });
+      noteHostResponse(host, resp.status, resp.headers.get('retry-after'));
       const contentType = resp.headers.get('content-type') || '';
       const finalUrl = resp.url || url;
       const textual = /text\/|html|json|xml|javascript/i.test(contentType) || !contentType;

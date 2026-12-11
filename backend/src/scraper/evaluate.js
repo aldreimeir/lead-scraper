@@ -1,4 +1,5 @@
 // Decides whether one crawled website is a lead worth keeping, and builds the lead record.
+import { describePerson } from './crawl/people.js';
 import { VERTICALS } from './taxonomy.js';
 import { assessSydney, canonicalSuburb } from './sydney.js';
 import { classifyVertical, luxurySignals, scoreLead } from './score.js';
@@ -128,6 +129,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     description: crawl.description,
     platform: crawl.platform,
     noSolicit: Boolean(crawl.noSolicit),
+    keyPerson: crawl.people?.[0] || null,
   });
   if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`);
 
@@ -151,7 +153,9 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     email_source_url: primary?.source_url || null,
     email_status: primary?.status || null,
     emails: crawl.emails.slice(0, 8).map((e) => ({ email: e.email, role: e.role, source_url: e.source_url })),
-    contact_name: primary?.contactName || null,
+    // The inbox owner when the address is personal (with their title if the site names them),
+    // otherwise the most senior person the site names. first_name stays the inbox owner's only.
+    contact_name: describePerson(primary?.person) || primary?.contactName || describePerson(crawl.people?.[0]) || null,
     first_name: primary?.firstName || null,
     phone,
     address,

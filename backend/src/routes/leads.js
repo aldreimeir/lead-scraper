@@ -11,7 +11,7 @@ import { isSuppressed } from '../email/suppress.js';
 import { getSettings } from '../settings.js';
 import { getAccount } from '../email/gmail.js';
 import { composeAndSend } from '../email/sender.js';
-import { cleanCompanyName } from '../utils/text.js';
+import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 
 const r = Router();
 r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
@@ -23,12 +23,6 @@ const SORTS = {
   company: 'LOWER(company) ASC',
   suburb: 'suburb ASC NULLS LAST, quality_score DESC',
 };
-
-/** Tags are short labels you add yourself ("pitch in March", "met at event"): trimmed, lower-case, 40 chars max. */
-export function cleanTag(t) {
-  return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
-}
-const cleanTags = (list) => [...new Set((Array.isArray(list) ? list : [list]).map(cleanTag).filter(Boolean))];
 
 function buildFilter(q) {
   const where = [];

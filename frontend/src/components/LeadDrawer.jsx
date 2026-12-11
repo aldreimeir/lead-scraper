@@ -116,6 +116,8 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
   if (!leadId) return null;
   const lead = data?.lead;
   const tagsDirty = lead && form && (form.tags || []).join('|') !== (lead.tags || []).join('|');
+  // "Jane Smith, Founder" → "Jane", offered as the greeting name when the inbox is generic.
+  const namedFirst = /^\p{Lu}[\p{L}'’-]+\s+\S/u.test(form?.contact_name || '') ? form.contact_name.split(/\s+/)[0] : null;
   const dirty = lead && form && (tagsDirty || FIELDS.some((k) => (form[k] || '') !== (lead[k] || '')));
   const save = () => run('save', async () => {
     const body = {};
@@ -204,7 +206,14 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
             <div className="glass">
               <div className="panel-body space-y-4 !py-5">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="First name" hint="Used in “Hi {{first_name|there}}”"><Input value={form.first_name} onChange={(e) => setForm({ ...form, first_name: e.target.value })} placeholder="e.g. Sophie" /></Field>
+                  <Field
+                    label="First name"
+                    hint={namedFirst && !form.first_name
+                      ? <>Their site names {form.contact_name}. <button type="button" className="link font-semibold" onClick={() => setForm({ ...form, first_name: namedFirst })}>Greet {namedFirst} by name</button> if this inbox reaches them.</>
+                      : 'Used in “Hi {{first_name|there}}”'}
+                  >
+                    <Input value={form.first_name} onChange={(e) => setForm({ ...form, first_name: e.target.value })} placeholder="e.g. Sophie" />
+                  </Field>
                   <Field label="Contact name / role"><Input value={form.contact_name} onChange={(e) => setForm({ ...form, contact_name: e.target.value })} placeholder="e.g. Sophie Lee, Marketing" /></Field>
                 </div>
                 <Field label="Email address"><Input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>

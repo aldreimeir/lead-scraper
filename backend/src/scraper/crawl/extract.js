@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { findPeople } from './people.js';
 import { decodeEntities } from '../../utils/text.js';
 
 // ---------------------------------------------------------------------------
@@ -176,31 +177,40 @@ export function detectPlatform(html) {
   return null;
 }
 
-function walkJsonLd(node, out) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) { node.forEach((n) => walkJsonLd(n, out)); return; }
-  if (node['@graph']) walkJsonLd(node['@graph'], out);
+function walkJsonLd(node, out, persons, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 12) return;
+  if (Array.isArray(node)) { node.forEach((n) => walkJsonLd(n, out, persons, depth + 1)); return; }
+  if (node['@graph']) walkJsonLd(node['@graph'], out, persons, depth + 1);
   const type = [].concat(node['@type'] || []).join(',');
   if (/Organization|Corporation|LocalBusiness|Store|Shop|Boutique|Museum|GovernmentOrganization|NGO|Place|Brand|ArtGallery|PerformingArts/i.test(type)) {
     out.push(node);
   }
+  // People with a job title (team members, founders); article authors have none and are skipped.
+  if (/\bPerson\b/.test(type) && typeof node.name === 'string' && typeof node.jobTitle === 'string') {
+    persons.push({ name: node.name, title: node.jobTitle });
+  }
   for (const v of Object.values(node)) {
-    if (v && typeof v === 'object' && v !== node['@graph']) walkJsonLd(v, out);
+    if (v && typeof v === 'object' && v !== node['@graph']) walkJsonLd(v, out, persons, depth + 1);
   }
 }
 
 export function parseJsonLd($) {
   const orgs = [];
+  const persons = [];
   $('script[type="application/ld+json"]').each((_, el) => {
     const raw = $(el).contents().text();
     if (!raw || raw.length > 400000) return;
     try {
-      walkJsonLd(JSON.parse(raw.trim().replace(/^﻿/, '')), orgs);
+      walkJsonLd(JSON.parse(raw.trim().replace(/^﻿/, '')), orgs, persons);
     } catch { /* malformed JSON-LD is common */ }
   });
-  const result = { names: [], emails: [], phones: [], addresses: [], sameAs: [], descriptions: [], priceRanges: [] };
+  const result = { names: [], emails: [], phones: [], addresses: [], sameAs: [], descriptions: [], priceRanges: [], people: persons.slice(0, 20) };
   for (const o of orgs.slice(0, 20)) {
     if (typeof o.name === 'string') result.names.push(o.name);
+    for (const f of [].concat(o.founder || [], o.founders || [])) {
+      const name = typeof f === 'string' ? f : f?.name;
+      if (typeof name === 'string') result.people.push({ name, title: (typeof f === 'object' && typeof f.jobTitle === 'string' && f.jobTitle) || 'Founder' });
+    }
     for (const e of [].concat(o.email || [])) { const c = cleanEmail(String(e)); if (c) result.emails.push(c); }
     for (const cp of [].concat(o.contactPoint || [])) {
       if (cp?.email) { const c = cleanEmail(String(cp.email)); if (c) result.emails.push(c); }
@@ -324,5 +334,6 @@ export function extractPage(html, pageUrl) {
     text,
     footerText,
     abn: (text.match(/\bA\.?B\.?N\.?[:\s]*((?:\d\s?){11})\b/i)?.[1] || '').replace(/\s/g, '') || null,
+    people: findPeople(text, jsonLd.people),
   };
 }

@@ -316,10 +316,31 @@ test('dashboard, lists, export and disconnect', { skip }, async () => {
   assert.ok(dash.data.leads.total >= 4);
   assert.equal(dash.data.gmail.connected, true);
   assert.equal((await api('GET', '/api/campaigns')).status, 200);
+  assert.equal(dash.data.daily.days.length, 14);
+  assert.ok(dash.data.daily.sent.reduce((a, n) => a + n, 0) >= 1, JSON.stringify(dash.data.daily));
+  assert.equal(typeof dash.data.leads.ready_unassigned, 'number');
+  const jobs = await api('GET', '/api/scrape-jobs');
+  assert.equal(jobs.status, 200);
+  assert.ok(jobs.data.totals.leads >= 4);
   const leads = await api('GET', '/api/leads?search=aurelle');
   assert.equal(leads.data.rows.length, 1);
+
+  // Tags: bulk add and remove, the tag filter, the tag list and the CSV column.
+  const ids = (await api('GET', '/api/leads?limit=100')).data.rows.map((l) => l.id);
+  const tagged = await api('POST', '/api/leads/bulk-tag', { ids: ids.slice(0, 2), add: ['  Pitch   March ', 'VIP'] });
+  assert.equal(tagged.status, 200, JSON.stringify(tagged.data));
+  assert.equal(tagged.data.updated, 2);
+  assert.deepEqual(tagged.data.add, ['pitch march', 'vip']);
+  assert.equal((await api('GET', '/api/leads?tag=VIP')).data.rows.length, 2);
+  await api('POST', '/api/leads/bulk-tag', { ids: ids.slice(0, 1), remove: ['vip'] });
+  assert.equal((await api('GET', '/api/leads?tag=vip')).data.rows.length, 1);
+  const tags = await api('GET', '/api/leads/tags');
+  assert.deepEqual(tags.data.tags.find((t) => t.tag === 'pitch march'), { tag: 'pitch march', n: 2 });
+  assert.equal((await api('POST', '/api/leads/bulk-tag', { ids: [], add: ['x'] })).status, 400);
+  assert.equal((await api('POST', '/api/leads/bulk-tag', { ids: ids.slice(0, 1) })).status, 400);
   const csv = await api('GET', '/api/leads/export.csv');
   assert.match(csv.data, /Maison Aurelle/);
+  assert.match(csv.data, /pitch march/);
   assert.equal((await api('GET', '/api/sending/status')).status, 200);
   const sup = await api('POST', '/api/suppressions', { value: 'blocked-brand.com, someone@else.com, ???' });
   assert.equal(sup.data.added, 2);

@@ -12,7 +12,10 @@ frontend/   React + Vite + Tailwind dashboard (served by the backend in producti
 It's modelled on [ddeonmadeit/Website-Leads](https://github.com/ddeonmadeit/Website-Leads), rebuilt
 for a different job. The reference finds businesses *without* websites and sends through Resend.
 This version finds premium Sydney brands *with* websites, reads their sites for the right contact,
-and sends through Gmail so emails come from your real mailbox.
+and sends through Gmail so emails come from your real mailbox. The dashboard's layout and
+orange-and-black instrument-panel look follow [kodiakskode/rawleads](https://github.com/kodiakskode/rawleads),
+and the lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://github.com/ddeonmadeit/Helix-Estimator-Emails)
+(team pages, founder names, backing off busy sites).
 
 ---
 
@@ -33,6 +36,12 @@ and sends through Gmail so emails come from your real mailbox.
   Cloudflare-protected ones), then ranked for a creative and branding pitch:
   marketing/PR/brand inboxes first, then a named person, then hello@/info@. Sales and customer-care
   inboxes come last, and no-reply, careers, privacy and accounts inboxes are never used.
+- **Who runs the brand.** Founders, owners and creative or marketing leads are read from the site
+  ("founded by Nicky and Simone Zimmermann", "Jane Smith, Founder", team pages and structured data)
+  and shown as the lead's contact. An inbox that belongs to one of them (nicky@…) counts as that
+  person's. `{{first_name}}` is still only filled when the address is the person's own, so a generic
+  hello@ inbox gets "Hi there"; the lead panel offers a one-click "greet them by name" when you know
+  the inbox reaches them. Web-design credits, sponsors and former staff are ignored.
 - **Quality score (0–100)** with reasons you can read: published email and its role, Sydney evidence,
   price point (from the brand's own product data), luxury or premium language, Instagram, Google
   rating. Discount and mass-market sites are rejected, and so are sites outside the chosen sectors.
@@ -40,9 +49,12 @@ and sends through Gmail so emails come from your real mailbox.
   site, and a 30-day cache so repeat searches don't re-crawl. Sources are queried in parallel, and the crawl
   stops early on a site once a good contact is found. Progress, a live log and the reasons sites were
   skipped are shown as it runs.
+- **Polite.** A site that answers "too many requests" is paused (honouring its Retry-After) and asked
+  once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
 - **Spam Act aware.** Sites that say they don't want unsolicited email are skipped automatically.
-- Leads page: search, filters (sector, type, tier, status, contact), bulk actions, CSV import and
-  export, a detail drawer with the Sydney evidence, and a personal line you can add per lead.
+- Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, tier,
+  Sydney check, tag), your own tags (bulk add or remove), bulk add to a campaign, CSV import and export,
+  a detail panel with the Sydney evidence, a personal line per lead, and a one-off plain-text email.
 
 ### Sends outreach that reads like a person wrote it
 
@@ -61,7 +73,17 @@ and sends through Gmail so emails come from your real mailbox.
 - Ready-made sequences for luxury & lifestyle brands, concept stores, and government & cultural
   institutions. All are plain text, short, and built around meeting in person in Sydney.
 - Merge tags with fallbacks (`{{first_name|there}}`, `{{company}}`, `{{suburb}}`, `{{personal_line}}` …),
-  a live preview per lead, and a test send.
+  a live inbox-style preview per lead (desktop or phone), an inbox readiness check, and a test send.
+
+### The dashboard
+
+- An orange-and-black instrument panel: keycap navigation, lamps showing whether a search is running
+  and whether Gmail is sending, a live console while leads are being found, and 14-day sparklines on
+  the overview. Dark is the default; switch to the light panel, or turn animations off, in the top bar
+  or Settings → Display.
+- The typeface list starts with **Braun Linear**, so computers that have it installed show it. It is
+  a private typeface made for Braun, so it isn't bundled; everywhere else the app uses Figtree, an
+  open-licence typeface with similar proportions.
 
 ---
 

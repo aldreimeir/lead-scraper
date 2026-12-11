@@ -15,6 +15,7 @@ import { sleep } from '../utils/pool.js';
 export const REJECT_LABELS = {
   no_website: 'No website',
   unreachable: 'Website unreachable',
+  busy: 'Site busy (backed off)',
   parked: 'Parked / empty site',
   not_a_brand_site: 'Not a brand website',
   mass_market: 'Mass-market / chain',
@@ -65,6 +66,8 @@ function crawlFailureReason(r) {
   if (['parked_domain', 'empty_site', 'store_password_protected'].includes(r.reason)) return 'parked';
   if (['not_a_brand_site', 'redirects_to_platform'].includes(r.reason)) return 'not_a_brand_site';
   if (r.reason === 'no_website') return 'no_website';
+  // Rate-limited: try again on a later search rather than remembering it as dead.
+  if (r.reason === 'host_backoff' || r.status === 429 || r.status === 503) return 'busy';
   return 'unreachable';
 }
 

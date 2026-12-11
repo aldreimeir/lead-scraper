@@ -16,6 +16,8 @@ const sydney = await import('../src/scraper/sydney.js');
 const extract = await import('../src/scraper/crawl/extract.js');
 const score = await import('../src/scraper/score.js');
 const filters = await import('../src/scraper/filters.js');
+const people = await import('../src/scraper/crawl/people.js');
+const fetcher = await import('../src/scraper/crawl/fetcher.js');
 const text = await import('../src/utils/text.js');
 const crypto = await import('../src/crypto.js');
 const unsub = await import('../src/email/unsubscribe.js');
@@ -332,6 +334,13 @@ describe('text helpers', () => {
     assert.deepEqual(missing, ['suburb']);
   });
 
+  it('cleans tags you add to leads', () => {
+    assert.equal(text.cleanTag('  Pitch   in MARCH '), 'pitch in march');
+    assert.equal(text.cleanTag('x'.repeat(60)).length, 40);
+    assert.deepEqual(text.cleanTags(['VIP', 'vip ', '', null, 'Met at event']), ['vip', 'met at event']);
+    assert.deepEqual(text.cleanTags('Solo'), ['solo']);
+  });
+
   it('tidies shouty company names', () => {
     assert.equal(text.cleanCompanyName('CAMILLA AND MARC | Official Site'), 'Camilla and Marc');
     assert.equal(text.cleanCompanyName('ZIMMERMANN Official Site'), 'Zimmermann');
@@ -359,5 +368,103 @@ describe('tokens and encryption', () => {
     const url = unsub.unsubscribeUrl('https://outreach.humanstudios.co', 'Press@Brand.com', 7);
     const token = url.split('/u/')[1];
     assert.deepEqual(unsub.readUnsubscribeToken(token), { email: 'press@brand.com', campaignLeadId: 7 });
+  });
+});
+
+describe('naming the people behind a brand', () => {
+  const names = (t, ld) => people.findPeople(t, ld).map((p) => `${p.name}, ${p.title}`);
+
+  it('reads founders from “founded by”, captions, team lists and JSON-LD', () => {
+    assert.deepEqual(names('Founded in Sydney in 1991 by sisters Nicky and Simone Zimmermann, the label is known for prints.'),
+      ['Nicky Zimmermann, Founder', 'Simone Zimmermann, Founder']);
+    assert.deepEqual(names('Our Team Jane Smith Founder & Creative Director Tom Lee Head of Marketing Ana Ng Marketing Manager'),
+      ['Jane Smith, Founder', 'Tom Lee, Head of Marketing', 'Ana Ng, Marketing Manager']);
+    assert.deepEqual(names('Contact our Creative Director, Lucy Folk, for collaborations.'), ['Lucy Folk, Creative Director']);
+    assert.deepEqual(names('OUR FOUNDER JANE SMITH'), ['Jane Smith, Founder']);
+    assert.deepEqual(names('Dries van Noten, Founder'), ['Dries van Noten, Founder']);
+    assert.deepEqual(names('Zimmermann’s founder Nicky Zimmermann says the collection is about joy.'), ['Nicky Zimmermann, Founder']);
+    assert.deepEqual(names('', [{ name: 'Ruth Mastenbroek', title: 'Founder' }, { name: 'Shop Admin', title: 'Owner' }, { name: 'Tom Lee', title: 'Editor' }]),
+      ['Ruth Mastenbroek, Founder']);
+  });
+
+  it('ignores credits, sponsors, products and people who have moved on', () => {
+    for (const t of [
+      'Website designed and developed by Jane Doe Design. Powered by Shopify.',
+      'Site by Studio Pip. Photography by Tom Lee.',
+      'Principal Sponsor Louis Vuitton. Major Partners Qantas.',
+      'Shop the Designer Kids Wear collection now.',
+      'The late founder John Citizen established the house in 1950.',
+      'Established by an Act of Parliament in 1871, the Gallery holds...',
+      'Art Director Jane Doe and stylist Tom Lee shot the campaign.',
+      'Founders Circle Gift Membership',
+      'Spring Summer 2024 Collection Designer Edit',
+    ]) assert.deepEqual(names(t), [], t);
+  });
+
+  it('keeps confident names only, most senior first', () => {
+    const merged = people.mergePeople([
+      people.findPeople('Meet Ksenia Novak, our founder.'), // unknown first name, loosely worded: not enough alone
+      people.findPeople('Tom Lee, Marketing Manager. Jane Smith, Founder.'),
+    ]);
+    assert.deepEqual(merged.map((p) => p.name), ['Jane Smith', 'Tom Lee']);
+    const withInbox = people.mergePeople([people.findPeople('Meet Ksenia Novak, our founder.')], [{ email: 'ksenia@novak.com.au' }]);
+    assert.deepEqual(withInbox.map((p) => p.name), ['Ksenia Novak']);
+  });
+
+  it('matches inboxes to the people they belong to', () => {
+    const team = [{ name: 'Jane Smith', title: 'Founder', weight: 100 }, { name: 'Nicky Zimmermann', title: 'Founder', weight: 100 }];
+    assert.equal(people.personForEmail('jane@brand.com', team)?.name, 'Jane Smith');
+    assert.equal(people.personForEmail('jsmith@brand.com', team)?.name, 'Jane Smith');
+    assert.equal(people.personForEmail('jane.smith@brand.com', team)?.name, 'Jane Smith');
+    assert.equal(people.personForEmail('nicky@zimmermann.com', team)?.name, 'Nicky Zimmermann');
+    assert.equal(people.personForEmail('hello@brand.com', team), null);
+    assert.equal(people.personForEmail('janet@brand.com', team), null);
+  });
+
+  it('prefers a named person’s own inbox over a generic one, and keeps greetings to the inbox owner', () => {
+    const team = people.mergePeople([people.findPeople('Nicky Zimmermann, Founder')]);
+    const ranked = score.rankEmails([
+      { email: 'info@zimmermann.com', via: 'mailto' },
+      { email: 'nicky@zimmermann.com', via: 'text' },
+    ], 'zimmermann.com', [], team);
+    assert.equal(ranked[0].email, 'nicky@zimmermann.com');
+    assert.equal(ranked[0].role, 'personal');
+    assert.equal(ranked[0].firstName, 'Nicky');
+    assert.equal(ranked[0].person.title, 'Founder');
+    assert.equal(ranked[1].firstName, null); // info@ is never greeted by the founder's name
+    const scored = score.scoreLead({ primaryEmail: ranked[0], sydney: 'high', vertical: 'fashion', keyPerson: team[0], lux: { luxury: [], premium: [], mass: [] } });
+    assert.ok(scored.signals.some((s) => /names Nicky Zimmermann \(Founder\)/.test(s)), scored.signals.join('; '));
+  });
+});
+
+describe('backing off busy websites', () => {
+  it('pauses a host that rate-limits, honouring Retry-After, and clears it after a success', () => {
+    fetcher.resetHostBackoff();
+    const t0 = 1_000_000;
+    assert.equal(fetcher.noteHostResponse('shop.example', 429, '3', t0), 3000);
+    assert.equal(fetcher.hostWaitMs('shop.example', t0 + 1000), 2000);
+    assert.equal(fetcher.hostWaitMs('other.example', t0), 0);
+    fetcher.noteHostResponse('shop.example', 200, null, t0 + 4000);
+    assert.equal(fetcher.hostWaitMs('shop.example', t0 + 4000), 0);
+  });
+
+  it('backs off further on repeated 429s and caps the pause', () => {
+    fetcher.resetHostBackoff();
+    const t0 = 2_000_000;
+    const first = fetcher.noteHostResponse('busy.example', 503, null, t0);
+    const second = fetcher.noteHostResponse('busy.example', 503, null, t0);
+    assert.ok(second > first, `${second} > ${first}`);
+    assert.equal(fetcher.noteHostResponse('busy.example', 429, '86400', t0), 120_000);
+  });
+
+  it('leaves a host alone for a while after it keeps refusing', () => {
+    fetcher.resetHostBackoff();
+    const t0 = 3_000_000;
+    fetcher.noteHostResponse('waf.example', 403, null, t0);
+    fetcher.noteHostResponse('waf.example', 403, null, t0);
+    assert.equal(fetcher.hostWaitMs('waf.example', t0), 0); // one or two refusals can be a single page
+    fetcher.noteHostResponse('waf.example', 403, null, t0);
+    assert.equal(fetcher.hostWaitMs('waf.example', t0), 10 * 60_000);
+    fetcher.resetHostBackoff();
   });
 });

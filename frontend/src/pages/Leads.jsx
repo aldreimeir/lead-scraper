@@ -347,7 +347,7 @@ export default function Leads() {
                       {l.email ? (
                         <>
                           <div className="truncate text-cream-100">{l.email}</div>
-                          <div className="td-sub">{ROLE_LABEL[l.email_role] || 'Email'}{l.first_name ? ` · ${l.first_name}` : ''}</div>
+                          <div className="td-sub truncate" title={l.contact_name || undefined}>{ROLE_LABEL[l.email_role] || 'Email'}{l.contact_name || l.first_name ? ` · ${l.contact_name || l.first_name}` : ''}</div>
                         </>
                       ) : <span className="td-sub">{l.contact_form_url ? 'Contact form only' : 'No email'}</span>}
                     </td>

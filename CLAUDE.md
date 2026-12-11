@@ -25,7 +25,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 - `backend/`: Express 5 API on Node 22 (ESM) and Postgres. `src/schema.sql` is applied by `src/migrate.js`
   on every start. Lead finder in `src/scraper/`, sending, inbox sync and spam checks in `src/email/`.
   In production it also serves `frontend/dist`.
-- `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`.
+- `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`. The look is the
+  RawLeads instrument panel: `src/instrument.css` (ported from rawleads) and `src/studio.css` (additions in the
+  same style); `components/ui.jsx` wraps them. Tailwind colours map to the panel's CSS variables. Don't commit
+  the Braun Linear font files: the font is licensed to Braun only and this repository is public.
 - Tests: `backend/test/unit.test.js` (no database) and `backend/test/integration.test.js` (fakes Google's
   OAuth and Gmail APIs).
 

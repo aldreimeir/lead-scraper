@@ -1,5 +1,7 @@
 import { VERTICALS, LUXURY_TERMS, PREMIUM_TERMS, MASS_TERMS } from './taxonomy.js';
 import { rootDomain, mainLabel } from './filters.js';
+import { FIRST_NAMES } from './names.js';
+import { personForEmail } from './crawl/people.js';
 
 // ---------------------------------------------------------------------------
 // Email roles, ranked for a creative/content + branding/marketing pitch
@@ -14,26 +16,6 @@ const ROLE_WORDS = {
 };
 
 const ROLE_SCORE = { marketing: 100, personal: 90, general: 70, sales: 45, support: 25, other: 35, third_party: 15 };
-
-// Common first names (AU) used to spot personal inboxes like "sarah@brand.com".
-const FIRST_NAMES = new Set(`aaron abby abigail adam adrian aidan alana alex alexa alexander alexandra alice alicia alison
-amanda amber amelia amy andrea andrew angela angus anna annabel anne annie anthony antonia april archie aria ariana ashley
-audrey ava bailey bec bella ben benjamin beth bianca blake bonnie brad brendan brett brianna brodie brooke caitlin callum
-cameron camilla candice carla carly caroline carolyn casey cassie catherine charlie charlotte chelsea chloe chris christian
-christina christine christopher claire clara claudia connor courtney craig daisy dan daniel daniela danielle david dean
-declan dylan eden edward eleanor elena eliza elizabeth ella ellie elliot emily emma eric erin ethan eva evie felicity
-fiona finn francesca frankie freya gabriel gabriella gemma georgia george georgie grace hamish hannah harley harper harriet
-harrison harry hayden heather helen holly hugo imogen isaac isabel isabella isla ivy jack jackson jacob jade jake james
-jamie jane jasmine jason jayden jemima jenna jennifer jenny jess jessica jessie joanna jodie joe joel john jonathan jordan
-josh joshua josie julia julian juliet justin kate katherine kathryn katie kayla kelly kelsey kim kirsty kristen lachlan
-laura lauren layla leah lena leo levi liam lily lisa liv livia lola louis louise lucas lucinda lucy luke lydia mackenzie
-madeleine madison maddie maisie mara maria marie mark martha mary matilda matt matthew max maya megan melanie melissa mia
-michael michelle mikaela miles millie milly mitchell molly monica morgan natalie natasha nathan nick nicholas nicola
-nicole nina noah oliver olivia oscar paige paris patrick paul penelope peter phoebe pia poppy rachel rebecca riley robert
-romy rose rosie ruby ryan sam samantha samuel sara sarah sasha scarlett sean sebastian sienna simon skye sophia sophie
-stella stephanie steph steve summer susan tahlia tara taylor tess tessa thomas tim tom tyler valentina vanessa victoria
-violet will william willow xavier yasmin zac zachary zara zoe zoë anya ines ingrid jules margot marlo maeve nadia ottilie
-remy saskia sofia talia thea tilly`.split(/\s+/).filter(Boolean));
 
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
@@ -96,14 +78,20 @@ function gluedVariant(email, all) {
   });
 }
 
-export function rankEmails(found, siteDomain, aliasDomains = []) {
+// people: names found on the site (crawl/people.js). An inbox that belongs to one of them
+// (nicky@ for Nicky Zimmermann, Founder) is that person's, even with an uncommon first name.
+export function rankEmails(found, siteDomain, aliasDomains = [], people = []) {
   const seen = new Map();
   const all = [...new Set(found.map((f) => f?.email).filter(Boolean))];
   for (const f of found) {
     if (!f?.email || seen.has(f.email)) continue;
     if (gluedVariant(f.email, all)) continue;
-    const c = classifyEmail(f.email, siteDomain, aliasDomains);
+    let c = classifyEmail(f.email, siteDomain, aliasDomains);
     if (c.role === 'blocked') continue;
+    const person = ['other', 'personal'].includes(c.role) && c.sameDomain ? personForEmail(f.email, people) : null;
+    if (person) {
+      c = { ...c, role: 'personal', score: Math.max(c.score, ROLE_SCORE.personal), firstName: person.name.split(' ')[0], contactName: person.name, person };
+    }
     let score = c.score;
     if (f.via === 'mailto') score += 3;
     if (/contact/i.test(f.source_url || '')) score += 2;
@@ -226,6 +214,7 @@ export function scoreLead(l) {
   }
 
   // Brand presence (15)
+  if (l.keyPerson) add(3, `names ${l.keyPerson.name} (${l.keyPerson.title})`);
   if (l.instagram) add(5, 'Instagram');
   if (l.ratingCount >= 50 && l.rating >= 4.3) add(4, `${l.rating}★ from ${l.ratingCount} reviews`);
   if (l.productsCount >= 20) add(2, `${l.productsCount} products`);
