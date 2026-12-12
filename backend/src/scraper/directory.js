@@ -4,7 +4,7 @@
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
-import { query, tx } from '../db.js';
+import { query, one, tx } from '../db.js';
 import { getState, setState } from '../settings.js';
 import { latestRelease } from './sources/overture.js';
 import { AREAS, areaKeys, inBbox, GREATER_SYDNEY_BBOX } from './sydney.js';
@@ -16,6 +16,8 @@ const STATE_KEY = 'place_index';
 // network blip shouldn't cost a search its main source), and a background refresh after 15 minutes.
 const RETRY_MISSING_AFTER_MS = 2 * 60 * 1000;
 const RETRY_REFRESH_AFTER_MS = 15 * 60 * 1000;
+// How often an idle server checks whether the directory is due for a refresh.
+const IDLE_CHECK_MS = 2 * 60 * 60 * 1000;
 let building = null; // the build in progress (one at a time)
 
 export async function directoryStatus() {
@@ -135,19 +137,14 @@ async function refreshIfNewer(state, log) {
 
 /**
  * Makes sure the directory is ready. With `wait`, a missing directory is built now (about a
- * minute, once); an outdated one is refreshed in the background either way.
+ * minute, once). An outdated one is still used as it is: refreshes happen while no search runs
+ * (refreshWhenIdle), so a download never competes with a search for memory.
  * Returns { ready, count, release, error }.
  */
 export async function ensureDirectory({ wait = true, log = (m) => console.log(`[directory] ${m}`) } = {}) {
   if (config.sources.directoryDisabled) return { ready: false, count: 0, error: 'switched off (DIRECTORY_DISABLED)' };
   const status = await directoryStatus();
   if (status.count > 0) {
-    const checked = new Date(status.checkedAt || status.builtAt || 0).getTime();
-    const stale = Date.now() - checked > config.sources.directoryRefreshDays * 86400000;
-    const recentlyFailed = status.failedAt && Date.now() - new Date(status.failedAt).getTime() < RETRY_REFRESH_AFTER_MS;
-    if (stale && !building && !recentlyFailed) {
-      getState(STATE_KEY, null).then((s) => refreshIfNewer(s, log)).catch(() => {});
-    }
     return { ready: true, count: status.count, release: status.release, error: null };
   }
   if (status.failedAt && Date.now() - new Date(status.failedAt).getTime() < RETRY_MISSING_AFTER_MS && !building) {
@@ -175,12 +172,35 @@ export function rebuildDirectory() {
   return true;
 }
 
-/** Starts the first download in the background soon after the server starts. */
+/**
+ * Builds the directory if it's missing, or refreshes it when it's due (directoryRefreshDays since
+ * the last check) and Overture has a newer release, but only while no search is queued or running:
+ * the download takes about 250 MB for a few seconds, which small plans (Railway's Trial has about
+ * 0.5 GB) shouldn't have to find in the middle of a search. Returns what it did.
+ */
+export async function refreshWhenIdle({ log = (m) => console.log(`[directory] ${m}`) } = {}) {
+  if (config.sources.directoryDisabled) return 'disabled';
+  if (building) return 'building';
+  const busy = await one(`SELECT id FROM scrape_jobs WHERE status IN ('queued', 'running') LIMIT 1`);
+  if (busy) return 'search_running';
+  const status = await directoryStatus();
+  if (!status.count) {
+    await ensureDirectory({ wait: true, log });
+    return 'built';
+  }
+  const checked = new Date(status.checkedAt || status.builtAt || 0).getTime();
+  if (Date.now() - checked < config.sources.directoryRefreshDays * 86400000) return 'fresh';
+  if (status.failedAt && Date.now() - new Date(status.failedAt).getTime() < RETRY_REFRESH_AFTER_MS) return 'recently_failed';
+  await refreshIfNewer(await getState(STATE_KEY, null), log);
+  return 'checked';
+}
+
+/** Downloads the directory soon after the server starts, then keeps it fresh while the server is idle. */
 export function warmDirectory() {
   if (config.sources.directoryDisabled) return;
-  setTimeout(() => {
-    ensureDirectory({ wait: false }).catch((err) => console.error('[directory] warm-up failed:', err.message));
-  }, 15000).unref();
+  const run = () => refreshWhenIdle().catch((err) => console.error('[directory] refresh check failed:', err.message));
+  setTimeout(run, 15000).unref();
+  setInterval(run, IDLE_CHECK_MS).unref();
 }
 
 const CONCEPT_CATEGORIES = new Set(['fashion_boutique', 'gift_shop', 'home_goods_store', 'home_decor_store', 'shopping', 'pop_up_store', 'cosmetics_and_fragrance_store']);

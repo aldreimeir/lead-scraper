@@ -742,4 +742,29 @@ test('Sydney business directory: built from the open map data, fresh places for 
   const j2 = await mods.db.one('SELECT * FROM scrape_jobs ORDER BY id DESC LIMIT 1');
   assert.equal(j2.reject_stats.seen_recently, 4);
   assert.ok(j2.log.some((l) => /4 were checked recently/.test(l.msg)), JSON.stringify(j2.log));
+
+  // Refreshes happen only when due, only while no search is queued or running (small plans can't
+  // spare the memory mid-search), and only download a newer release.
+  const { getState, setState } = await import('../src/settings.js');
+  const quiet = { log: () => {} };
+  assert.equal(await dir.refreshWhenIdle(quiet), 'fresh');
+  const current = await getState('place_index');
+  await setState('place_index', { ...current, release: '2026-01-07.0', checked_at: '2026-01-08T00:00:00Z' });
+  const before = s3.state.rangeRequests;
+  const busy = await newJob();
+  assert.equal(await dir.refreshWhenIdle(quiet), 'search_running');
+  assert.equal((await dir.ensureDirectory(quiet)).ready, true, 'a search uses the directory it has');
+  assert.equal(s3.state.rangeRequests, before, 'nothing is downloaded while a search runs');
+  await mods.db.query(`UPDATE scrape_jobs SET status = 'done' WHERE id = $1`, [busy.id]);
+  assert.equal(await dir.refreshWhenIdle(quiet), 'checked');
+  assert.ok(s3.state.rangeRequests > before, 'the newer release was downloaded');
+  const refreshed = await getState('place_index');
+  assert.equal(refreshed.release, s3.latest);
+  assert.equal(await dir.refreshWhenIdle(quiet), 'fresh');
+  // Due again, but Overture has nothing newer: only the check is recorded.
+  await setState('place_index', { ...refreshed, checked_at: '2026-01-08T00:00:00Z' });
+  const after = s3.state.rangeRequests;
+  assert.equal(await dir.refreshWhenIdle(quiet), 'checked');
+  assert.equal(s3.state.rangeRequests, after, 'the same release is not downloaded again');
+  assert.ok(new Date((await getState('place_index')).checked_at) > new Date('2026-12-01'), 'the check is recorded');
 });

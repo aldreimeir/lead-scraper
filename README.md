@@ -352,7 +352,7 @@ Free sources work with no setup, led by the Sydney business directory. Each sear
 
 | Source | Key | Notes |
 |---|---|---|
-| **Sydney business directory** | none | Every Greater Sydney place with a website in Overture Maps' open places data, filtered to these sectors (fashion boutiques, jewellers, cosmetics and fragrance stores, homewares, outdoor and surf stores, audio and camera stores, museums, galleries, councils and more): about 17,000 websites. Downloaded on the first search (about a minute, ~60 MB) and refreshed when Overture publishes a new monthly release. Settings → Data sources shows its size and has a **Refresh now** button |
+| **Sydney business directory** | none | Every Greater Sydney place with a website in Overture Maps' open places data, filtered to these sectors (fashion boutiques, jewellers, cosmetics and fragrance stores, homewares, outdoor and surf stores, audio and camera stores, museums, galleries, councils and more): about 17,000 websites. Downloaded when the server starts or on the first search (about a minute, ~60 MB), and refreshed when Overture publishes a new monthly release, only while no search is running (the download briefly needs about 250 MB, a lot on Railway's Trial plan). Settings → Data sources shows its size and has a **Refresh now** button |
 | Curated Sydney list | none | Hand-picked Sydney brands, stockists and cultural institutions. Each one is still verified by reading its site |
 | Sydney editorial | none | Brand round-ups from Sydney fashion, beauty and lifestyle publications |
 | OpenStreetMap | none | Shops and venues with a website inside Greater Sydney |
