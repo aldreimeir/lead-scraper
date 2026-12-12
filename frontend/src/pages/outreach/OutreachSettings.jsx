@@ -267,7 +267,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
 
           {/* Domain authentication */}
           <div className="glass" style={{ padding: '16px 18px', marginTop: 32, fontSize: 13, lineHeight: 1.55 }}>
-            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.1em', color: 'var(--muted)', marginBottom: 10 }}>{domain.toUpperCase()} · SPF · DKIM · DMARC</div>
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.1em', color: 'var(--muted)', marginBottom: 10 }}>{domain.toUpperCase()} · SPF · DKIM · DMARC · BLOCKLIST</div>
             <DnsChecks dns={dns} loading={checkingDns} onRecheck={recheckDns} />
           </div>
           <p style={{ fontSize: 12, color: 'var(--muted)', marginTop: 16, lineHeight: 1.6 }}>

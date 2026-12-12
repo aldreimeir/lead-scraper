@@ -1,16 +1,22 @@
-// The sending loop. One email at a time, inside Sydney business hours, under daily/hourly caps
-// with a warm-up ramp, spaced out naturally, and re-checked against suppressions at send time.
+// The sending loop. One email at a time, inside Sydney business hours (not on NSW public holidays or
+// over the Christmas break), under daily/hourly caps with a warm-up ramp, spaced out naturally, and
+// re-checked against suppressions and the reputation guards (guards.js) at send time.
 import { config } from '../config.js';
 import { pool, query, one, tx } from '../db.js';
-import { getSettings, updateSettings, getState, setState } from '../settings.js';
+import {
+  getSettings, updateSettings, getState, setState, onSenderDomain,
+} from '../settings.js';
 import { GmailError } from './gmail.js';
 import { getMailbox, deliver, inboxFresh, markMailAccount } from './mailbox.js';
 import { buildMime, makeMessageId } from './mime.js';
 import { renderStep } from './compose.js';
 import { lintEmail } from './lint.js';
 import {
-  windowInfo, effectiveDailyCap, nextGapSeconds, followUpTime, zonedParts, zonedTimeToUtc,
+  windowInfo, effectiveDailyCap, nextGapSeconds, followUpTime, zonedParts, zonedTimeToUtc, sendingHistory, rampLimit, DAILY_CEILING,
 } from './policy.js';
+import {
+  bounceGuard, complaintGuard, domainAuth, blocklistGuard,
+} from './guards.js';
 import { unsubscribeUrl } from './unsubscribe.js';
 import { isSuppressed, addSuppression } from './suppress.js';
 import { domainAcceptsMail } from './verify.js';
@@ -23,41 +29,39 @@ function todayStart(tz, now = new Date()) {
   return zonedTimeToUtc(p.year, p.month, p.day, 0, 0, tz);
 }
 
+/**
+ * Today's count, the last hour's, and the mailbox's sending history: the days in the current warm-up
+ * run (a break of 2 weeks or more starts a new one) and the busiest day of the last 2 weeks.
+ */
 export async function sendStats(settings, now = new Date()) {
   const tz = settings.sending.timezone;
   const start = todayStart(tz, now);
-  const row = await one(
-    `SELECT
-       COUNT(*) FILTER (WHERE created_at >= $1) AS sent_today,
-       COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS sent_last_hour,
-       COUNT(DISTINCT (created_at AT TIME ZONE $2)::date) FILTER (WHERE created_at < $1) AS sending_days
-     FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS}`,
-    [start, tz],
-  );
+  const [row, days] = await Promise.all([
+    one(
+      `SELECT
+         COUNT(*) FILTER (WHERE created_at >= $1) AS sent_today,
+         COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS sent_last_hour
+       FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS}`,
+      [start],
+    ),
+    query(
+      `SELECT to_char((created_at AT TIME ZONE $2)::date, 'YYYY-MM-DD') AS date, COUNT(*)::int AS n
+       FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS} AND created_at < $1 AND created_at > $1::timestamptz - INTERVAL '400 days'
+       GROUP BY 1`,
+      [start, tz],
+    ),
+  ]);
+  const history = sendingHistory(days.rows, zonedParts(now, tz).dateKey);
   return {
     sentToday: Number(row.sent_today),
     sentLastHour: Number(row.sent_last_hour),
-    sendingDays: Number(row.sending_days),
+    warmDays: history.warmDays,
+    sendingDays: history.warmDays, // older name for the same thing
+    recentPeak: history.recentPeak,
+    warmupRestarted: history.restarted,
+    lastSentDate: history.lastSentDate,
     todayStart: start,
   };
-}
-
-async function bounceGuard(settings) {
-  const row = await one(
-    `SELECT COUNT(*) FILTER (WHERE kind = 'bounce') AS bounces,
-            COUNT(*) FILTER (WHERE direction = 'out' AND kind IN ${OUT_KINDS}) AS sent
-     FROM messages WHERE created_at > NOW() - INTERVAL '7 days'`,
-  );
-  const sent = Number(row.sent);
-  const bounces = Number(row.bounces);
-  const rate = sent ? bounces / sent : 0;
-  if (sent >= 20 && rate >= settings.sending.bounce_pause_rate) {
-    const reason = `Paused automatically: ${(rate * 100).toFixed(1)}% of emails bounced in the last 7 days (limit ${(settings.sending.bounce_pause_rate * 100).toFixed(0)}%). High bounce rates damage the domain's reputation. Clean the list, then resume.`;
-    await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
-    console.warn(`[sender] ${reason}`);
-    return true;
-  }
-  return false;
 }
 
 export async function senderStatus() {
@@ -65,7 +69,14 @@ export async function senderStatus() {
   const mailbox = await getMailbox();
   const stats = await sendStats(settings);
   const win = windowInfo(new Date(), settings.sending);
-  const cap = effectiveDailyCap(settings.sending, stats.sendingDays);
+  const cap = effectiveDailyCap(settings.sending, stats);
+  const s = settings.sending;
+  // Which limit decides today's number: the daily limit, the warm-up ramp, or the busiest recent day.
+  const configured = Math.min(DAILY_CEILING, Number(s.daily_cap) || 0);
+  const warmCap = s.warmup_enabled ? Number(s.warmup_start_cap) + Number(s.warmup_increment) * stats.warmDays : Infinity;
+  const ramp = rampLimit(s, stats.recentPeak);
+  const capReason = cap >= configured ? 'limit' : (warmCap <= ramp ? 'warmup' : 'ramp');
+  const [auth, blocklist] = await Promise.all([getState('sender:domain_auth'), getState('sender:blocklist')]);
   const due = await one(
     `SELECT COUNT(*) AS n FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
      WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()`,
@@ -82,16 +93,24 @@ export async function senderStatus() {
     followUpsHeld: Boolean(mailbox.kind) && !inboxFresh(mailbox),
     windowOpen: win.open,
     nextWindowOpen: win.nextOpen,
+    dayOff: win.dayOff,
     sentToday: stats.sentToday,
     dailyCap: cap,
-    configuredDailyCap: settings.sending.daily_cap,
-    warmupDay: stats.sendingDays + 1,
-    warmupEnabled: settings.sending.warmup_enabled,
+    configuredDailyCap: configured,
+    dailyCapReason: capReason,
+    recentPeak: stats.recentPeak,
+    warmupDay: stats.warmDays + 1,
+    warmupEnabled: s.warmup_enabled,
+    warmupRestarted: Boolean(s.warmup_enabled && stats.warmupRestarted && warmCap < configured),
     sentLastHour: stats.sentLastHour,
     hourlyCap: settings.sending.hourly_cap,
     dueNow: Number(due.n),
     nextSendAfter: nextAfter && new Date(nextAfter) > new Date() ? nextAfter : null,
     blockedUntil: blockedUntil && new Date(blockedUntil) > new Date() ? blockedUntil : null,
+    // Set by the sender's own checks (guards.js) when it has something to send.
+    authHold: auth?.domain === config.sender.domain ? auth.hold || null : null,
+    blocklist: blocklist?.domain === config.sender.domain
+      ? { status: blocklist.status, detail: blocklist.detail, checkedAt: blocklist.checkedAt, via: blocklist.via } : null,
   };
 }
 
@@ -119,7 +138,13 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     ? unsubscribeUrl(config.publicBaseUrl, to, campaignLeadId) : null;
   const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
   const lint = lintEmail({
-    subject: rendered.subject, text: rendered.text, html: rendered.html, format: rendered.html ? 'html' : 'plain', isFollowUp: step.step_order > 1, missingTags: rendered.missing,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    format: rendered.html ? 'html' : 'plain',
+    isFollowUp: step.step_order > 1,
+    missingTags: rendered.missing,
+    identity: { domain: config.sender.domain },
   });
   const errors = lint.issues.filter((i) => i.level === 'error');
   if (errors.length && kind !== 'test') {
@@ -134,7 +159,8 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     subject: `${subjectPrefix}${rendered.subject}`,
     text: rendered.text,
     html: rendered.html,
-    replyTo: settings.sender.reply_to || undefined,
+    // Only ever an address on the sending domain (settings refuse any other).
+    replyTo: settings.sender.reply_to && onSenderDomain(settings.sender.reply_to) ? settings.sender.reply_to : undefined,
     inReplyTo,
     references,
     messageId,
@@ -210,7 +236,7 @@ async function processItem(item, settings, mailbox) {
   if (lead.status === 'bounced') return setItem(item.id, { status: 'bounced' });
   if (item.stop_on_reply && lead.replied_at) return setItem(item.id, { status: 'replied' });
   if (await isSuppressed(item.email)) return setItem(item.id, { status: 'unsubscribed', error: 'On the suppression list' });
-  if (lead.no_solicit && settings.compliance.skip_no_solicit) return setItem(item.id, { status: 'skipped', error: 'Their website asks for no unsolicited email (Spam Act)' });
+  if (lead.no_solicit) return setItem(item.id, { status: 'skipped', error: 'Their website asks for no unsolicited email (Spam Act)' });
 
   const step = await one('SELECT * FROM campaign_steps WHERE campaign_id = $1 AND step_order = $2', [item.campaign_id, item.next_step]);
   if (!step) return setItem(item.id, { status: 'completed' });
@@ -310,13 +336,17 @@ export async function senderTick({ now = new Date() } = {}) {
     const nextAfter = await getState('sender:next_send_after');
     if (nextAfter && new Date(nextAfter) > now) return 'spacing';
     const stats = await sendStats(settings, now);
-    const cap = effectiveDailyCap(settings.sending, stats.sendingDays);
+    const cap = effectiveDailyCap(settings.sending, stats);
     if (stats.sentToday >= cap) return 'daily_cap';
     if (stats.sentLastHour >= settings.sending.hourly_cap) return 'hourly_cap';
-    if (await bounceGuard(settings)) return 'bounce_pause';
+    if (await bounceGuard(settings, now)) return 'bounce_pause';
+    if (await complaintGuard(settings, now)) return 'complaint_pause';
 
     const item = await pickNext(settings, stats, { holdFollowUps: !inboxFresh(mailbox, now) });
     if (!item) return 'idle';
+    // DNS checks, only when an email is about to go (each is cached for hours).
+    if ((await domainAuth({ settings, now })).hold) return 'auth_hold';
+    if (await blocklistGuard(now)) return 'blocklist_pause';
     let outcome;
     try {
       outcome = (await processItem(item, settings, mailbox)) ? 'sent' : 'skipped';

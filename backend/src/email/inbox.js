@@ -122,6 +122,28 @@ export async function processMessage(msg, ownEmail) {
       if (cl) await db.query(`UPDATE campaign_leads SET status = 'bounced', error = $2 WHERE id = $1`, [cl.id, snippet.slice(0, 200)]);
       if (lead) await db.query(`UPDATE leads SET status = 'bounced', email_status = 'bounced', updated_at = NOW() WHERE id = $1`, [lead.id]);
       await addSuppression({ email: recipient, reason: 'bounced', source: 'inbox' }, db);
+    } else if (result.kind === 'soft_bounce' && recipient) {
+      // "Mailbox full", "try again later": the next email waits a few days. A second one within a month
+      // means the mailbox isn't taking mail, so that address isn't emailed again (repeated deferrals
+      // count against the sender much like bounces).
+      const { rows: [{ n }] } = await db.query(
+        `SELECT COUNT(*)::int AS n FROM messages m
+         LEFT JOIN campaign_leads c ON c.id = m.campaign_lead_id LEFT JOIN leads l ON l.id = m.lead_id
+         WHERE m.direction = 'in' AND m.kind = 'soft_bounce' AND m.created_at > NOW() - INTERVAL '30 days'
+           AND (LOWER(c.email) = $1 OR LOWER(l.email) = $1)`,
+        [recipient],
+      );
+      if (n >= 2) {
+        await db.query(
+          `UPDATE campaign_leads SET status = 'bounced', error = 'Bounced twice in a month (mailbox full or not taking mail)'
+           WHERE LOWER(email) = $1 AND status IN ('pending', 'in_progress')`,
+          [recipient],
+        );
+        if (lead) await db.query(`UPDATE leads SET email_status = 'bounced', updated_at = NOW() WHERE id = $1`, [lead.id]);
+        await addSuppression({ email: recipient, reason: 'soft_bounced', source: 'inbox' }, db);
+      } else if (cl && cl.status === 'in_progress') {
+        await db.query(`UPDATE campaign_leads SET next_send_at = GREATEST(next_send_at, NOW() + INTERVAL '4 days') WHERE id = $1`, [cl.id]);
+      }
     } else if (result.kind === 'auto_reply') {
       // Out of office: give them a few more days before the next follow-up.
       if (cl && cl.status === 'in_progress') {

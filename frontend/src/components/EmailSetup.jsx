@@ -2,7 +2,7 @@
 // through the Gmail API, check the domain's DNS, and send a test.
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { del, get, post } from '../api.js';
+import { del, get, post, put } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
   Badge, Button, Callout, ConfirmButton, CopyField, Field, Input, Led, Loading, Status, cx, useAction, useToast,
@@ -41,6 +41,29 @@ function Instructions({ items }) {
 
 const DNS_TONE = { pass: 'done', warn: 'warn', fail: 'err', unknown: 'idle' };
 const DNS_TAG = { pass: ['good', 'OK'], warn: ['warn', 'Check'], fail: ['bad', 'Fix'], unknown: ['neutral', 'Unknown'] };
+const BLOCKLIST = {
+  clear: { tone: 'done', tag: ['good', 'Not listed'] },
+  listed: { tone: 'err', tag: ['bad', 'Listed'] },
+  unknown: { tone: 'idle', tag: ['neutral', 'Couldn’t check'] },
+};
+
+/** DKIM set up with a prefix other than "google" in Google Admin: say which, so the check looks there. */
+function DkimSelector({ current, onSaved }) {
+  const [value, setValue] = useState(current || 'google');
+  const [busy, run] = useAction();
+  useEffect(() => { setValue(current || 'google'); }, [current]);
+  const save = (e) => {
+    e.preventDefault();
+    run('save', async () => { await put('/settings', { sender: { dkim_selector: value } }); await onSaved(); });
+  };
+  return (
+    <form onSubmit={save} className="mt-2.5 ml-[22px] flex flex-wrap items-center gap-2">
+      <span className="fhint !mt-0">Chose another prefix in Google Admin? Enter it:</span>
+      <Input value={value} onChange={(e) => setValue(e.target.value)} className="w-36" aria-label="DKIM selector" />
+      <Button size="sm" type="submit" loading={busy === 'save'} disabled={!value.trim() || value.trim() === current}>Check this one</Button>
+    </form>
+  );
+}
 
 export function DnsChecks({ dns, loading, onRecheck }) {
   return (
@@ -49,6 +72,9 @@ export function DnsChecks({ dns, loading, onRecheck }) {
         Gmail decides between Primary, Promotions and spam partly by checking that mail claiming to be from <b>{dns?.domain || 'your domain'}</b> is really
         authorised. These four DNS records are the foundation; fix any red ones before sending a single campaign email.
       </p>
+      {dns?.hold && (
+        <Callout tone="warn" title="Sending is on hold">{dns.hold.reason}</Callout>
+      )}
       {!dns ? <Loading label="Checking DNS…" /> : (
         <div className="well">
           {dns.checks.map((c) => (
@@ -60,8 +86,27 @@ export function DnsChecks({ dns, loading, onRecheck }) {
               <p className="mt-1.5 pl-[22px] text-[13px] text-cream-300">{c.message}</p>
               {c.found && c.found !== '—' && <p className="mono mt-1.5 break-all pl-[22px] text-[11.5px] text-cream-500">{c.found}</p>}
               {c.fix && <div className="readout mt-2.5 ml-[22px] !py-2.5 text-[12.5px] text-cream-100"><span className="cap-lit mr-1.5">How to fix</span>{c.fix}</div>}
+              {c.key === 'dkim' && c.status === 'fail' && <DkimSelector current={dns.dkimSelector} onSaved={onRecheck} />}
             </div>
           ))}
+          {dns.blocklist && (
+            <div className="jrow !block !px-4 !py-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-2.5 text-[13.5px] font-semibold text-cream-100"><Led tone={BLOCKLIST[dns.blocklist.status]?.tone} /> Spamhaus blocklist</span>
+                <Badge tone={BLOCKLIST[dns.blocklist.status]?.tag[0]}>{BLOCKLIST[dns.blocklist.status]?.tag[1]}</Badge>
+              </div>
+              <p className="mt-1.5 pl-[22px] text-[13px] text-cream-300">
+                {dns.blocklist.status === 'clear' && `${dns.domain} isn’t on the Spamhaus domain blocklist. Checked once a day; sending pauses by itself if it ever is.`}
+                {dns.blocklist.status === 'listed' && `${dns.domain} is on the Spamhaus domain blocklist (${dns.blocklist.detail}), so sending is paused. Most mail servers refuse or junk email from a listed domain.`}
+                {dns.blocklist.status === 'unknown' && `Couldn’t check the Spamhaus domain blocklist: ${dns.blocklist.detail}. Sending isn’t held for this.`}
+              </p>
+              {dns.blocklist.status === 'listed' && (
+                <div className="readout mt-2.5 ml-[22px] !py-2.5 text-[12.5px] text-cream-100">
+                  <span className="cap-lit mr-1.5">How to fix</span>Look the domain up at check.spamhaus.org, fix what caused the listing, and request removal there. Removal is free: never pay anyone for it. Then click Check again and resume sending.
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">

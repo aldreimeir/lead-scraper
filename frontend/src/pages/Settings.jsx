@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { del, post, put, qs } from '../api.js';
 import { useApi, useDebounced, usePoll } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
@@ -20,6 +20,34 @@ const TABS = [
   { key: 'display', label: 'Display' },
 ];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const pct = (v) => `${Math.round(v * 100)}%`;
+
+/** A day of the year ('MM-DD'): day and month pickers. */
+function MonthDay({ label, value, onChange }) {
+  const [m, d] = String(value || '01-01').split('-').map(Number);
+  const pick = (month, day) => onChange(`${String(month).padStart(2, '0')}-${String(Math.min(day, MONTH_DAYS[month - 1])).padStart(2, '0')}`);
+  return (
+    <Field label={label}>
+      <div className="flex gap-2">
+        <Select value={d} onChange={(e) => pick(m, Number(e.target.value))} className="w-20" aria-label={`${label}: day`}>
+          {Array.from({ length: MONTH_DAYS[m - 1] || 31 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
+        </Select>
+        <Select value={m} onChange={(e) => pick(Number(e.target.value), d)} className="flex-1" aria-label={`${label}: month`}>
+          {MONTHS.map((x, i) => <option key={x} value={i + 1}>{x}</option>)}
+        </Select>
+      </div>
+    </Field>
+  );
+}
+
+/** What decides today's number of emails, in words. */
+function limitReason(s) {
+  if (s.dailyCapReason === 'warmup') return `Warm-up day ${s.warmupDay}${s.warmupRestarted ? ' (restarted after a break)' : ''}`;
+  if (s.dailyCapReason === 'ramp') return `Rising gradually (busiest recent day: ${s.recentPeak})`;
+  return `Daily limit (${s.configuredDailyCap})`;
+}
 
 /** Shared form state for one settings section with a save bar. */
 function useSection(settings, section, onSaved) {
@@ -98,6 +126,14 @@ function SendingSettings({ settings, onSaved }) {
               <Field label="Maximum gap (seconds)"><Input type="number" min="30" value={form.max_delay_sec} onChange={(e) => set({ max_delay_sec: Number(e.target.value) })} /></Field>
             </div>
             <Toggle checked={form.spread_evenly} onChange={(v) => set({ spread_evenly: v })} label="Spread emails across the whole day" hint={`Gaps are stretched so today’s emails are spaced across the ${hoursPerDay.toFixed(1)}-hour window, with a little randomness, instead of all going out in the morning.`} />
+            <Toggle checked={form.skip_public_holidays} onChange={(v) => set({ skip_public_holidays: v })} label="Skip NSW public holidays" hint="New Year’s Day, Australia Day, Easter, Anzac Day, the King’s Birthday, Labour Day, Christmas and Boxing Day, plus the extra weekday when one falls on a weekend. Follow-ups due on a holiday go out on the next working day." />
+            <Toggle checked={form.quiet_enabled} onChange={(v) => set({ quiet_enabled: v })} label="Christmas break" hint="No emails between these dates. Most Sydney businesses close or go on leave, and cold emails pile up unread." />
+            {form.quiet_enabled && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <MonthDay label="From" value={form.quiet_start} onChange={(v) => set({ quiet_start: v })} />
+                <MonthDay label="Until (inclusive)" value={form.quiet_end} onChange={(v) => set({ quiet_end: v })} />
+              </div>
+            )}
           </div>
         </Card>
 
@@ -108,22 +144,28 @@ function SendingSettings({ settings, onSaved }) {
         >
           <div className="space-y-5">
             <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Daily limit" hint="Ceiling after warm-up"><Input type="number" min="1" max="500" value={form.daily_cap} onChange={(e) => set({ daily_cap: Number(e.target.value) })} /></Field>
+              <Field label="Daily limit" hint="Up to 100"><Input type="number" min="1" max="100" value={form.daily_cap} onChange={(e) => set({ daily_cap: Number(e.target.value) })} /></Field>
               <Field label="Hourly limit"><Input type="number" min="1" max="100" value={form.hourly_cap} onChange={(e) => set({ hourly_cap: Number(e.target.value) })} /></Field>
               <Field label="Per company per day" hint="Emails to one domain"><Input type="number" min="1" max="20" value={form.per_domain_daily_cap} onChange={(e) => set({ per_domain_daily_cap: Number(e.target.value) })} /></Field>
             </div>
-            <Toggle checked={form.warmup_enabled} onChange={(v) => set({ warmup_enabled: v })} label="Warm up gradually" hint="Starts low and adds a few emails per sending day until the daily limit. Keep this on for a new domain or a mailbox that hasn’t sent cold email before." />
-            {form.warmup_enabled && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Day 1 limit"><Input type="number" min="1" max="200" value={form.warmup_start_cap} onChange={(e) => set({ warmup_start_cap: Number(e.target.value) })} /></Field>
-                <Field label="Add per sending day"><Input type="number" min="0" max="50" value={form.warmup_increment} onChange={(e) => set({ warmup_increment: Number(e.target.value) })} /></Field>
-              </div>
-            )}
-            <Field label="Pause automatically if bounces reach" hint="Measured over the last 7 days, once at least 20 emails have gone out.">
-              <Select value={form.bounce_pause_rate} onChange={(e) => set({ bounce_pause_rate: Number(e.target.value) })} className="sm:w-48">
-                {[0.03, 0.05, 0.08, 0.1].map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
-              </Select>
-            </Field>
+            <Toggle checked={form.warmup_enabled} onChange={(v) => set({ warmup_enabled: v })} label="Warm up gradually" hint="Starts low and adds a few emails per sending day until the daily limit. Keep this on for a new domain or a mailbox that hasn’t sent cold email before. After 2 weeks or more without sending, it starts again from day 1." />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Day 1 limit" hint="Up to 50"><Input type="number" min="1" max="50" value={form.warmup_start_cap} onChange={(e) => set({ warmup_start_cap: Number(e.target.value) })} /></Field>
+              <Field label="Add per sending day"><Input type="number" min="0" max="50" value={form.warmup_increment} onChange={(e) => set({ warmup_increment: Number(e.target.value) })} /></Field>
+            </div>
+            <p className="fhint !mt-0">Volume never jumps, warm-up or not: a day sends at most about 20% more than the busiest day of the last 2 weeks (or the Day 1 limit, if that’s higher), and never more than 100.</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Pause automatically if bounces reach" hint="Over the last 7 days, once at least 20 emails have gone out.">
+                <Select value={form.bounce_pause_rate} onChange={(e) => set({ bounce_pause_rate: Number(e.target.value) })}>
+                  {[...new Set([0.02, 0.03, 0.05, 0.08, form.bounce_pause_rate])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{pct(v)}</option>)}
+                </Select>
+              </Field>
+              <Field label="Pause automatically if opt-outs reach" hint="Opt-outs and “not interested” replies over the last 7 days, once 20 emails and 3 opt-outs. Gmail never reports spam complaints; this is the nearest warning sign.">
+                <Select value={form.complaint_pause_rate} onChange={(e) => set({ complaint_pause_rate: Number(e.target.value) })}>
+                  {[...new Set([0.03, 0.05, 0.08, 0.1, form.complaint_pause_rate])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{pct(v)}</option>)}
+                </Select>
+              </Field>
+            </div>
             {form.daily_cap > 60 && <Callout tone="warn" title="That’s a lot of cold email from one mailbox">Above roughly 50 a day, spam complaints and Promotions placement rise quickly. Grow volume with more great leads, not a higher cap.</Callout>}
           </div>
         </Card>
@@ -132,13 +174,19 @@ function SendingSettings({ settings, onSaved }) {
         <Card title="Right now">
           {!status ? <Loading /> : (
             <div>
-              <Status tone={status.paused ? 'warn' : status.connected ? 'done' : 'err'}>{status.paused ? 'Paused' : status.connected ? 'Active' : 'Gmail not connected'}</Status>
+              <Status tone={status.paused || status.authHold ? 'warn' : status.connected ? 'done' : 'err'}>
+                {status.paused ? 'Paused' : status.authHold ? 'On hold' : status.connected ? 'Active' : 'Gmail not connected'}
+              </Status>
               {status.pausedReason && <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{status.pausedReason}</p>}
+              {!status.paused && status.authHold && (
+                <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{status.authHold.reason} <Link to="/outreach/settings" className="link">Open Outreach → Settings</Link></p>
+              )}
               <div className="mt-4">
                 <Readout label="Today">{status.sentToday} / {status.dailyCap}</Readout>
-                <Readout label="Warm-up day">{status.warmupEnabled ? status.warmupDay : 'off'}</Readout>
+                <Readout label="Limit set by">{limitReason(status)}</Readout>
                 <Readout label="Window">{status.windowOpen ? 'Open now' : `Opens ${fmtDate(status.nextWindowOpen)}`}</Readout>
               </div>
+              {status.dayOff && <p className="fhint">No emails today: {status.dayOff}.</p>}
               <Button className="mt-4 w-full" variant={form.paused ? 'primary' : 'secondary'} loading={busy === 'pause'} onClick={togglePause}>{form.paused ? 'Resume all sending' : 'Pause all sending'}</Button>
             </div>
           )}
@@ -148,8 +196,12 @@ function SendingSettings({ settings, onSaved }) {
             {[
               'Unsubscribes, bounces and “not interested” replies are re-checked right before sending.',
               'Email domains are checked for working mail servers before the first email.',
-              'Emails with unfilled merge tags, placeholders, fake “Re:” subjects or link shorteners are blocked.',
-              'Sending pauses itself if Gmail access breaks or bounces climb.',
+              'Emails with unfilled merge tags, placeholders, fake “Re:” subjects, link shorteners or no mention of Human Studios are blocked.',
+              'Nothing goes out until SPF and DKIM pass for humanstudios.co.',
+              'Sending pauses itself if Gmail access breaks, bounces or opt-outs climb, or humanstudios.co appears on the Spamhaus blocklist.',
+              'An address that bounces twice in a month (mailbox full) isn’t emailed again.',
+              'Volume rises gradually, never tops 100 a day, and warms up again after 2 weeks off.',
+              'No emails on NSW public holidays or over the Christmas break.',
             ].map((t) => <li key={t} className="flex gap-2.5"><Led tone="done" small className="mt-[7px] shrink-0" /><span>{t}</span></li>)}
           </ul>
         </Card>
@@ -179,7 +231,10 @@ function SenderSettings({ settings, meta, onSaved }) {
           <Field label="Signature" hint="Plain text. Include the business name and website: the Spam Act requires emails to identify who sent them.">
             <Textarea rows={5} value={form.signature} onChange={(e) => set({ signature: e.target.value })} />
           </Field>
-          <Field label="Reply-to (optional)" hint="Leave empty so replies come back to the sending mailbox, where they’re detected automatically.">
+          {!/human\s*studios/i.test(form.signature) && !form.signature.toLowerCase().includes(meta.senderDomain) && (
+            <Callout tone="warn" title="The signature doesn’t name Human Studios">Emails that don’t say they’re from Human Studios aren’t sent (Spam Act). Without it here, every email you write has to mention Human Studios itself.</Callout>
+          )}
+          <Field label="Reply-to (optional)" hint={`An address @${meta.senderDomain}, or leave it empty so replies come back to the sending mailbox, where they’re detected automatically.`}>
             <Input value={form.reply_to} onChange={(e) => set({ reply_to: e.target.value })} placeholder={meta.senderEmail} />
           </Field>
         </div>
@@ -225,7 +280,7 @@ function ComplianceSettings({ settings, meta, onSaved }) {
             hint="Lets Gmail and Outlook show an “Unsubscribe” button, so people who aren’t interested click that instead of “Report spam”. Spam reports are what damage a domain."
           />
           {form.list_unsubscribe_header && !meta.httpsOk && <Callout tone="warn">Set PUBLIC_BASE_URL to the app’s https address so the one-click link works. Until then only the email-based unsubscribe is included.</Callout>}
-          <Toggle checked={form.skip_no_solicit} onChange={(v) => set({ skip_no_solicit: v })} label="Respect “no unsolicited email” notices" hint="Leads whose website says not to send unsolicited commercial email are never emailed." />
+          <Toggle checked disabled onChange={() => {}} label="Respect “no unsolicited email” notices" hint="Always on: leads whose website says not to send unsolicited commercial email are never emailed. A published notice like that means there’s no consent under the Spam Act." />
         </div>
       </Card>
       <Card title="Australia’s Spam Act, in short" subtitle="Applies to every commercial email sent from Australia.">
@@ -344,8 +399,8 @@ function SourceSettings({ settings, meta, onSaved }) {
   );
 }
 
-const REASON = { unsubscribed: 'Unsubscribed', bounced: 'Bounced', not_interested: 'Not interested', manual: 'Added by you', invalid_domain: 'Domain can’t receive mail' };
-const REASON_TONE = { unsubscribed: 'queue', bounced: 'err', not_interested: 'warn', manual: 'idle', invalid_domain: 'err' };
+const REASON = { unsubscribed: 'Unsubscribed', bounced: 'Bounced', soft_bounced: 'Bounced twice (mailbox full)', not_interested: 'Not interested', manual: 'Added by you', invalid_domain: 'Domain can’t receive mail' };
+const REASON_TONE = { unsubscribed: 'queue', bounced: 'err', soft_bounced: 'err', not_interested: 'warn', manual: 'idle', invalid_domain: 'err' };
 
 function Suppressions() {
   const [search, setSearch] = useState('');

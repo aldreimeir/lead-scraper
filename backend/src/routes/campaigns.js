@@ -150,7 +150,7 @@ r.post('/campaigns/:id/leads', async (req, res) => {
     if (!l.email) { skip('no email'); continue; }
     if (l.already) { skip('already in this campaign'); continue; }
     if (['unsubscribed', 'bounced'].includes(l.status) || suppressions.has(l.email)) { skip('unsubscribed or bounced'); continue; }
-    if (l.no_solicit && settings.compliance.skip_no_solicit) { skip('website asks for no unsolicited email'); continue; }
+    if (l.no_solicit) { skip('website asks for no unsolicited email'); continue; }
     if (l.busy) { skip('already in another running campaign'); continue; }
     if (l.replied_at) { skip('already replied'); continue; }
     if (l.email_status === 'no_mx' || l.email_status === 'bounced') { skip('email can’t receive mail'); continue; }
@@ -170,8 +170,12 @@ async function readinessProblems(campaign) {
   const problems = [];
   const { rows: steps } = await query('SELECT * FROM campaign_steps WHERE campaign_id = $1 ORDER BY step_order', [campaign.id]);
   if (!steps.length) problems.push('Add at least one email.');
+  const settings = await getSettings();
+  const identity = { domain: config.sender.domain, signature: settings.sender.signature };
   for (const s of steps) {
-    const lint = lintEmail({ subject: s.subject, text: s.body_text, html: s.body_html, format: campaign.format, isFollowUp: s.step_order > 1, templateMode: true });
+    const lint = lintEmail({
+      subject: s.subject, text: s.body_text, html: s.body_html, format: campaign.format, isFollowUp: s.step_order > 1, templateMode: true, identity,
+    });
     for (const i of lint.issues.filter((x) => x.level === 'error')) problems.push(`Email ${s.step_order}: ${i.message}`);
   }
   const mailbox = await getMailbox();
@@ -228,7 +232,9 @@ async function previewFor(campaign, stepOrder, leadId, draft = null) {
     step, lead, campaign: camp, settings, sender, previous,
     unsubscribeUrl: unsubscribeUrl(config.publicBaseUrl, lead.email || 'example@example.com', null),
   });
-  const lint = lintEmail({ subject: rendered.subject, text: rendered.text, html: rendered.html, format: camp.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing });
+  const lint = lintEmail({
+    subject: rendered.subject, text: rendered.text, html: rendered.html, format: camp.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing, identity: { domain: config.sender.domain },
+  });
   return { step, lead, sender, rendered, lint, previous };
 }
 

@@ -23,16 +23,30 @@ function withoutMergeTags(s) {
   return out;
 }
 
+/**
+ * Spam Act 2003 s17: a commercial email must clearly identify who sent it. True when the text names
+ * Human Studios (or the sending domain, e.g. in the website line of the signature).
+ */
+export function identifiesSender(text, domain = '') {
+  const t = String(text || '');
+  if (/human\s*studios/i.test(t)) return true;
+  return Boolean(domain) && t.toLowerCase().includes(String(domain).toLowerCase());
+}
+
 function countWords(s) {
   return (String(s || '').match(/[A-Za-z0-9'’]+/g) || []).length;
 }
 
 /**
- * input: { subject, text, html, format, isFollowUp, missingTags? , templateMode? }
+ * input: { subject, text, html, format, isFollowUp, missingTags? , templateMode?, identity? }
  * templateMode = true when linting a template (merge tags unrendered) rather than a final email.
+ * identity = { domain, signature? }: check the email says who it's from (Spam Act). A template is
+ * judged with the signature that will be added to it.
  * Returns { score, level: 'good'|'ok'|'risky', issues: [{ level, code, message }] }.
  */
-export function lintEmail({ subject = '', text = '', html = '', format = 'plain', isFollowUp = false, missingTags = [], templateMode = false }) {
+export function lintEmail({
+  subject = '', text = '', html = '', format = 'plain', isFollowUp = false, missingTags = [], templateMode = false, identity = null,
+}) {
   const issues = [];
   const add = (level, code, message) => issues.push({ level, code, message });
   const subj = String(subject || '');
@@ -48,6 +62,9 @@ export function lintEmail({ subject = '', text = '', html = '', format = 'plain'
   if (PLACEHOLDER.test(withoutMergeTags(`${subj}\n${ownText}`))) add('error', 'placeholder', 'Looks like a placeholder was left in (e.g. [Name]).');
   if (!isFollowUp && /^\s*(re|fwd?|fw)\s*:/i.test(subj)) {
     add('error', 'fake_reply', 'A first email can’t start with “Re:” or “Fwd:”. It’s misleading (Spam Act) and a spam signal.');
+  }
+  if (identity && ownText.trim() && !identifiesSender(`${ownText}\n${templateMode ? identity.signature || '' : ''}`, identity.domain)) {
+    add('error', 'no_sender_id', `${isFollowUp ? 'The follow-up' : 'The email'} doesn’t say it’s from Human Studios. The Spam Act requires every email to name who sent it: keep “Human Studios” in the signature (Settings → Sender & signature) or write it into the email.`);
   }
   if (templateMode) {
     for (const t of listMergeTags(`${subj}\n${body}`)) {
@@ -92,4 +109,21 @@ export function lintEmail({ subject = '', text = '', html = '', format = 'plain'
   const score = Math.max(0, 100 - penalty);
   const level = issues.some((i) => i.level === 'error') ? 'risky' : (score >= 85 ? 'good' : (score >= 65 ? 'ok' : 'risky'));
   return { score, level, issues };
+}
+
+/**
+ * Lots of emails that read the same apart from names look like bulk mail to spam filters. Returns a
+ * warning when 10 or more of the leads (and at least half) would get the same wording: the email has
+ * no {{personal_line}}, or those leads have none, so they all get its fallback. Otherwise null.
+ * text: the first email as written (subject and body, merge tags and all); leads: [{ personal_line }].
+ */
+export function sameWordingWarning(text, leads, { min = 10 } = {}) {
+  const total = (leads || []).length;
+  if (total < min) return null;
+  const personal = /\{\{\s*personal_line\b/i.test(String(text || ''));
+  const same = personal ? leads.filter((l) => !String(l.personal_line || '').trim()).length : total;
+  if (same < min || same * 2 < total) return null;
+  return personal
+    ? `${same} of these ${total} leads have no personal line, so they all get the same fallback sentence. Lots of near-identical emails from one address look like bulk mail to spam filters. Write a personal line for your best leads first (Leads → open a lead), or send to fewer at a time.`
+    : `These ${total} emails are the same apart from names. Lots of near-identical emails from one address look like bulk mail to spam filters. Add {{personal_line}} to the email and write one for your best leads (Leads → open a lead), or send to fewer at a time.`;
 }

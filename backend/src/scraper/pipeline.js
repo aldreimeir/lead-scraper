@@ -298,7 +298,7 @@ export async function runScrapeJob(job, { signal } = {}) {
   const evalOpts = {
     job,
     suppressed: (email) => suppressions.has(email) || existingEmails.has(String(email).toLowerCase()),
-    skipNoSolicit: settings.compliance?.skip_no_solicit !== false,
+    skipNoSolicit: true, // a "no unsolicited email" notice means no consent (Spam Act): never a lead
     checkMx: true,
   };
 

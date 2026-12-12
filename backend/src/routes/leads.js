@@ -11,6 +11,7 @@ import { isSuppressed } from '../email/suppress.js';
 import { getSettings } from '../settings.js';
 import { getMailbox } from '../email/mailbox.js';
 import { composeAndSend } from '../email/sender.js';
+import { domainAuth, blocklistGuard } from '../email/guards.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 
 const r = Router();
@@ -222,9 +223,16 @@ r.post('/leads/:id/send', async (req, res) => {
   if (!lead?.email) return res.status(400).json({ message: 'This lead has no email address.' });
   if (await isSuppressed(lead.email)) return res.status(400).json({ message: 'This address has unsubscribed or bounced, so it can’t be emailed.' });
   const settings = await getSettings({ fresh: true });
-  if (lead.no_solicit && settings.compliance.skip_no_solicit) {
+  if (lead.no_solicit) {
     return res.status(400).json({ message: 'Their website asks not to receive unsolicited email (Spam Act).' });
   }
+  // The same reputation checks as the paced sender: a paused or held mailbox sends nothing.
+  if (settings.sending.paused) {
+    return res.status(400).json({ message: settings.sending.auto_paused_reason || 'Sending is paused. Resume it in Settings → Sending first.' });
+  }
+  const auth = await domainAuth({ settings });
+  if (auth.hold) return res.status(400).json({ message: auth.hold.reason });
+  if (await blocklistGuard()) return res.status(400).json({ message: (await getSettings({ fresh: true })).sending.auto_paused_reason });
   const mailbox = await getMailbox();
   if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first (Outreach → Settings).' });
   const subject = String(req.body?.subject || '').trim();

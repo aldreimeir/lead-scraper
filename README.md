@@ -59,7 +59,8 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   numbers and the reasons sites were skipped are shown as it runs.
 - **Polite.** A site that answers "too many requests" is paused (honouring its Retry-After) and asked
   once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
-- **Spam Act aware.** Sites that say they don't want unsolicited email are skipped automatically.
+- **Spam Act aware.** Sites that say they don't want unsolicited email are always skipped (this can't be
+  switched off).
 - Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, tier,
   Sydney check, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with those
   leads picked), CSV import and export, a detail panel with the Sydney evidence, a personal line per lead,
@@ -132,6 +133,11 @@ reputation clean.
 - Checks humanstudios.co's **SPF, DKIM and DMARC** in Outreach → Settings, and tells you exactly
   which DNS record to add if something's missing.
 - Sends through Google's own servers as your Workspace mailbox, so SPF and DKIM align with your domain.
+- **Sending waits for SPF and DKIM.** The sender checks humanstudios.co's DNS before it sends (every 6 hours,
+  and every 15 minutes while it's waiting). If SPF or DKIM is missing, emails stay queued, the dashboard says
+  **On hold** and Outreach → Settings shows the record to add. Sending starts again by itself once both pass.
+  A server that can't look up DNS at all never holds. DKIM is looked up under Google's default selector
+  (`google`); if you chose another one in Google Admin, enter it in Outreach → Settings.
 
 **Format and content**
 - Plain text, one part, no tracking, `quoted-printable` or 7-bit encoding, no `X-Mailer` or bulk headers.
@@ -141,11 +147,23 @@ reputation clean.
   marketing phrases ("free", "act now", "% off"…), exclamation marks in the subject, ALL CAPS, more than
   two links, utm tracking, very long emails, images and HTML (Builder emails).
 - Subjects are kept in plain ASCII punctuation, like a typed email.
+- **Every email names Human Studios** (in the email or its signature), as the Spam Act requires. Sending is
+  blocked if it doesn't.
+- **Reply-To stays on humanstudios.co:** a Reply-To on another domain looks like spoofing to spam filters, so
+  only an @humanstudios.co address (or none) is accepted.
+- **Near-identical emails:** when 10 or more of a send (and at least half of it) would get the same wording,
+  because the email has no `{{personal_line}}` or those leads have none, the Send page warns before you queue
+  them. Lots of identical emails from one address look like bulk mail.
 
 **Sending behaviour**
 - **Sydney business hours only** (default Mon–Fri, 8:30am–5pm), one email at a time.
-- **Warm-up:** 10 emails on day one, plus 3 per sending day, up to 40 a day (all adjustable). Gmail itself
-  allows about 2,000 a day for Workspace. This app stays far below that on purpose.
+- **Warm-up:** 10 emails on day one, plus 3 per sending day, up to 40 a day (all adjustable, but never more
+  than 100 a day). Gmail itself allows about 2,000 a day for Workspace. This app stays far below that on
+  purpose. After 2 weeks or more without sending, the warm-up starts again from day one.
+- **No sudden jumps:** a day never sends more than about 20% above the busiest day of the last 2 weeks (or
+  that day plus the warm-up step, if that's more), so raising the daily limit takes effect gradually.
+- **Days off:** nothing goes out on NSW public holidays or over the Christmas break (22 December to 5 January
+  by default). Both can be changed in Settings → Sending.
 - **Natural spacing:** emails are spread evenly over the day with random gaps (75 s – 15 min), capped
   at 12 an hour and 2 a day to any one company.
 - **Follow-ups** go out on the next sending day at a random time within hours.
@@ -155,9 +173,17 @@ reputation clean.
 - Unsubscribes, bounces, "not interested" replies and your do-not-contact list are re-checked
   **right before every send**.
 - A lead can't be queued twice, and anyone who has replied is never auto-emailed again.
-- **Auto-pause:** sending stops if bounces reach 5% (over the last 7 days, after 20+ emails) or if the
-  connection to Gmail breaks (for example, the app password was revoked). If Gmail's own daily limit is
-  ever hit, sending waits until the next day instead of failing.
+- **Soft bounces** ("mailbox full", "not accepting mail"): the first one pushes that person's follow-up back
+  4 days; a second within a month stops emailing the address for good.
+- **Auto-pause:** sending stops, with the reason on the dashboard, if:
+  - bounces reach 3% of the emails sent in the last 7 days (after 20+ emails);
+  - opt-outs and "not interested" replies reach 5% of them (at least 3);
+  - humanstudios.co appears on the Spamhaus domain blocklist (checked once a day while there's something to
+    send; see `SPAMHAUS_DQS_KEY` below);
+  - the connection to Gmail breaks (for example, the app password was revoked).
+
+  After you resume, the counting starts again from that moment. Both rates can be changed in Settings →
+  Sending. If Gmail's own daily limit is ever hit, sending waits until the next day instead of failing.
 
 **Unsubscribing** (also required by Australia's Spam Act)
 - Every email ends with an opt-out line ("just reply 'unsubscribe'"). It can be reworded but not turned off.
@@ -173,9 +199,10 @@ doesn't show which tab or folder real recipients will see.
 ### Australian Spam Act 2003, built in
 
 - **Consent:** cold email relies on *inferred consent*: the address is conspicuously published by the
-  business and the email relates to its role. The finder prefers marketing and general inboxes, and skips
-  sites that say they don't want unsolicited email.
-- **Identify:** emails come from hello@humanstudios.co and carry your signature (Settings → Sender).
+  business and the email relates to its role. The finder prefers marketing and general inboxes, and always
+  skips sites that say they don't want unsolicited email.
+- **Identify:** emails come from hello@humanstudios.co and carry your signature (Settings → Sender). Every
+  email has to name Human Studios; sending is blocked if it doesn't.
 - **Unsubscribe:** a working opt-out in every email, honoured immediately and permanently (the law allows
   5 working days).
 
@@ -264,7 +291,7 @@ The app checks these live in Outreach → Settings. What it looks for:
 
 Without DKIM, Gmail signs your mail as `gappssmtp.com` and your domain builds no reputation. Fix this first.
 
-### 2a. Connect with an app password (recommended)
+### 2a. Connect with an app password (hosts that allow email ports)
 
 1. Sign in to Google as **hello@humanstudios.co** and open
    [myaccount.google.com → Security](https://myaccount.google.com/security).
@@ -342,7 +369,16 @@ opinion, send a test to the address [mail-tester.com](https://www.mail-tester.co
 ### 4. Watch your reputation (optional, recommended)
 
 Add humanstudios.co to [Google Postmaster Tools](https://postmaster.google.com) (one TXT record) to see
-spam-complaint rate and domain reputation once you're sending regularly.
+spam-complaint rate and domain reputation once you're sending regularly. Its dashboards stay empty until
+enough of your email goes to Gmail addresses, so an empty one doesn't mean all is well.
+
+Outreach → Settings also checks the **Spamhaus domain blocklist** and pauses sending if humanstudios.co is ever
+listed. Spamhaus refuses lookups that come through big public DNS providers, which cloud hosts often use; the
+check then says it couldn't check (it never reads that as a listing). A
+[Spamhaus Data Query Service](https://www.spamhaus.com/data-access/free-data-query-service/) key in the
+`SPAMHAUS_DQS_KEY` variable makes it work from any server. Spamhaus gives these keys free to non-commercial
+and some small, low-volume users; its terms decide who qualifies. Without one, look humanstudios.co up at
+[check.spamhaus.org](https://check.spamhaus.org) now and then.
 
 ---
 
@@ -400,9 +436,11 @@ GitHub Actions runs the full suite on every push. To run it yourself:
 npm test
 ```
 
-- **Unit tests** (no database needed): the readiness check, Sydney sending hours, warm-up and spacing,
-  follow-up timing, reply sorting (bounces, out-of-office, unsubscribe, "not interested"), the plain-text
-  MIME, Sydney location checks, email extraction and ranking, lead scoring, tokens and encryption.
+- **Unit tests** (no database needed): the readiness check, Sydney sending hours, NSW public holidays and the
+  Christmas break, warm-up (and its restart after a break), the 100-a-day ceiling and gradual increases,
+  spacing, follow-up timing, reply sorting (bounces, out-of-office, unsubscribe, "not interested"), naming
+  Human Studios, the Reply-To domain, the same-wording warning, the SPF/DKIM hold, Spamhaus answers, the
+  plain-text MIME, Sydney location checks, email extraction and ranking, lead scoring, tokens and encryption.
 - **End-to-end tests** against a fake Google (OAuth, Gmail send, history and inbox) and a local SMTP and IMAP
   server standing in for smtp.gmail.com and imap.gmail.com. They run when `TEST_DATABASE_URL` points at a
   throwaway Postgres database whose name contains `test`:
@@ -416,7 +454,10 @@ sending server that can't be reached at all being reported as blocked email port
 single-part email from hello@; one email per tick with unsubscribe headers; Send to N leads queuing with the
 reasons leads were skipped; follow-ups threading with the real Message-ID and waiting for a fresh inbox;
 replies read over IMAP stopping follow-ups; bounces suppressing addresses; Builder emails being multipart and
-escaped; cancelling; one-click unsubscribe; holding (not failing) when Gmail's daily limit is hit; and the
+escaped; cancelling; one-click unsubscribe; holding (not failing) when Gmail's daily limit is hit; the
+reputation guards (no-solicit locked on, the 100 ceiling, Reply-To on the domain, blocking an email that
+doesn't name Human Studios, the SPF/DKIM hold, the blocklist pause, two soft bounces stopping an address, the
+opt-out pause and its reset on resume, and moving existing installs to the 3% bounce limit); and the
 Sydney business directory being built from a stand-in for Overture's bucket (only the Sydney part downloaded),
 then a search crawling its places and the next search skipping the ones just checked.
 
@@ -436,6 +477,7 @@ then a search crawling its places and the next search skipping the ones just che
 | `GOOGLE_MAPS_API_KEY` | no | Google Places (New) lead source |
 | `SERPAPI_KEY` | no | SerpAPI lead source |
 | `BRAVE_SEARCH_API_KEY` | no | Brave Search lead source |
+| `SPAMHAUS_DQS_KEY` | no | Spamhaus Data Query Service key, so the daily blocklist check works from any server |
 | `SCRAPER_CONCURRENCY` | no | Websites checked at once. Default 24, max 48 |
 | `SCRAPER_MAX_PAGES` / `SCRAPER_TIMEOUT_MS` / `SCRAPER_CACHE_DAYS` | no | Crawl depth, timeout, cache |
 | `SCRAPER_JOB_TIMEOUT_MIN` | no | Longest a search may run. Default 25 minutes; bigger targets get more (45 for 500) |

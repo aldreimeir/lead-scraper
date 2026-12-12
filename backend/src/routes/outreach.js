@@ -17,7 +17,7 @@ import { smtpReachability } from '../email/reachability.js';
 import { renderStep, missingTagsFor, mergeData, asciiPunctuation, SAMPLE_LEAD, MERGE_TAGS } from '../email/compose.js';
 import { renderMergeTags } from '../utils/text.js';
 import { cleanBuilder, safeUrl, renderBuilderEmail, builderTemplates } from '../email/builder.js';
-import { lintEmail } from '../email/lint.js';
+import { lintEmail, sameWordingWarning } from '../email/lint.js';
 import { composeAndSend, senderIdentity, senderStatus, sendStats } from '../email/sender.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { unsubscribeUrl } from '../email/unsubscribe.js';
@@ -248,7 +248,7 @@ function blockReason(l, { suppressions, settings, now = Date.now() }) {
   if (!l.email) return 'No email';
   if (l.status === 'bounced' || ['no_mx', 'bounced'].includes(l.email_status)) return 'Email bounces';
   if (l.status === 'unsubscribed' || suppressions.has(l.email)) return 'Opted out';
-  if (l.no_solicit && settings.compliance.skip_no_solicit) return 'Site asks for no cold email';
+  if (l.no_solicit) return 'Site asks for no cold email';
   if (l.replied_at) return 'Already replied';
   if (l.busy) return 'Already queued';
   if (l.last_contacted_at && now - new Date(l.last_contacted_at).getTime() < RECENT_DAYS * 86400000) return `Emailed in the last ${RECENT_DAYS} days`;
@@ -274,6 +274,7 @@ function recipientOut(l, blocked) {
     tier: l.tier,
     status: l.status,
     last_contacted_at: l.last_contacted_at,
+    has_personal_line: Boolean(String(l.personal_line || '').trim()),
     blocked,
     ready: !blocked,
   };
@@ -347,14 +348,17 @@ function readEmail(b = {}) {
   return { steps, mode: rawMode ? 'plain' : 'builder' };
 }
 
+const stepText = (s) => (s.builder ? builderTemplates(s.builder).join('\n\n') : s.body_text);
+
 /** Pre-send checks on the template itself (errors block sending; warnings are shown). */
-function lintSteps(steps) {
+function lintSteps(steps, settings) {
   const issues = [];
+  // Every email has to say it's from Human Studios: the signature is added to each one.
+  const identity = { domain: config.sender.domain, signature: settings?.sender?.signature || '' };
   for (const s of steps) {
     // Judge the words as written, merge tags and all.
-    const text = s.builder ? builderTemplates(s.builder).join('\n\n') : s.body_text;
     const lint = lintEmail({
-      subject: s.subject, text, html: '', format: s.builder ? 'html' : 'plain', isFollowUp: s.step_order > 1, templateMode: true,
+      subject: s.subject, text: stepText(s), html: '', format: s.builder ? 'html' : 'plain', isFollowUp: s.step_order > 1, templateMode: true, identity,
     });
     if (s.builder && renderBuilderEmail(s.builder, {}).images) {
       lint.issues.push({ level: 'warn', code: 'images', message: 'Images in a cold email push it towards Promotions/spam.' });
@@ -391,12 +395,18 @@ r.post('/outreach/preview', async (req, res) => {
   const step = steps[stepOrder - 1];
   const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
   const lint = lintEmail({
-    subject: rendered.subject, text: rendered.text, html: rendered.html, format: rendered.html ? 'html' : 'plain', isFollowUp: stepOrder > 1, missingTags: rendered.missing,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    format: rendered.html ? 'html' : 'plain',
+    isFollowUp: stepOrder > 1,
+    missingTags: rendered.missing,
+    identity: { domain: config.sender.domain },
   });
   res.json({
     from: `${sender.name} <${sender.email}>`, to: lead.email, lead: { id: lead.id, business_name: lead.company, sample: !lead.id },
     subject: rendered.subject, text: rendered.text, html: rendered.html, missing: rendered.missing, lint,
-    template_issues: lintSteps(steps),
+    template_issues: lintSteps(steps, settings),
   });
 });
 
@@ -440,7 +450,7 @@ async function queueInfo(settings) {
   return {
     queued: row.queued,
     follow_ups: row.follow_ups,
-    daily_cap: effectiveDailyCap(settings.sending, stats.sendingDays),
+    daily_cap: effectiveDailyCap(settings.sending, stats),
     sent_today: stats.sentToday,
     finish: finish ? { ...finish, label: sydneyDateLabel(new Date(`${finish.date}T12:00:00Z`), 'UTC') } : null,
   };
@@ -463,11 +473,11 @@ r.post('/outreach/send', async (req, res) => {
   }
   const { steps, error } = readEmail(input);
   if (error) return res.status(400).json({ message: error });
-  const issues = lintSteps(steps);
+  const [settings, suppressions] = await Promise.all([getSettings({ fresh: true }), loadSuppressions()]);
+  const issues = lintSteps(steps, settings);
   const blocking = issues.filter((i) => i.level === 'error');
   if (blocking.length) return res.status(400).json({ message: blocking[0].message, issues });
 
-  const [settings, suppressions] = await Promise.all([getSettings({ fresh: true }), loadSuppressions()]);
   const sender = senderIdentity(settings, mailbox);
   const { rows: leads } = await query(`SELECT ${LEAD_COLS} FROM leads l WHERE l.id = ANY($1)`, [ids]);
   const byId = new Map(leads.map((l) => [l.id, l]));
@@ -521,6 +531,10 @@ r.post('/outreach/send', async (req, res) => {
   const status = await senderStatus();
   const queue = await queueInfo(settings);
   const warnings = issues.filter((i) => i.level === 'warn').map((i) => i.message);
+  const sameWording = sameWordingWarning(`${steps[0].subject}\n${stepText(steps[0])}`, take);
+  if (sameWording) warnings.push(sameWording);
+  if (status.authHold) warnings.unshift(`Sending is on hold: ${status.authHold.reason}`);
+  if (status.dayOff) warnings.unshift(`No emails go out today: ${status.dayOff}.`);
   if (status.paused) warnings.unshift('Sending is paused, so nothing goes out until you resume it (History).');
   res.json({
     ok: true,

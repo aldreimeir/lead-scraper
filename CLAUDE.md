@@ -51,8 +51,13 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.
 - Outreach queues, it never blasts: every email goes through the paced sender (Sydney hours, warm-up, caps).
 - Keep TLS certificate checks on for SMTP and IMAP (RawLeads turns them off; don't copy that).
-- Keep the Spam Act safeguards: an opt-out in every email, honoured at once, and no emailing sites that ask
-  not to be contacted.
+- Keep the Spam Act safeguards: an opt-out in every email, honoured at once, no emailing sites that ask
+  not to be contacted (this can't be switched off), and every email naming Human Studios.
+- Keep the reputation guards (`src/email/guards.js` and `policy.js`): sending holds until SPF and DKIM pass;
+  it pauses itself on bounces (3%), on opt-outs and "not interested" replies (5%) and on a Spamhaus listing;
+  a day never sends more than 100, or much more than the busiest recent day; the warm-up restarts after 2 weeks
+  off; NSW public holidays and the Christmas break are days off; two soft bounces stop an address; and the
+  Reply-To stays on humanstudios.co.
 - Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

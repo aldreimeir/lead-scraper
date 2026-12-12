@@ -1,4 +1,5 @@
 import { query } from './db.js';
+import { config } from './config.js';
 
 // Every tunable lives here with a conservative, deliverability-first default.
 export const DEFAULT_SETTINGS = {
@@ -6,7 +7,9 @@ export const DEFAULT_SETTINGS = {
     from_name: '', // empty = use the Gmail account's display name
     first_name: '', // used for {{sender_first_name}} in sign-offs
     signature: 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co',
-    reply_to: '',
+    reply_to: '', // empty = replies come back to the sending mailbox; otherwise an address on the same domain
+    // The DKIM selector set up in Google Admin (Gmail → Authenticate email): "google" unless another was chosen.
+    dkim_selector: 'google',
   },
   compliance: {
     // Australian Spam Act 2003 requires a functional unsubscribe facility. A reply-based
@@ -15,6 +18,7 @@ export const DEFAULT_SETTINGS = {
     opt_out_text: 'If this isn\'t relevant, just reply "unsubscribe" and I won\'t contact you again.',
     // RFC 8058 one-click header. Lets Gmail/Outlook offer "Unsubscribe" instead of "Report spam".
     list_unsubscribe_header: true,
+    // A site that says "no unsolicited email" hasn't consented (Spam Act), so it's never emailed. Always on.
     skip_no_solicit: true,
   },
   sending: {
@@ -33,7 +37,16 @@ export const DEFAULT_SETTINGS = {
     warmup_start_cap: 10,
     warmup_increment: 3,
     per_domain_daily_cap: 2,
-    bounce_pause_rate: 0.05,
+    // Pause sending when bounces reach this share of the last 7 days' emails (from 20 emails).
+    bounce_pause_rate: 0.03,
+    // Pause sending when opt-outs and "not interested" replies reach this share of the last 7 days'
+    // emails (from 20 emails and 3 opt-outs): the nearest thing to spam reports, which Gmail never shares.
+    complaint_pause_rate: 0.05,
+    // Days off: NSW public holidays, and a Christmas break ('MM-DD', inclusive, may wrap the new year).
+    skip_public_holidays: true,
+    quiet_enabled: true,
+    quiet_start: '12-22',
+    quiet_end: '01-05',
   },
   scraper: {
     respect_robots: false,
@@ -63,21 +76,60 @@ export async function getSettings({ fresh = false } = {}) {
     if (r.key in merged) merged[r.key] = deepMerge(merged[r.key], r.value);
     else merged[r.key] = r.value;
   }
+  enforceRules(merged);
   cache = merged;
   cacheAt = Date.now();
   return merged;
 }
 
 const LIMITS = {
-  'sending.daily_cap': [1, 500],
+  'sending.daily_cap': [1, 100], // the sender never goes above 100 a day, whatever was saved before
   'sending.hourly_cap': [1, 100],
   'sending.min_delay_sec': [20, 3600],
   'sending.max_delay_sec': [30, 7200],
-  'sending.warmup_start_cap': [1, 200],
+  'sending.warmup_start_cap': [1, 50],
   'sending.warmup_increment': [0, 50],
   'sending.per_domain_daily_cap': [1, 20],
-  'sending.bounce_pause_rate': [0.01, 0.5],
+  'sending.bounce_pause_rate': [0.01, 0.2],
+  'sending.complaint_pause_rate': [0.01, 0.2],
 };
+
+const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/** Is this address on the sending domain (humanstudios.co or one of its subdomains)? */
+export function onSenderDomain(email, domain = config.sender.domain) {
+  const d = String(email || '').trim().toLowerCase().split('@')[1] || '';
+  return Boolean(domain) && (d === domain || d.endsWith(`.${domain}`));
+}
+
+/** 'MM-DD' with a real day of the month. */
+export function validMonthDay(v) {
+  const m = /^(\d{2})-(\d{2})$/.exec(String(v || ''));
+  if (!m) return false;
+  const month = Number(m[1]);
+  const day = Number(m[2]);
+  return month >= 1 && month <= 12 && day >= 1 && day <= DAYS_IN_MONTH[month - 1];
+}
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+// Rules that hold whatever was saved: safeguards that can't be switched off, and stored numbers
+// kept inside today's limits (an old daily limit of 500 reads as 100).
+function enforceRules(s) {
+  s.compliance.include_opt_out = true;
+  s.compliance.skip_no_solicit = true;
+  for (const [path, [lo, hi]] of Object.entries(LIMITS)) {
+    const [section, key] = path.split('.');
+    const v = Number(s[section]?.[key]);
+    s[section][key] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : DEFAULT_SETTINGS[section][key];
+  }
+  if (s.sender.reply_to && !onSenderDomain(s.sender.reply_to)) s.sender.reply_to = '';
+  for (const k of ['quiet_start', 'quiet_end']) if (!validMonthDay(s.sending[k])) s.sending[k] = DEFAULT_SETTINGS.sending[k];
+  return s;
+}
 
 function clampPatch(section, patch) {
   const out = { ...patch };
@@ -91,6 +143,8 @@ function clampPatch(section, patch) {
   if (section === 'compliance') {
     // Spam Act 2003 s18: every commercial email needs a working unsubscribe facility. Always on.
     if ('include_opt_out' in out) out.include_opt_out = true;
+    // A published "no unsolicited email" notice means no consent: those leads are never emailed.
+    if ('skip_no_solicit' in out) out.skip_no_solicit = true;
     if ('opt_out_text' in out) {
       const t = String(out.opt_out_text || '').trim().slice(0, 300);
       out.opt_out_text = /unsubscribe|opt[ -]?out|remove|stop/i.test(t) ? t : DEFAULT_SETTINGS.compliance.opt_out_text;
@@ -98,7 +152,18 @@ function clampPatch(section, patch) {
   }
   if (section === 'sender') {
     if ('from_name' in out) out.from_name = String(out.from_name || '').replace(/[<>"\r\n]/g, '').trim().slice(0, 80);
-    if ('reply_to' in out) out.reply_to = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(String(out.reply_to || '').trim()) ? String(out.reply_to).trim() : '';
+    if ('reply_to' in out) {
+      // Replies should come back to humanstudios.co: a Reply-To on another domain is a phishing signal
+      // to spam filters, and replies sent there would never reach the inbox check.
+      const v = String(out.reply_to || '').trim();
+      if (v && !EMAIL_RE.test(v)) throw badRequest('Enter a full Reply-To address, or leave it empty.');
+      if (v && !onSenderDomain(v)) throw badRequest(`The Reply-To has to be an address @${config.sender.domain}, or empty so replies come back to ${config.sender.expectedEmail}.`);
+      out.reply_to = v;
+    }
+    if ('dkim_selector' in out) {
+      const v = String(out.dkim_selector || '').trim().toLowerCase().replace(/\._domainkey(\..*)?$/, '');
+      out.dkim_selector = /^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?$/.test(v) ? v : DEFAULT_SETTINGS.sender.dkim_selector;
+    }
     if ('signature' in out) out.signature = String(out.signature || '').slice(0, 1000);
     if ('first_name' in out) out.first_name = String(out.first_name || '').replace(/[<>{}\r\n]/g, '').trim().slice(0, 40);
   }
@@ -110,6 +175,12 @@ function clampPatch(section, patch) {
   if (section === 'sending') {
     for (const t of ['start_time', 'end_time']) {
       if (t in out && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(out[t]))) delete out[t];
+    }
+    for (const t of ['quiet_start', 'quiet_end']) {
+      if (t in out && !validMonthDay(out[t])) delete out[t];
+    }
+    for (const t of ['skip_public_holidays', 'quiet_enabled', 'warmup_enabled', 'spread_evenly']) {
+      if (t in out) out[t] = Boolean(out[t]);
     }
     if ('days' in out) {
       out.days = Array.isArray(out.days)
@@ -156,3 +227,29 @@ export async function setState(key, value) {
 }
 
 export function invalidateSettingsCache() { cache = null; }
+
+// One-off changes to stored settings, each applied once (migrate.js runs these on every start).
+const SETTINGS_MIGRATIONS = [
+  {
+    // The bounce pause moved from 5% to 3%. Saving any sending setting stores the whole section, so
+    // the old default lives on in the database: move it too. A rate chosen later is left alone.
+    id: '2026-12-bounce-pause-3pct',
+    run: () => query(
+      `UPDATE settings SET value = jsonb_set(value, '{bounce_pause_rate}', '0.03'::jsonb), updated_at = NOW()
+       WHERE key = 'sending' AND value ? 'bounce_pause_rate' AND (value->>'bounce_pause_rate')::numeric = 0.05`,
+    ),
+  },
+];
+
+export async function migrateSettings() {
+  const done = new Set(await getState('settings_migrations', []));
+  for (const m of SETTINGS_MIGRATIONS) {
+    if (done.has(m.id)) continue;
+    // eslint-disable-next-line no-await-in-loop
+    await m.run();
+    done.add(m.id);
+    // eslint-disable-next-line no-await-in-loop
+    await setState('settings_migrations', [...done]);
+  }
+  cache = null;
+}

@@ -31,7 +31,7 @@ async function lookupMx(domain) {
 // If DNS itself is broken (no resolver, network outage), every lookup fails with ENOTFOUND.
 // Never treat that as "this domain has no mail server": check a domain that always has MX.
 let dnsHealth = { ok: null, at: 0 };
-async function dnsWorks() {
+export async function dnsWorks() {
   if (Date.now() - dnsHealth.at < 5 * 60 * 1000 && dnsHealth.ok !== null) return dnsHealth.ok;
   const r = await lookupMx('gmail.com');
   dnsHealth = { ok: r.ok === true, at: Date.now() };

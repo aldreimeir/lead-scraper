@@ -50,6 +50,13 @@ function SetupChecklist({ dash, settings, dns }) {
   );
 }
 
+/** The warm-up readout: which ramp sets today's limit. */
+function warmupText(s) {
+  if (s.dailyCapReason === 'ramp') return `Rising gradually · cap ${s.dailyCap}`;
+  if (!s.warmupEnabled) return 'Off';
+  return `Day ${s.warmupDay}${s.warmupRestarted ? ' (restarted)' : ''} · cap ${s.dailyCap}`;
+}
+
 function SendingCard({ sender, onChange }) {
   const [busy, run] = useAction();
   const s = senderSummary(sender);
@@ -69,13 +76,17 @@ function SendingCard({ sender, onChange }) {
     >
       <Status tone={s.tone}>{s.text}</Status>
       {sender.pausedReason && <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{sender.pausedReason}</p>}
+      {!sender.paused && sender.authHold && (
+        <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{sender.authHold.reason} <Link to="/outreach/settings" className="link">Open Outreach → Settings</Link></p>
+      )}
+      {sender.dayOff && <p className="sub mt-2">No emails today: {sender.dayOff}.</p>}
       {!sender.connected && <p className="sub mt-2">Connect hello@humanstudios.co to start sending. <Link to="/outreach/settings" className="link">Connect Gmail →</Link></p>}
       <div className="mt-5">
         <div className="mb-2 flex justify-between"><span className="cap">Sent today</span><span className="num text-[13px] text-cream-100">{sender.sentToday} / {sender.dailyCap}</span></div>
         <Progress value={sender.sentToday} max={sender.dailyCap} size="lg" />
       </div>
       <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4">
-        <div><dt className="cap mb-1">Warm-up</dt><dd className="text-[13px] text-cream-100">{sender.warmupEnabled ? `Day ${sender.warmupDay} · cap ${sender.dailyCap}` : 'Off'}</dd></div>
+        <div><dt className="cap mb-1">Warm-up</dt><dd className="text-[13px] text-cream-100">{warmupText(sender)}</dd></div>
         <div><dt className="cap mb-1">This hour</dt><dd className="num text-[13px] text-cream-100">{sender.sentLastHour} / {sender.hourlyCap}</dd></div>
         <div><dt className="cap mb-1">Waiting</dt><dd className="num text-[13px] text-cream-100">{n(sender.dueNow)}</dd></div>
         <div>

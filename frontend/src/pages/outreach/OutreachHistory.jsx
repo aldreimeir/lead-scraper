@@ -27,7 +27,9 @@ function senderLine(s) {
   if (!s) return '';
   if (!s.connected) return 'Not connected';
   if (s.paused) return s.pausedReason ? `Paused: ${s.pausedReason}` : 'Paused';
+  if (s.authHold) return s.authHold.reason;
   if (s.blockedUntil) return 'Gmail’s daily limit reached; resumes tomorrow';
+  if (s.dayOff) return `No emails today: ${s.dayOff}${s.nextWindowOpen ? `; next ${fmtWhen(s.nextWindowOpen)}` : ''}`;
   if (!s.windowOpen) return `Outside sending hours${s.nextWindowOpen ? `; next ${fmtWhen(s.nextWindowOpen)}` : ''}`;
   if (s.sentToday >= s.dailyCap) return 'Today’s limit reached; continues tomorrow';
   if (s.dueNow > 0) return 'Sending';
@@ -93,9 +95,10 @@ export default function OutreachHistory() {
             {' '}· {q.sent_today}/{q.daily_cap} sent today
             {q.queued > 0 && q.finish && <> · done by {q.finish.label}</>}
           </div>
-          <div style={{ flex: 1, minWidth: 160, fontSize: 12, color: status?.paused || !status?.connected ? '#d4a54a' : 'var(--muted)' }}>
+          <div style={{ flex: 1, minWidth: 160, fontSize: 12, color: status?.paused || !status?.connected || status?.authHold ? '#d4a54a' : 'var(--muted)' }}>
             {senderLine(status)}
             {status && !status.connected && <> · <Link to="/outreach/settings" className="link">Connect</Link></>}
+            {status?.connected && !status.paused && status.authHold && <> · <Link to="/outreach/settings" className="link">Open settings</Link></>}
             {status?.followUpsHeld && status.connected && <> · follow-ups wait until the inbox has been checked</>}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>

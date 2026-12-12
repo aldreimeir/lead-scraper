@@ -19,7 +19,9 @@ export function senderSummary(s) {
   if (!s) return { tone: 'idle', text: 'Checking…' };
   if (!s.connected) return { tone: 'err', text: 'Gmail not connected' };
   if (s.paused) return { tone: 'warn', text: s.pausedReason ? 'Paused automatically' : 'Sending paused' };
+  if (s.authHold) return { tone: 'warn', text: 'On hold: domain setup' };
   if (s.blockedUntil) return { tone: 'warn', text: 'Gmail daily limit reached' };
+  if (s.dayOff) return { tone: 'idle', text: 'No sending today' };
   if (!s.windowOpen) return { tone: 'idle', text: 'Outside sending hours' };
   if (s.sentToday >= s.dailyCap) return { tone: 'idle', text: 'Daily limit reached' };
   if (s.dueNow > 0) return { tone: 'run', text: 'Sending' };

@@ -9,7 +9,7 @@ import {
   disconnect,
 } from '../email/gmail.js';
 import { getMailbox, deliver } from '../email/mailbox.js';
-import { checkSenderDomain } from '../email/dns.js';
+import { refreshDomainAuth, blocklistStatus } from '../email/guards.js';
 import { buildMime, makeMessageId } from '../email/mime.js';
 import { senderStatus, senderIdentity } from '../email/sender.js';
 import { syncInbox } from '../email/inbox.js';
@@ -146,13 +146,19 @@ r.post('/gmail/test', async (req, res) => {
   }
 });
 
+// The domain's DNS (MX, SPF, DKIM, DMARC) and the Spamhaus blocklist. A fresh check also updates the
+// sender's own view, so fixing SPF or DKIM lifts the hold on sending straight away.
 r.get('/gmail/dns', async (req, res) => {
-  const cached = await getState('dns_check');
   const fresh = req.query.fresh === '1';
-  if (!fresh && cached?.checkedAt && Date.now() - new Date(cached.checkedAt).getTime() < 30 * 60 * 1000) return res.json(cached);
-  const result = await checkSenderDomain(config.sender.domain);
-  await setState('dns_check', result);
-  res.json(result);
+  const settings = await getSettings();
+  const selector = settings.sender.dkim_selector;
+  let check = await getState('dns_check');
+  let auth = await getState('sender:domain_auth');
+  const stale = !check?.checkedAt || Date.now() - new Date(check.checkedAt).getTime() >= 30 * 60 * 1000
+    || check.domain !== config.sender.domain || (check.dkimSelector || 'google') !== selector;
+  if (fresh || stale) ({ check, auth } = await refreshDomainAuth(settings));
+  const blocklist = await blocklistStatus({ fresh });
+  res.json({ ...check, hold: auth?.hold || null, blocklist, dkimSelector: selector });
 });
 
 // ---------------------------------------------------------------------------

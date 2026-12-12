@@ -121,6 +121,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
   const handoffPending = useRef(includeIds.length > 0);
   const timer = useRef(null);
   const seq = useRef(0);
+  const seen = useRef(new Map()); // every lead the list has shown, so picks stay known after a new search
 
   // Leads picked on the Leads page arrive as ?leads=1,2,3: select them, then tidy the address bar.
   useEffect(() => {
@@ -133,6 +134,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     api(`/outreach/recipients${qs({ search: s.trim(), source: src === 'all' ? '' : src, sector: sec, show: sh === 'all' ? 'all' : '', include: inc })}`)
       .then((d) => {
         if (id !== seq.current) return;
+        (d.leads || []).forEach((l) => seen.current.set(l.id, l));
         setLeads(d.leads || []);
         setCounts({ total: d.total || 0, ready: d.ready || 0 });
         // Leads picked on the Leads page: keep the ones that can be emailed, and say why the rest were left out.
@@ -216,12 +218,15 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
   const fromEmail = smtp?.mailbox_email || smtp?.from_email || meta?.sender?.email || 'hello@humanstudios.co';
   const fromName = meta?.sender?.name || smtp?.from_name || 'Human Studios';
 
+  const sameWording = sameWordingWarning(`${subject}\n${rawMode ? rawBody : JSON.stringify(blocks)}`,
+    selectedList.map((id) => seen.current.get(id)).filter(Boolean), selectedList.length);
+
   async function send() {
     if (!smtp?.ready) { setErr(`Connect ${fromEmail} first (Outreach → Settings).`); return; }
     if (!selectedIds.size) { setErr('Select at least one lead'); return; }
     if (!subject.trim()) { setErr('Add a subject line'); return; }
     const n = selectedIds.size;
-    if (!window.confirm(`Queue ${n} email${n !== 1 ? 's' : ''} from ${fromEmail}?\n\nThey go out one at a time during sending hours. You can cancel any that haven't gone yet from History.`)) return;
+    if (!window.confirm(`Queue ${n} email${n !== 1 ? 's' : ''} from ${fromEmail}?\n\nThey go out one at a time during sending hours. You can cancel any that haven't gone yet from History.${sameWording ? `\n\n⚠ ${sameWording}` : ''}`)) return;
     setErr(''); setSending(true); setResult(null);
     try {
       const r = await api('/outreach/send', { method: 'POST', body: { lead_ids: selectedList, ...payload() } });
@@ -626,6 +631,8 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
         </div>
       )}
 
+      {sameWording && <div style={{ fontSize: 12, color: '#d4a54a', lineHeight: 1.5, marginBottom: 10 }}>⚠ {sameWording}</div>}
+
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <button type="button" className="btn btn-teal" disabled={sending || !selectedIds.size} onClick={send} style={{ minWidth: 180 }}>
           {sending ? <span className="spin" /> : `Send to ${selectedIds.size || 0} lead${selectedIds.size !== 1 ? 's' : ''}`}
@@ -645,6 +652,21 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
       </div>
     </div>
   );
+}
+
+/**
+ * The server's same-wording check (email/lint.js), so it shows before sending: 10 or more of the leads
+ * (and at least half) getting the same wording looks like bulk mail. picked: the selected leads this page
+ * has loaded; total: how many are selected.
+ */
+function sameWordingWarning(text, picked, total, min = 10) {
+  if (total < min) return '';
+  const personal = /\{\{\s*personal_line\b/i.test(text);
+  const same = personal ? picked.filter((l) => !l.has_personal_line).length : total;
+  if (same < min || same * 2 < total) return '';
+  return personal
+    ? `${same} of these ${total} leads have no personal line, so they all get the same fallback sentence. Lots of near-identical emails from one address look like bulk mail to spam filters. Write a personal line for your best leads first (Leads → open a lead), or send to fewer at a time.`
+    : `These ${total} emails are the same apart from names. Lots of near-identical emails from one address look like bulk mail to spam filters. Add {{personal_line}} to the email and write one for your best leads (Leads → open a lead), or send to fewer at a time.`;
 }
 
 function RangeRow({ label, value, max, step, onChange }) {

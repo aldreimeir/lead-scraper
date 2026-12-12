@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 process.env.SESSION_SECRET ||= 'unit-test-session-secret-0123456789';
 process.env.ENCRYPTION_KEY ||= 'unit-test-encryption-key-0123456789';
 
-const { lintEmail } = await import('../src/email/lint.js');
+const { lintEmail, identifiesSender, sameWordingWarning } = await import('../src/email/lint.js');
 const policy = await import('../src/email/policy.js');
 const { classifyIncoming, ownReplyText } = await import('../src/email/classify.js');
 const { renderStep, missingTagsFor, asciiPunctuation } = await import('../src/email/compose.js');
@@ -22,7 +22,9 @@ const fetcher = await import('../src/scraper/crawl/fetcher.js');
 const text = await import('../src/utils/text.js');
 const crypto = await import('../src/crypto.js');
 const unsub = await import('../src/email/unsubscribe.js');
-const { DEFAULT_SETTINGS } = await import('../src/settings.js');
+const { DEFAULT_SETTINGS, onSenderDomain, validMonthDay } = await import('../src/settings.js');
+const dnsCheck = await import('../src/email/dns.js');
+const guards = await import('../src/email/guards.js');
 const placesMap = await import('../src/scraper/places-map.js');
 const overture = await import('../src/scraper/sources/overture.js');
 const cacheRules = await import('../src/scraper/cache-rules.js');
@@ -660,6 +662,188 @@ describe('send queue estimate', () => {
     const fri6pm = new Date('2026-12-11T07:00:00Z');
     assert.equal(policy.estimateFinish(5, s, { sentToday: 10, sendingDays: 0 }, fri6pm).date, '2026-12-14');
     assert.equal(policy.estimateFinish(0, s, {}, fri11am), null);
+  });
+});
+
+describe('days off: NSW public holidays and the Christmas break', () => {
+  const OFF = { ...SENDING, skip_public_holidays: true, quiet_enabled: true, quiet_start: '12-22', quiet_end: '01-05' };
+  const HOLIDAYS_ONLY = { ...OFF, quiet_enabled: false };
+  const dates = (y) => [...policy.nswPublicHolidays(y).keys()];
+
+  it('works out Easter', () => {
+    assert.deepEqual(policy.easterSunday(2026), { month: 4, day: 5 });
+    assert.deepEqual(policy.easterSunday(2027), { month: 3, day: 28 });
+    assert.deepEqual(policy.easterSunday(2025), { month: 4, day: 20 });
+  });
+
+  it('lists the NSW public holidays, with the extra weekday when one falls on a weekend', () => {
+    assert.deepEqual(dates(2026), [
+      '2026-01-01', '2026-01-26', '2026-04-03', '2026-04-04', '2026-04-05', '2026-04-06', '2026-04-25',
+      '2026-06-08', '2026-10-05', '2026-12-25', '2026-12-26', '2026-12-28',
+    ]);
+    // Christmas on a Saturday: Monday 27 and Tuesday 28 are holidays too.
+    assert.ok(['2027-12-25', '2027-12-26', '2027-12-27', '2027-12-28'].every((d) => dates(2027).includes(d)));
+    // Christmas on a Sunday: Boxing Day is the Monday, and Tuesday 27 is added.
+    assert.ok(['2022-12-26', '2022-12-27'].every((d) => dates(2022).includes(d)));
+    assert.ok(dates(2022).includes('2022-01-03'), 'New Year’s Day on a Saturday adds the Monday');
+    assert.ok(dates(2023).includes('2023-01-02'), 'New Year’s Day on a Sunday adds the Monday');
+    assert.ok(dates(2025).includes('2025-01-27') && !dates(2025).includes('2025-01-26'), 'Australia Day moves to the Monday');
+    assert.ok(!dates(2026).includes('2026-04-27'), 'no substitute for Anzac Day in NSW');
+    assert.ok(!dates(2026).some((d) => d.startsWith('2026-08')), 'the August Bank Holiday only closes banks');
+  });
+
+  it('treats the Christmas break as one period across the new year', () => {
+    assert.equal(policy.inQuietPeriod(12, 22, OFF), true);
+    assert.equal(policy.inQuietPeriod(1, 5, OFF), true);
+    assert.equal(policy.inQuietPeriod(12, 21, OFF), false);
+    assert.equal(policy.inQuietPeriod(1, 6, OFF), false);
+    assert.equal(policy.inQuietPeriod(7, 8, { quiet_enabled: true, quiet_start: '07-01', quiet_end: '07-14' }), true);
+    assert.equal(policy.inQuietPeriod(12, 25, { ...OFF, quiet_enabled: false }), false);
+    assert.equal(policy.monthDayLabel('01-05'), '5 Jan');
+  });
+
+  it('keeps the window shut on days off and opens it on the next working day', () => {
+    const xmasBreak = policy.windowInfo(new Date('2026-12-22T00:00:00Z'), OFF); // Tue 22 Dec, 11:00
+    assert.equal(xmasBreak.open, false);
+    assert.equal(xmasBreak.dayOff, 'Christmas break (no sending 22 Dec – 5 Jan)');
+    assert.equal(xmasBreak.nextOpen.toISOString(), '2027-01-05T21:30:00.000Z'); // Wed 6 Jan, 08:30
+    const boxing = policy.windowInfo(new Date('2026-12-27T23:00:00Z'), HOLIDAYS_ONLY); // Mon 28 Dec, 10:00
+    assert.equal(boxing.open, false);
+    assert.equal(boxing.dayOff, 'Boxing Day (additional day) (NSW public holiday)');
+    assert.equal(boxing.nextOpen.toISOString(), '2026-12-28T21:30:00.000Z'); // Tue 29 Dec
+    const workday = policy.windowInfo(new Date('2026-12-20T23:00:00Z'), OFF); // Mon 21 Dec, 10:00
+    assert.equal(workday.open, true);
+    assert.equal(workday.dayOff, null);
+    assert.equal(policy.windowInfo(new Date('2026-04-05T23:00:00Z'), HOLIDAYS_ONLY).dayOff, 'Easter Monday (NSW public holiday)');
+  });
+
+  it('moves follow-ups past holidays and the break', () => {
+    const at = policy.followUpTime(new Date('2026-12-20T23:00:00Z'), 3, OFF); // due Thu 24 Dec
+    assert.equal(sydneyParts(at).dateKey, '2027-01-06');
+    const easter = policy.followUpTime(new Date('2026-03-31T23:00:00Z'), 2, HOLIDAYS_ONLY); // due Fri 3 Apr (Good Friday)
+    assert.equal(sydneyParts(easter).dateKey, '2026-04-07'); // Easter Monday is off too
+  });
+
+  it('leaves days off out of the queue estimate', () => {
+    const s = { ...OFF, daily_cap: 40, warmup_enabled: false, warmup_start_cap: 10, warmup_increment: 3 };
+    // Fri 18 Dec, 11:00: 40 today, 40 on Mon 21, then nothing until Wed 6 Jan.
+    assert.deepEqual(policy.estimateFinish(100, s, { sentToday: 0, warmDays: 10 }, new Date('2026-12-18T00:00:00Z')), { date: '2027-01-06', days: 3, startsToday: true });
+  });
+});
+
+describe('volume only rises gradually', () => {
+  const s = { daily_cap: 40, warmup_enabled: true, warmup_start_cap: 10, warmup_increment: 3 };
+
+  it('restarts the warm-up after two weeks or more without sending', () => {
+    const days = [{ date: '2026-11-01', n: 30 }, { date: '2026-11-20', n: 12 }, { date: '2026-11-23', n: 15 }, { date: '2026-12-01', n: 9 }];
+    assert.deepEqual(policy.sendingHistory(days, '2026-12-10'), { warmDays: 3, recentPeak: 9, restarted: true, lastSentDate: '2026-12-01' });
+    // 14 days off is fine; from the 15th the ramp starts again.
+    assert.equal(policy.sendingHistory([{ date: '2026-12-01', n: 40 }], '2026-12-15').warmDays, 1);
+    assert.equal(policy.sendingHistory([{ date: '2026-12-01', n: 40 }], '2026-12-16').warmDays, 0);
+    assert.equal(policy.sendingHistory([{ date: '2026-12-10', n: 5 }, { date: '2026-12-12', n: 50 }], '2026-12-12').recentPeak, 5, 'today doesn’t count');
+    assert.deepEqual(policy.sendingHistory([], '2026-12-12'), { warmDays: 0, recentPeak: 0, restarted: false, lastSentDate: null });
+  });
+
+  it('never goes far above the busiest recent day, or above 100', () => {
+    assert.equal(policy.effectiveDailyCap(s, { warmDays: 10, recentPeak: 40 }), 40);
+    assert.equal(policy.effectiveDailyCap(s, { warmDays: 10, recentPeak: 5 }), 10, 'quiet lately: back to the Day 1 limit');
+    assert.equal(policy.effectiveDailyCap(s, { warmDays: 10, recentPeak: 20 }), 24, '20% above the busiest recent day');
+    const noWarmup = { ...s, warmup_enabled: false, daily_cap: 500 };
+    assert.equal(policy.effectiveDailyCap(noWarmup, { warmDays: 0, recentPeak: 0 }), 10);
+    assert.equal(policy.effectiveDailyCap(noWarmup, { warmDays: 0, recentPeak: 90 }), 100, 'never above 100 a day');
+    assert.equal(policy.effectiveDailyCap(noWarmup, 0), 100, 'a bare number is the warm-up day, without the recent-volume limit');
+    assert.equal(policy.rampLimit({ warmup_start_cap: 10, warmup_increment: 0 }, 12), 15);
+  });
+
+  it('follows the ramp in the queue estimate', () => {
+    const fri11am = new Date('2026-12-11T00:00:00Z');
+    const flat = { ...SENDING, ...s, warmup_enabled: false };
+    // Without the limit, 40 a day clears 100 by Tuesday. A mailbox that hasn't sent lately rises from
+    // 10: 10, 13, 16, 20, 24, then 29 on Friday.
+    assert.equal(policy.estimateFinish(100, flat, { sentToday: 0, warmDays: 0 }, fri11am).date, '2026-12-15');
+    assert.deepEqual(policy.estimateFinish(100, flat, { sentToday: 0, warmDays: 0, recentPeak: 0 }, fri11am), { date: '2026-12-18', days: 6, startsToday: true });
+  });
+});
+
+describe('Spam Act sender identification and same-wording warning', () => {
+  const codes = (r) => r.issues.map((i) => i.code);
+  const identity = { domain: 'humanstudios.co' };
+
+  it('blocks an email that doesn’t say it’s from Human Studios', () => {
+    assert.equal(identifiesSender('Alex\nhumanstudios.co', 'humanstudios.co'), true);
+    assert.equal(identifiesSender('Alex at Human  Studios'), true);
+    assert.equal(identifiesSender('Alex'), false);
+    const body = 'Hi there,\n\nA quick idea for your next campaign. Would next week suit for a coffee?\n\nAlex';
+    assert.ok(codes(lintEmail({ subject: 'A quick idea', text: body, identity })).includes('no_sender_id'));
+    assert.ok(!codes(lintEmail({ subject: 'A quick idea', text: `${body}\n\n-- \nHuman Studios`, identity })).includes('no_sender_id'));
+    // A template is judged with the signature it will get.
+    assert.ok(!codes(lintEmail({ subject: 'A quick idea', text: body, templateMode: true, identity: { ...identity, signature: 'Human Studios\nhumanstudios.co' } })).includes('no_sender_id'));
+    // A follow-up has to say so itself: the quoted first email doesn't count.
+    const follow = 'Just checking this reached you.\n\nOn Tue, 1 Dec 2026 at 10:02, Human Studios <hello@humanstudios.co> wrote:\n> Hi';
+    assert.ok(codes(lintEmail({ subject: '', text: follow, isFollowUp: true, identity })).includes('no_sender_id'));
+    assert.ok(!codes(lintEmail({ subject: 'A quick idea', text: body })).includes('no_sender_id'), 'only checked when asked');
+  });
+
+  it('warns when many emails would read the same', () => {
+    const leads = (withLine, without) => [
+      ...Array.from({ length: withLine }, () => ({ personal_line: 'Loved the new campaign.' })),
+      ...Array.from({ length: without }, () => ({ personal_line: null })),
+    ];
+    assert.match(sameWordingWarning('Hi {{first_name|there}}, an idea for {{business}}', leads(0, 12)), /^These 12 emails are the same apart from names/);
+    assert.match(sameWordingWarning('Hi,\n{{personal_line|I love your work.}}', leads(3, 12)), /^12 of these 15 leads have no personal line/);
+    assert.equal(sameWordingWarning('Hi,\n{{personal_line|I love your work.}}', leads(12, 3)), null);
+    assert.equal(sameWordingWarning('Hi there', leads(0, 9)), null, 'a handful is fine');
+  });
+});
+
+describe('reputation guards', () => {
+  it('reads Spamhaus answers, never taking an error code for a listing', () => {
+    assert.equal(dnsCheck.readDblAnswer([]).status, 'clear');
+    assert.deepEqual(dnsCheck.readDblAnswer(['127.0.1.2']), { status: 'listed', code: '127.0.1.2', detail: 'listed as a spam domain' });
+    assert.equal(dnsCheck.readDblAnswer(['127.0.1.102']).status, 'listed');
+    for (const code of ['127.255.255.252', '127.255.255.254', '127.255.255.255']) assert.equal(dnsCheck.readDblAnswer([code]).status, 'unknown', code);
+    assert.match(dnsCheck.readDblAnswer(['127.255.255.254']).detail, /SPAMHAUS_DQS_KEY/);
+  });
+
+  it('looks the domain up on the public mirror, or through DQS with a key it never shows', async () => {
+    const asked = [];
+    const lookup = async (name) => { asked.push(name); return []; };
+    assert.equal((await dnsCheck.checkBlocklist('humanstudios.co', { lookup, dqsKey: '' })).status, 'clear');
+    assert.equal((await dnsCheck.checkBlocklist('humanstudios.co', { lookup, dqsKey: 'abc123' })).via, 'dqs');
+    assert.deepEqual(asked, ['humanstudios.co.dbl.spamhaus.org', 'humanstudios.co.abc123.dbl.dq.spamhaus.net']);
+    const failed = await dnsCheck.checkBlocklist('humanstudios.co', { lookup: async (n) => { throw new Error(`queryA ESERVFAIL ${n}`); }, dqsKey: 'abc123' });
+    assert.equal(failed.status, 'unknown');
+    assert.ok(!failed.detail.includes('abc123'), failed.detail);
+    const noDns = await dnsCheck.checkBlocklist('humanstudios.co', { lookup, dqsKey: '', dnsOk: async () => false });
+    assert.equal(noDns.status, 'unknown', '"not listed" only counts when DNS works');
+  });
+
+  it('holds sending only when SPF or DKIM definitely fails', () => {
+    const check = (spf, dkim, dmarc = 'fail') => ({ domain: 'humanstudios.co', checks: [{ key: 'spf', label: 'SPF', status: spf }, { key: 'dkim', label: 'DKIM', status: dkim }, { key: 'dmarc', label: 'DMARC', status: dmarc }] });
+    assert.equal(guards.authHoldFrom(check('pass', 'pass')), null);
+    assert.equal(guards.authHoldFrom(check('unknown', 'unknown')), null, 'a failed lookup is not a missing record');
+    assert.match(guards.authHoldFrom(check('fail', 'pass')).reason, /^On hold until SPF is set up for humanstudios\.co/);
+    assert.match(guards.authHoldFrom(check('fail', 'fail')).reason, /^On hold until SPF and DKIM are set up/);
+  });
+
+  it('needs 20 emails before a rate counts', () => {
+    assert.equal(guards.rateTrips({ sent: 19, events: 5, limit: 0.03 }), false);
+    assert.equal(guards.rateTrips({ sent: 30, events: 1, limit: 0.03 }), true);
+    assert.equal(guards.rateTrips({ sent: 40, events: 2, limit: 0.05, minEvents: 3 }), false);
+    assert.equal(guards.rateTrips({ sent: 40, events: 3, limit: 0.05, minEvents: 3 }), true);
+  });
+
+  it('keeps the Reply-To on the sending domain and checks the Christmas break dates', () => {
+    assert.equal(onSenderDomain('studio@humanstudios.co', 'humanstudios.co'), true);
+    assert.equal(onSenderDomain('studio@mail.humanstudios.co', 'humanstudios.co'), true);
+    assert.equal(onSenderDomain('alex@gmail.com', 'humanstudios.co'), false);
+    assert.equal(onSenderDomain('x@nothumanstudios.co', 'humanstudios.co'), false);
+    assert.equal(validMonthDay('12-22'), true);
+    assert.equal(validMonthDay('02-29'), true);
+    assert.equal(validMonthDay('02-30'), false);
+    assert.equal(validMonthDay('22/12'), false);
+    assert.equal(DEFAULT_SETTINGS.sending.bounce_pause_rate, 0.03);
+    assert.equal(DEFAULT_SETTINGS.compliance.skip_no_solicit, true);
   });
 });
 

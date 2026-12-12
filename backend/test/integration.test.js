@@ -72,7 +72,11 @@ before(async () => {
     sender: await import('../src/email/sender.js'),
     inbox: await import('../src/email/inbox.js'),
     settings: await import('../src/settings.js'),
+    guards: await import('../src/email/guards.js'),
   };
+  // The sender checks humanstudios.co's real DNS (SPF, DKIM, Spamhaus) before sending. Start from a
+  // recent passing check so the tests don't depend on the live records; the guard test sets others.
+  await passingDnsChecks();
   const app = createApp();
   server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   base = `http://127.0.0.1:${server.address().port}`;
@@ -85,6 +89,12 @@ after(async () => {
   await s3?.close();
   await mods?.db.pool.end();
 });
+
+async function passingDnsChecks() {
+  const checkedAt = new Date().toISOString();
+  await mods.settings.setState('sender:domain_auth', { domain: 'humanstudios.co', checkedAt, hold: null, spf: 'pass', dkim: 'pass' });
+  await mods.settings.setState('sender:blocklist', { domain: 'humanstudios.co', checkedAt, status: 'clear', detail: 'not listed', via: 'public' });
+}
 
 async function tick() {
   // Each tick sends at most one email, then spaces out the next. Clear spacing for the test.
@@ -205,8 +215,10 @@ test('leads + campaign setup: skips leads without email, lints and previews', { 
   const lint = await api('POST', '/api/lint', { subject: 'FREE!!! Act now', body_text: 'Click here {{first_name}} https://bit.ly/x', step_order: 1 });
   assert.equal(lint.data.level, 'risky');
 
-  // Sending window: always open for the test.
-  await api('PUT', '/api/settings', { sending: { days: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '23:59' } });
+  // Sending window: always open for the test, holidays and the Christmas break included.
+  await api('PUT', '/api/settings', {
+    sending: { days: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '23:59', skip_public_holidays: false, quiet_enabled: false },
+  });
   const start = await api('POST', `/api/campaigns/${campaignId}/start`);
   assert.equal(start.status, 200, JSON.stringify(start.data));
 });
@@ -667,6 +679,119 @@ test('Outreach: designed email is multipart and safe; follow-ups wait for a fres
   await mods.inbox.syncInbox();
   assert.equal(await tick(), 'sent');
   assert.deepEqual(smtp.state.sent.at(-1).envelope.to, ['info@foldgoods.com.au']);
+});
+
+test('reputation guards: SPF/DKIM hold, blocklist and opt-out pauses, two soft bounces, locked rules', { skip }, async () => {
+  const { setState, getSettings } = mods.settings;
+  const r0 = await api('POST', '/api/leads', { company: 'Guard House', email: 'hello@guardhouse.com.au', website: 'https://guardhouse.com.au', vertical: 'fashion' });
+  assert.equal(r0.status, 201, JSON.stringify(r0.data));
+  const guardLead = r0.data.lead.id;
+  await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ('guardhouse.com.au', TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`);
+
+  // Settings that can't be loosened: no-solicit stays on, the daily limit tops out at 100, and the
+  // Reply-To has to be on humanstudios.co.
+  let r = await api('PUT', '/api/settings', { compliance: { skip_no_solicit: false }, sending: { daily_cap: 500, warmup_start_cap: 500 } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.settings.compliance.skip_no_solicit, true);
+  assert.equal(r.data.settings.sending.daily_cap, 100);
+  assert.equal(r.data.settings.sending.warmup_start_cap, 50);
+  r = await api('PUT', '/api/settings', { sender: { reply_to: 'alex@gmail.com' } });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /@humanstudios\.co/);
+  r = await api('PUT', '/api/settings', { sender: { reply_to: 'studio@humanstudios.co' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.settings.sender.reply_to, 'studio@humanstudios.co');
+
+  // Every email has to say it's from Human Studios: with a bare signature, an email that doesn't is refused.
+  await api('PUT', '/api/settings', { sender: { signature: 'Alex' } });
+  const anonymous = { mode: 'plain', subject: 'A thought for {{business}}', body: 'Hi {{first_name|there}},\n\nA quick idea for your next campaign. Would next week suit for a coffee?\n\nAlex', follow_up: { enabled: false } };
+  r = await api('POST', '/api/outreach/send', { ...anonymous, lead_ids: [guardLead] });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /Human Studios/);
+  await api('PUT', '/api/settings', { sender: { signature: mods.settings.DEFAULT_SETTINGS.sender.signature } });
+  r = await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [guardLead] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+
+  // SPF missing: nothing goes out and the status says why. Fixed: the hold lifts by itself.
+  await setState('sender:domain_auth', {
+    domain: 'humanstudios.co', checkedAt: new Date().toISOString(), spf: 'fail', dkim: 'pass',
+    hold: mods.guards.authHoldFrom({ domain: 'humanstudios.co', checks: [{ key: 'spf', label: 'SPF', status: 'fail', message: 'No SPF record' }] }),
+  });
+  const before = smtp.state.sent.length;
+  assert.equal(await tick(), 'auth_hold');
+  assert.equal(smtp.state.sent.length, before);
+  const held = (await api('GET', '/api/sending/status')).data;
+  assert.match(held.authHold.reason, /^On hold until SPF is set up for humanstudios\.co/);
+
+  // On the Spamhaus blocklist: sending pauses, and stays paused until a check finds it clear.
+  await passingDnsChecks();
+  await setState('sender:blocklist', { domain: 'humanstudios.co', checkedAt: new Date().toISOString(), status: 'listed', code: '127.0.1.2', detail: 'listed as a spam domain', via: 'public' });
+  assert.equal(await tick(), 'blocklist_pause');
+  let settings = await getSettings({ fresh: true });
+  assert.equal(settings.sending.paused, true);
+  assert.match(settings.sending.auto_paused_reason, /Spamhaus domain blocklist \(listed as a spam domain\)/);
+  await api('POST', '/api/sending/resume');
+  assert.equal(await tick(), 'blocklist_pause', 'still listed: paused again');
+  await passingDnsChecks();
+  await api('POST', '/api/sending/resume');
+  assert.equal(await tick(), 'sent');
+  const m = smtp.state.sent.at(-1);
+  assert.deepEqual(m.envelope.to, ['hello@guardhouse.com.au']);
+  assert.equal(m.parsed.replyTo.value[0].address, 'studio@humanstudios.co');
+  await api('PUT', '/api/settings', { sender: { reply_to: '' } });
+
+  // Mailbox full twice in a month: the follow-up waits after the first, and the second stops all email to it.
+  const delay = (n) => ({
+    from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>', subject: 'Delivery Status Notification (Delay)',
+    text: `Message ${n} to hello@guardhouse.com.au is delayed. The recipient mailbox is full. Gmail will retry for 46 more hours.`,
+  });
+  const clBefore = await mods.db.one('SELECT * FROM campaign_leads WHERE lead_id = $1', [guardLead]);
+  imap.receive(delay(1));
+  let res = await mods.inbox.syncInbox();
+  assert.deepEqual(res.counts, { soft_bounce: 1 });
+  let cl = await mods.db.one('SELECT * FROM campaign_leads WHERE lead_id = $1', [guardLead]);
+  assert.equal(cl.status, 'in_progress');
+  assert.ok(new Date(cl.next_send_at) >= new Date(Math.max(new Date(clBefore.next_send_at), Date.now() + 3.9 * 86400000)), 'the follow-up waits a few days');
+  imap.receive(delay(2));
+  res = await mods.inbox.syncInbox();
+  assert.deepEqual(res.counts, { soft_bounce: 1 });
+  cl = await mods.db.one('SELECT * FROM campaign_leads WHERE lead_id = $1', [guardLead]);
+  assert.equal(cl.status, 'bounced');
+  const sup = await mods.db.one(`SELECT reason FROM suppressions WHERE email = 'hello@guardhouse.com.au'`);
+  assert.equal(sup.reason, 'soft_bounced');
+  const rec = (await api('GET', '/api/outreach/recipients?show=all&search=guard%20house')).data.leads[0];
+  assert.equal(rec.blocked, 'Email bounces');
+
+  // Opt-outs and "not interested" replies: 3 out of 20 emails pauses sending. After resuming, the
+  // count starts again from the pause instead of pausing straight away.
+  await setState('sender:guard_reset_at', new Date(Date.now() - 1000).toISOString());
+  await mods.db.query(`INSERT INTO messages (direction, kind, to_email, from_email, subject)
+    SELECT 'out', 'campaign', 'p' || g || '@guard.test', 'hello@humanstudios.co', 'Guard' FROM generate_series(1, 20) g`);
+  await mods.db.query(`INSERT INTO suppressions (email, reason, source) VALUES ('p1@guard.test', 'unsubscribed', 'one_click'), ('p2@guard.test', 'not_interested', 'reply')`);
+  assert.equal(await mods.guards.complaintGuard(await getSettings({ fresh: true })), false, 'two opt-outs are normal');
+  await mods.db.query(`INSERT INTO suppressions (email, reason, source) VALUES ('p3@guard.test', 'unsubscribed', 'reply')`);
+  assert.equal(await mods.guards.complaintGuard(await getSettings({ fresh: true })), true);
+  settings = await getSettings({ fresh: true });
+  assert.equal(settings.sending.paused, true);
+  assert.match(settings.sending.auto_paused_reason, /^Paused automatically: 3 people opted out or replied “not interested” to the last 2\d emails/);
+  await api('POST', '/api/sending/resume');
+  assert.equal(await mods.guards.complaintGuard(await getSettings({ fresh: true })), false, 'counting starts again from the pause');
+  assert.equal(await mods.guards.bounceGuard(await getSettings({ fresh: true })), false);
+  await mods.db.query(`DELETE FROM messages WHERE to_email LIKE '%@guard.test'`);
+  await mods.db.query(`DELETE FROM suppressions WHERE email LIKE '%@guard.test'`);
+});
+
+test('settings saved before the 3% bounce limit move to it once', { skip }, async () => {
+  const { DEFAULT_SETTINGS, migrateSettings, getSettings, setState } = mods.settings;
+  assert.equal(DEFAULT_SETTINGS.sending.bounce_pause_rate, 0.03);
+  await mods.db.query(`UPDATE settings SET value = jsonb_set(value, '{bounce_pause_rate}', '0.05'::jsonb) WHERE key = 'sending'`);
+  await setState('settings_migrations', []);
+  await migrateSettings();
+  assert.equal((await getSettings({ fresh: true })).sending.bounce_pause_rate, 0.03);
+  // Chosen again afterwards: left alone.
+  await api('PUT', '/api/settings', { sending: { bounce_pause_rate: 0.05 } });
+  await migrateSettings();
+  assert.equal((await getSettings({ fresh: true })).sending.bounce_pause_rate, 0.05);
 });
 
 after(async () => {
