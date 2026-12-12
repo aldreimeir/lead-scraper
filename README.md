@@ -13,8 +13,8 @@ It's modelled on [ddeonmadeit/Website-Leads](https://github.com/ddeonmadeit/Webs
 for a different job. The reference finds businesses *without* websites and sends through Resend.
 This version finds premium Sydney brands *with* websites, reads their sites for the right contact,
 and sends through Gmail so emails come from your real mailbox. The dashboard follows
-[kodiakskode/rawleads](https://github.com/kodiakskode/rawleads): its orange-and-black instrument-panel look,
-its layout, and its Outreach tab (Send Emails, Templates, History, and Settings with the app-password email
+[kodiakskode/rawleads](https://github.com/kodiakskode/rawleads): its instrument-panel look (recoloured in the
+black, white and grey of humanstudios.co), its layout, and its Outreach tab (Send Emails, Templates, History, and Settings with the app-password email
 setup). Behind it sits this app's own engine: Sydney lead finding, paced sending and reply handling.
 The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://github.com/ddeonmadeit/Helix-Estimator-Emails)
 (team pages, founder names, backing off busy sites).
@@ -112,7 +112,7 @@ How it sends:
 
 ### The dashboard
 
-- An orange-and-black instrument panel with keycap navigation: **Overview, Find, Leads, Outreach** and
+- An instrument panel in Human Studios' black, white and grey, with keycap navigation: **Overview, Find, Leads, Outreach** and
   Settings (⚙). The Find key lights up while a search is running. There's a live console while leads are
   being found, and 14-day sparklines on the overview. Dark is the default; switch to the light panel, or
   turn animations off, in the top bar or Settings → Display.

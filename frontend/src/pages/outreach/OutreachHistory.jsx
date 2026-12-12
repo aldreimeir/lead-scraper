@@ -11,15 +11,15 @@ const FILTERS = [
   ['bounced', 'Bounced', 'bounced'], ['opted_out', 'Opted out', 'opted_out'], ['problems', 'Problems', 'problems'], ['cancelled', 'Cancelled', 'cancelled'],
 ];
 const STATUS_STYLE = {
-  sent: { background: 'rgba(216,108,45,.12)', color: 'var(--teal)' },
+  sent: { background: 'rgba(var(--accent-rgb),.08)', color: 'var(--teal)' },
   replied: { background: 'rgba(82,168,120,.15)', color: '#5fb487' },
-  queued: { background: 'rgba(122,116,110,.14)', color: 'var(--dim)' },
+  queued: { background: 'rgba(116,116,116,.14)', color: 'var(--dim)' },
   paused: { background: 'rgba(212,165,74,.14)', color: '#d4a54a' },
   opted_out: { background: 'rgba(212,165,74,.14)', color: '#d4a54a' },
   bounced: { background: 'rgba(239,68,68,.15)', color: '#ef4444' },
   failed: { background: 'rgba(239,68,68,.15)', color: '#ef4444' },
-  skipped: { background: 'rgba(122,116,110,.14)', color: 'var(--muted)' },
-  cancelled: { background: 'rgba(122,116,110,.14)', color: 'var(--muted)' },
+  skipped: { background: 'rgba(116,116,116,.14)', color: 'var(--muted)' },
+  cancelled: { background: 'rgba(116,116,116,.14)', color: 'var(--muted)' },
 };
 const STATUS_LABEL = { opted_out: 'opted out' };
 

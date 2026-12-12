@@ -120,14 +120,14 @@ export default function OutreachSettings({ smtp, setSmtp }) {
         <div className="glass" style={{ padding: '12px 16px', marginBottom: 24, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span style={{
             width: 9, height: 9, borderRadius: '50%', flexShrink: 0,
-            background: smtp.ready ? 'radial-gradient(circle at 38% 30%,#ffdcb8,#e0793f 46%,#b5501f)' : '#d05050',
-            boxShadow: smtp.ready ? '0 0 7px 1px rgba(224,121,63,.75)' : '0 0 7px rgba(208,80,80,.7)',
+            background: smtp.ready ? 'var(--signal-glow)' : '#d05050',
+            boxShadow: smtp.ready ? '0 0 7px 1px rgba(var(--accent-rgb),.4)' : '0 0 7px rgba(208,80,80,.7)',
           }} />
           <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>
               {smtp.mailbox_email || email} <span style={{ fontWeight: 400, color: 'var(--muted)' }}>· {smtp.ready ? 'connected' : 'not working'}{viaApi ? ' with Google sign-in' : ' with an app password'}</span>
             </div>
-            <div style={{ fontSize: 12, color: smtpBroken || smtp.sync_error ? '#e07b3f' : 'var(--muted)', marginTop: 2, lineHeight: 1.5 }}>
+            <div style={{ fontSize: 12, color: smtpBroken || smtp.sync_error ? 'var(--yellow)' : 'var(--muted)', marginTop: 2, lineHeight: 1.5 }}>
               {smtpBroken
                 ? `Google stopped accepting the app password: ${smtp.last_error || 'sign-in failed'}. Paste a new one below.`
                 : smtp.sync_error
@@ -141,8 +141,8 @@ export default function OutreachSettings({ smtp, setSmtp }) {
 
       {/* This server can't reach Gmail's sending server: an app password can't work here */}
       {smtpBlocked && !viaApi && (
-        <div role="status" style={{ background: 'rgba(224,123,63,.08)', border: '1px solid rgba(224,123,63,.4)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
-          <div style={{ fontWeight: 700, marginBottom: 4, color: '#e07b3f' }}>Email ports are blocked on this server</div>
+        <div role="status" style={{ background: 'rgba(200,164,74,.08)', border: '1px solid rgba(200,164,74,.4)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
+          <div style={{ fontWeight: 700, marginBottom: 4, color: 'var(--yellow)' }}>Email ports are blocked on this server</div>
           Gmail’s sending server ({reach.host}) didn’t answer on port {reach.ports.map((p) => p.port).join(' or ')}: {reach.reasonText}.
           {reach.railway ? ' Railway blocks these ports on its Free, Trial and Hobby plans,' : ' The network this app runs on blocks them,'} so an app password can’t send email from here, even the right one.
           {' '}Use <b>Sign in with Google</b> instead: emails go out through the Gmail API over HTTPS, which isn’t blocked, and replies are read the same way.
@@ -168,7 +168,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
 
       {provider === 'google' ? (
         <>
-          <div style={{ background: 'rgba(216,108,45,.06)', border: '1px solid rgba(216,108,45,.2)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
+          <div style={{ background: 'rgba(var(--accent-rgb),.04)', border: '1px solid rgba(var(--accent-rgb),.16)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
             Use this if your Google Workspace doesn’t allow app passwords, or if this server can’t reach Gmail’s email ports (Railway blocks them on its Free, Trial and Hobby plans).
             It takes about 10 minutes: you create a small Google Cloud app once, then sign in as {email}.
             Emails then go out through the Gmail API instead of SMTP; everything else works the same.
@@ -178,15 +178,15 @@ export default function OutreachSettings({ smtp, setSmtp }) {
       ) : (
         <>
           {/* Step-by-step guide */}
-          <div style={{ background: 'rgba(216,108,45,.06)', border: '1px solid rgba(216,108,45,.2)', borderRadius: 12, padding: '18px 20px', marginBottom: 24 }}>
+          <div style={{ background: 'rgba(var(--accent-rgb),.04)', border: '1px solid rgba(var(--accent-rgb),.16)', borderRadius: 12, padding: '18px 20px', marginBottom: 24 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-              <div style={{ width: 32, height: 32, borderRadius: 8, background: 'linear-gradient(155deg,#ef985a,#cf6630 48%,#9f4720)', border: '1px solid rgba(120,55,22,.6)', boxShadow: 'inset 0 1px 0 rgba(255,231,200,.6),inset 0 -2px 3px rgba(0,0,0,.42),0 2px 5px rgba(0,0,0,.45),0 0 13px rgba(224,121,63,.42)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, color: '#1a0d04', textShadow: '0 1px 0 rgba(255,214,170,.4)', flexShrink: 0 }}>{guide.icon}</div>
+              <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--solid)', border: '1px solid var(--solid-edge)', boxShadow: 'var(--solid-shadow)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, color: 'var(--on-solid)', textShadow: 'none', flexShrink: 0 }}>{guide.icon}</div>
               <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>How to get your {guide.name} app password</span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {guide.steps.map((step, i) => (
                 <div key={step.t} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                  <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'rgba(216,108,45,.15)', color: 'var(--teal)', fontSize: 11, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 1 }}>{i + 1}</div>
+                  <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'rgba(var(--accent-rgb),.1)', color: 'var(--teal)', fontSize: 11, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 1 }}>{i + 1}</div>
                   <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
                     {step.t}{' '}
                     {step.link && <a href={step.link} target="_blank" rel="noreferrer" style={{ color: 'var(--teal)', fontWeight: 600, textDecoration: 'none' }}>{step.lt}</a>}
@@ -194,7 +194,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
                 </div>
               ))}
             </div>
-            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid rgba(216,108,45,.15)', fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid rgba(var(--accent-rgb),.14)', fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
               ⚠ Use the app password, not your normal Google password — only the app password works here.
               {' '}No “App passwords” option? A Workspace admin needs to allow 2-Step Verification
               {' '}(<a href={ADMIN_2SV} target="_blank" rel="noreferrer" style={{ color: 'var(--teal)', textDecoration: 'none' }}>Admin console → 2-Step Verification ↗</a>),
@@ -205,7 +205,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
           </div>
 
           {/* Status banners */}
-          {msg && <div style={{ background: 'rgba(216,108,45,.1)', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 8, padding: '10px 14px', marginBottom: 16, fontSize: 13 }}>{msg}</div>}
+          {msg && <div style={{ background: 'rgba(var(--accent-rgb),.07)', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 8, padding: '10px 14px', marginBottom: 16, fontSize: 13 }}>{msg}</div>}
           {err && (
             <div className="err-bar" style={{ marginBottom: 16, lineHeight: 1.55 }}>
               {err}

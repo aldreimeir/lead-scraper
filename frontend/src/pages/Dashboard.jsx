@@ -101,7 +101,7 @@ function ReadyCard({ dash }) {
       <div className="con-in">
         <div className="con-top"><span className="con-tag"><i />Ready to send</span><span className="con-meta">not emailed yet</span></div>
         <div className="con-title !mb-2">{n(ready)} {ready === 1 ? 'lead' : 'leads'}</div>
-        <p className="mb-4 text-[12.5px] leading-relaxed text-[rgba(255,200,160,.7)]">
+        <p className="mb-4 text-[12.5px] leading-relaxed text-[rgba(255,255,255,.7)]">
           {n(dash.leads.named)} have a named person’s email and {n(dash.leads.marketing)} a marketing or PR inbox.
         </p>
         <div className="flex flex-wrap gap-2">
@@ -153,7 +153,7 @@ export default function Dashboard() {
             {dash.recentReplies.length ? (
               <div>
                 {dash.recentReplies.map((m) => (
-                  <Link key={m.id} to="/outreach/history?status=replied" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'auto minmax(0,1fr) auto' }}>
+                  <Link key={m.id} to="/outreach/history?status=replied" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(var(--accent-rgb),.03)]" style={{ gridTemplateColumns: 'auto minmax(0,1fr) auto' }}>
                     <StatusBadge status={m.kind} />
                     <div className="min-w-0">
                       <div className="truncate text-[13.5px] font-semibold text-cream-100">{m.company || m.from_email}</div>
@@ -172,7 +172,7 @@ export default function Dashboard() {
             {dash.jobs.length ? (
               <div>
                 {dash.jobs.map((j) => (
-                  <Link key={j.id} to="/find" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,.8fr) minmax(0,1fr)' }}>
+                  <Link key={j.id} to="/find" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(var(--accent-rgb),.03)]" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,.8fr) minmax(0,1fr)' }}>
                     <div className="j-ind min-w-0">
                       <span className="jname truncate !normal-case">{j.verticals.map(vLabel).join(' · ')}</span>
                       <span className="jloc">{timeAgo(j.created_at)}{j.schedule ? ` · repeats ${j.schedule}` : ''}</span>
@@ -213,7 +213,7 @@ export default function Dashboard() {
           {dash.campaigns.length > 0 && (
             <Card eyebrow="Outreach" title="Recent sends" actions={<Link to="/outreach/history" className="kbtn">History</Link>} bodyClassName="!px-0 !pb-2">
               {dash.campaigns.map((c) => (
-                <Link key={c.id} to={`/outreach/history?campaign=${c.id}`} className="jrow !grid !py-3 no-underline hover:bg-[rgba(255,248,235,.025)]" style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
+                <Link key={c.id} to={`/outreach/history?campaign=${c.id}`} className="jrow !grid !py-3 no-underline hover:bg-[rgba(var(--accent-rgb),.03)]" style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
                   <span className="j-ind min-w-0">
                     <span className="jname truncate !normal-case">{c.name}</span>
                     <span className="jloc">{c.contacted} of {c.leads} contacted · {c.replied} replied</span>

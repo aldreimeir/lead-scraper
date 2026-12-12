@@ -69,7 +69,7 @@ export function mkBlock(type, zone) {
   const z = zone || 'inside';
   if (type === 'heading') return { id, type: 'text', content: 'Hi {{name}},', textType: 'h2', align: 'left', color: '', zone: z };
   if (type === 'text') return { id, type: 'text', content: 'Write your message here.', textType: 'p', align: 'left', color: '', zone: z };
-  if (type === 'button') return { id, type, content: 'See our work', url: 'https://', align: 'center', bgColor: '#D86C2D', textColor: '#ffffff', radius: 10, paddingX: 24, paddingY: 14, zone: z };
+  if (type === 'button') return { id, type, content: 'See our work', url: 'https://', align: 'center', bgColor: '#1a1a1a', textColor: '#ffffff', radius: 10, paddingX: 24, paddingY: 14, zone: z };
   if (type === 'image') return { id, type, src: '', alt: '', align: 'center', zone: z };
   if (type === 'divider') return { id, type, zone: z };
   if (type === 'spacer') return { id, type, height: 24, zone: z };
@@ -93,7 +93,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
     const al = b.align || 'left';
     const isActive = editId === b.id;
     const baseWrap = {
-      outline: isActive ? '2px solid rgba(216,108,45,.85)' : '1px dashed transparent',
+      outline: isActive ? '2px solid rgba(128,128,128,.9)' : '1px dashed transparent',
       outlineOffset: 2, borderRadius: 3, cursor: 'pointer', transition: 'outline .1s',
     };
     function wrap(inner, extra) {
@@ -103,7 +103,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
             e.stopPropagation();
             if (!isActive) onSelectBlock(b.id); // already active → let click land in contentEditable
           }}
-          onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.outline = '1px dashed rgba(216,108,45,.3)'; }}
+          onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.outline = '1px dashed rgba(128,128,128,.45)'; }}
           onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.outline = '1px dashed transparent'; }}
         >{inner}</div>
       );
@@ -154,7 +154,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
     );
     if (b.type === 'spacer') return wrap(
       <div style={{ height: b.height || 24, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        {isActive && <span style={{ fontSize: 10, color: 'rgba(216,108,45,.6)', fontFamily: 'sans-serif' }}>{b.height || 24}px spacer</span>}
+        {isActive && <span style={{ fontSize: 10, color: 'rgba(128,128,128,.8)', fontFamily: 'sans-serif' }}>{b.height || 24}px spacer</span>}
       </div>,
     );
     return null;
@@ -240,11 +240,11 @@ export function AlignBtns({ value, onChange }) {
     <div style={{ display: 'flex', gap: 3 }}>
       {['left', 'center', 'right'].map((a) => (
         <button key={a} type="button" onClick={() => onChange(a)} style={{
-          flex: 1, padding: '5px 0', fontSize: 11, borderRadius: 5, border: value === a ? '1px solid rgba(120,55,22,.6)' : '1px solid var(--border)', cursor: 'pointer',
-          background: value === a ? 'linear-gradient(180deg,#e0793f,#c5602c 55%,#a44f24)' : 'var(--glass)',
-          color: value === a ? '#fff8f0' : 'var(--muted)',
-          textShadow: value === a ? '0 1px 1px rgba(74,28,8,.5)' : 'none',
-          boxShadow: value === a ? 'inset 0 1px 0 rgba(255,226,192,.5),inset 0 -1px 2px rgba(0,0,0,.35),0 0 9px rgba(224,121,63,.4)' : 'none',
+          flex: 1, padding: '5px 0', fontSize: 11, borderRadius: 5, border: value === a ? '1px solid var(--solid-edge)' : '1px solid var(--border)', cursor: 'pointer',
+          background: value === a ? 'var(--solid)' : 'var(--glass)',
+          color: value === a ? 'var(--on-solid)' : 'var(--muted)',
+          textShadow: 'none',
+          boxShadow: value === a ? 'var(--solid-shadow)' : 'none',
         }}>{a}</button>
       ))}
     </div>
@@ -254,7 +254,7 @@ export function AlignBtns({ value, onChange }) {
 // ── BlockEditor ───────────────────────────────────────────────────
 export function BlockEditor({ block, onChange }) {
   const upd = (p) => onChange({ ...block, ...p });
-  const panelStyle = { padding: '14px 16px', background: 'rgba(216,108,45,.04)', borderTop: '1px solid var(--border-teal)' };
+  const panelStyle = { padding: '14px 16px', background: 'rgba(var(--accent-rgb),.04)', borderTop: '1px solid var(--border-teal)' };
   const lbl = (t) => <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--teal)', letterSpacing: '.1em', marginBottom: 10 }}>EDITING: {t}</div>;
   const fieldLbl = (t) => <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>{t}</div>;
   // Two columns where there's room (Templates), stacked in Send's narrow side panel.

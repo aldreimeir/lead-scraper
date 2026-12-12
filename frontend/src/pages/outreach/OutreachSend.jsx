@@ -9,7 +9,7 @@ import {
   loadOutreachDraft, saveOutreachDraft, clearOutreachDraft, insertAtCaret,
 } from './builder.jsx';
 import {
-  SRC_ICON, srcCellClass, ModeToggle, MergeTag, panelLabel, ReadingPane, PlainEmailBody, InboxCheck, ORANGE_BG, fmtWhen,
+  SRC_ICON, srcCellClass, ModeToggle, MergeTag, panelLabel, ReadingPane, PlainEmailBody, InboxCheck, FILL_BG, fmtWhen,
 } from './parts.jsx';
 
 const TIER_LABEL = { luxury: 'Luxury', premium: 'Premium', mid: 'Mid-market', civic: 'Civic' };
@@ -312,11 +312,11 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
                 {[['above', '↑ Above'], ['inside', '■ Card'], ['below', '↓ Below']].map(([z, lbl]) => (
                   <button key={z} type="button" onClick={() => setAddZone(z)} style={{
                     flex: 1, padding: '4px 0', fontSize: 10, fontWeight: 700, borderRadius: 5, cursor: 'pointer',
-                    border: '1px solid', borderColor: addZone === z ? 'rgba(216,108,45,.6)' : 'var(--border)',
-                    background: addZone === z ? ORANGE_BG : 'var(--glass)',
-                    color: addZone === z ? '#fff8f0' : 'var(--muted)',
-                    textShadow: addZone === z ? '0 1px 1px rgba(74,28,8,.5)' : 'none',
-                    boxShadow: addZone === z ? 'inset 0 1px 0 rgba(255,226,192,.5),inset 0 -1px 2px rgba(0,0,0,.35)' : 'none',
+                    border: '1px solid', borderColor: addZone === z ? 'var(--solid-edge)' : 'var(--border)',
+                    background: addZone === z ? FILL_BG : 'var(--glass)',
+                    color: addZone === z ? 'var(--on-solid)' : 'var(--muted)',
+                    textShadow: 'none',
+                    boxShadow: addZone === z ? 'var(--solid-shadow)' : 'none',
                   }}>{lbl}</button>
                 ))}
               </div>
@@ -327,7 +327,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
                     {type === 'image'
                       ? <svg width="15" height="13" viewBox="0 0 15 13" fill="none" style={{ display: 'block', flexShrink: 0 }} aria-label="Image"><rect x="0.75" y="0.75" width="13.5" height="11.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" /><circle cx="5" cy="4.5" r="1.5" fill="currentColor" /><path d="M1 11 5 7 8 10 10.5 7.5 14 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
                       : type === 'button'
-                        ? <span style={{ background: 'linear-gradient(180deg,#f0995a,#cf6630 52%,#a14a20)', color: '#2a1206', borderRadius: 3, padding: '1px 6px', fontSize: 9, fontWeight: 800, letterSpacing: '.04em', lineHeight: '14px', textShadow: '0 1px 0 rgba(255,214,170,.45)', boxShadow: 'inset 0 1px 0 rgba(255,231,200,.65),inset 0 -1px 1px rgba(0,0,0,.3),0 0 8px rgba(224,121,63,.4)' }}>BUTTON</span>
+                        ? <span style={{ background: 'var(--solid)', color: 'var(--on-solid)', borderRadius: 3, padding: '1px 6px', fontSize: 9, fontWeight: 800, letterSpacing: '.04em', lineHeight: '14px', textShadow: 'none', boxShadow: 'var(--solid-shadow)' }}>BUTTON</span>
                         : label}
                   </button>
                 ))}
@@ -369,7 +369,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
                           display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 7,
                           cursor: 'pointer', border: '1px solid', transition: 'all .1s',
                           borderColor: editId === b.id ? 'var(--teal)' : 'var(--border)',
-                          background: editId === b.id ? 'rgba(216,108,45,.06)' : 'transparent',
+                          background: editId === b.id ? 'rgba(var(--accent-rgb),.06)' : 'transparent',
                         }}>
                         <span style={{ color: 'var(--muted)', fontSize: 13, cursor: 'grab' }}>⠿</span>
                         <span style={{ flex: 1, fontSize: 12, fontWeight: 600, color: 'var(--text)', textTransform: 'capitalize' }}>{b.type}</span>
@@ -598,11 +598,11 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
                     const on = selectedIds.has(l.id);
                     return (
                       <tr key={l.id} onClick={() => toggleLead(l)} title={l.blocked || undefined}
-                        style={{ cursor: l.ready || on ? 'pointer' : 'not-allowed', background: on ? 'rgba(216,108,45,.08)' : '', opacity: l.ready || on ? 1 : 0.55 }}>
+                        style={{ cursor: l.ready || on ? 'pointer' : 'not-allowed', background: on ? 'var(--select-bg)' : '', opacity: l.ready || on ? 1 : 0.55 }}>
                         <td><input type="checkbox" checked={on} disabled={!l.ready && !on} onChange={() => toggleLead(l)} onClick={(e) => e.stopPropagation()} style={{ accentColor: 'var(--teal)' }} aria-label={`Select ${l.business_name}`} /></td>
                         <td className="td-main">
                           <div style={{ fontWeight: 600 }}>{l.business_name || '—'}</div>
-                          <div style={{ fontSize: 11, color: l.blocked ? '#e07b3f' : 'var(--muted)' }}>
+                          <div style={{ fontSize: 11, color: l.blocked ? 'var(--yellow)' : 'var(--muted)' }}>
                             {l.blocked || [l.sector_label, TIER_LABEL[l.tier], l.contact_name].filter(Boolean).join(' · ')}
                           </div>
                         </td>
@@ -665,9 +665,9 @@ function SendResult({ result }) {
   const skipped = result.skipped_total || 0;
   const q = result.queue;
   return (
-    <div style={{ background: 'rgba(216,108,45,.12)', border: '1px solid var(--border-teal)', borderRadius: 8, padding: '10px 14px', marginBottom: 12, fontSize: 13, lineHeight: 1.6 }}>
+    <div style={{ background: 'rgba(var(--accent-rgb),.07)', border: '1px solid var(--border-teal)', borderRadius: 8, padding: '10px 14px', marginBottom: 12, fontSize: 13, lineHeight: 1.6 }}>
       <div>
-        {result.queued > 0 ? '✓ ' : ''}Queued: <strong>{result.queued}</strong> &nbsp;|&nbsp; Skipped: <strong style={{ color: skipped ? '#e07b3f' : 'inherit' }}>{skipped}</strong>
+        {result.queued > 0 ? '✓ ' : ''}Queued: <strong>{result.queued}</strong> &nbsp;|&nbsp; Skipped: <strong style={{ color: skipped ? 'var(--yellow)' : 'inherit' }}>{skipped}</strong>
         {result.queued > 0 && <> &nbsp;·&nbsp; <Link to="/outreach/history" className="link">View in History →</Link></>}
       </div>
       {result.queued > 0 && q && (

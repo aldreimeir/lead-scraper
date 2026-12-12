@@ -8,8 +8,9 @@ export const SRC_ICON = {
 };
 export const srcCellClass = (src) => (src === 'manual' ? 'ig' : src === 'google_search' ? 'web' : 'maps');
 
-export const ORANGE_BG = 'linear-gradient(180deg,#e0793f,#c5602c 55%,#a44f24)';
-const ON_SHADOW = 'inset 0 1px 0 rgba(255,226,192,.5),inset 0 -1px 2px rgba(0,0,0,.35),0 0 9px rgba(224,121,63,.4)';
+// The theme's solid accent fill: a white key on DARK, a black key on LITE (tokens in instrument.css).
+export const FILL_BG = 'var(--solid)';
+const ON_SHADOW = 'var(--solid-shadow)';
 
 /** Builder / Plain Text switch. `boxed` is the Templates editor's version (bordered), otherwise Send's. */
 export function ModeToggle({ rawMode, onChange, boxed = false }) {
@@ -24,10 +25,10 @@ export function ModeToggle({ rawMode, onChange, boxed = false }) {
           <button key={k} type="button" onClick={() => onChange(k === 'raw')} aria-pressed={on} style={{
             padding: boxed ? '6px 16px' : '5px 14px', borderRadius: boxed ? 0 : 6, fontSize: 12, fontWeight: 600,
             border: 'none', cursor: 'pointer', transition: 'all .15s',
-            background: on ? ORANGE_BG : 'transparent',
-            textShadow: on ? '0 1px 1px rgba(74,28,8,.5)' : 'none',
+            background: on ? FILL_BG : 'transparent',
+            textShadow: 'none',
             boxShadow: on ? ON_SHADOW : 'none',
-            color: on ? '#fff8f0' : 'var(--muted)',
+            color: on ? 'var(--on-solid)' : 'var(--muted)',
           }}>{l}</button>
         );
       })}
@@ -35,12 +36,12 @@ export function ModeToggle({ rawMode, onChange, boxed = false }) {
   );
 }
 
-/** A clickable merge tag, in RawLeads' lit-orange style. */
+/** A clickable merge tag, in RawLeads' lit-key style. */
 export function MergeTag({ tag, onClick, title }) {
   return (
     <span role="button" tabIndex={0} title={title} onClick={onClick} onKeyDown={(e) => { if (e.key === 'Enter') onClick?.(); }} style={{
       fontSize: 10, cursor: 'pointer', padding: '2px 7px', borderRadius: 4,
-      background: 'var(--teal-glow)', color: 'var(--teal)', border: '1px solid var(--border-teal)', textShadow: '0 0 6px rgba(224,121,63,.4)', boxShadow: 'inset 0 1px 0 rgba(255,228,196,.18),inset 0 -1px 1px rgba(0,0,0,.25)',
+      background: 'var(--teal-glow)', color: 'var(--teal)', border: '1px solid var(--border-teal)', textShadow: '0 0 6px rgba(255,255,255,.25)', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 1px rgba(0,0,0,.25)',
     }}>{tag}</span>
   );
 }
@@ -60,8 +61,8 @@ export function ReadingPane({ subject, fromName, fromEmail, to, children, bodySt
           <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.1em', color: 'var(--muted)', flexShrink: 0, textTransform: 'uppercase' }}>Inbox</span>
         </div>
         <div style={{ padding: compact ? '8px 16px 11px' : '10px 20px 13px', display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 34, height: 34, borderRadius: '50%', background: ORANGE_BG, boxShadow: '0 0 8px rgba(216,108,45,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <span style={{ color: '#fff8f0', fontSize: 14, fontWeight: 700, textShadow: '0 1px 2px rgba(80,30,0,.5)' }}>{initial}</span>
+          <div style={{ width: 34, height: 34, borderRadius: '50%', background: FILL_BG, boxShadow: 'var(--solid-shadow)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <span style={{ color: 'var(--on-solid)', fontSize: 14, fontWeight: 700, textShadow: 'none' }}>{initial}</span>
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 13, color: 'var(--text)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

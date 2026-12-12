@@ -16,7 +16,7 @@ export function fmtElapsed(s) {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
-/** The amber CRT readout for a search that is running (or queued). */
+/** The CRT readout for a search that is running (or queued). */
 export default function JobConsole({ job, options, actions }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {

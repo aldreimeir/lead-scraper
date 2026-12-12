@@ -7,7 +7,7 @@ import {
 
 // A new design starts from the same quiet, light layout as Send's builder.
 const starterBlocks = () => DFLT_OUTREACH.blocks.map((b) => ({ ...b, id: Math.random().toString(36).slice(2, 10) }));
-import { ModeToggle, ReadingPane, ORANGE_BG } from './parts.jsx';
+import { ModeToggle, ReadingPane, FILL_BG } from './parts.jsx';
 
 function TemplateEditor({ initial, meta, onSave, onCancel }) {
   const initData = (() => { try { return initial?.builder_json ? JSON.parse(initial.builder_json) : null; } catch { return null; } })();
@@ -77,7 +77,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
     navigator.clipboard?.writeText(tag).then(() => { setCopied(tag); setTimeout(() => setCopied(''), 1500); }).catch(() => {});
   }
 
-  const typeColors = { heading: '#D86C2D', text: 'var(--text)', button: '#a78bfa', image: '#fb923c', divider: 'var(--muted)', spacer: 'var(--muted)' };
+  const typeColors = { heading: 'var(--signal-glow)', text: 'var(--text)', button: 'var(--done)', image: 'var(--cream-300)', divider: 'var(--muted)', spacer: 'var(--muted)' };
   const compliance = { signature: meta?.signature || '', optOut: meta?.opt_out || '', unsubscribe: meta?.unsubscribe_link };
 
   return (
@@ -130,9 +130,9 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                   {[['above', '↑ Above'], ['inside', '■ Card'], ['below', '↓ Below']].map(([z, lbl]) => (
                     <button key={z} type="button" onClick={() => setAddZone(z)} style={{
                       padding: '3px 8px', fontSize: 9, fontWeight: 700, borderRadius: 4, cursor: 'pointer',
-                      border: '1px solid', borderColor: addZone === z ? 'rgba(216,108,45,.6)' : 'var(--border)',
-                      background: addZone === z ? ORANGE_BG : 'var(--glass)',
-                      color: addZone === z ? '#fff8f0' : 'var(--muted)',
+                      border: '1px solid', borderColor: addZone === z ? 'var(--solid-edge)' : 'var(--border)',
+                      background: addZone === z ? FILL_BG : 'var(--glass)',
+                      color: addZone === z ? 'var(--on-solid)' : 'var(--muted)',
                     }}>{lbl}</button>
                   ))}
                 </div>
@@ -150,7 +150,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                     onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--teal)'; }}
                     onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--border)'; }}>
                     {bt.icon === 'btn'
-                      ? <span style={{ background: 'linear-gradient(180deg,#f0995a,#cf6630 52%,#a14a20)', color: '#2a1206', borderRadius: 3, padding: '1px 6px', fontSize: 9, fontWeight: 800, letterSpacing: '.04em', lineHeight: '14px', textShadow: '0 1px 0 rgba(255,214,170,.45)', boxShadow: 'inset 0 1px 0 rgba(255,231,200,.65),inset 0 -1px 1px rgba(0,0,0,.3),0 0 8px rgba(224,121,63,.4)' }}>BUTTON</span>
+                      ? <span style={{ background: 'var(--solid)', color: 'var(--on-solid)', borderRadius: 3, padding: '1px 6px', fontSize: 9, fontWeight: 800, letterSpacing: '.04em', lineHeight: '14px', textShadow: 'none', boxShadow: 'var(--solid-shadow)' }}>BUTTON</span>
                       : bt.icon === 'img'
                         ? <svg width="15" height="13" viewBox="0 0 15 13" fill="none" style={{ display: 'block', flexShrink: 0 }} aria-label="Image"><rect x="0.75" y="0.75" width="13.5" height="11.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" /><circle cx="5" cy="4.5" r="1.5" fill="currentColor" /><path d="M1 11 5 7 8 10 10.5 7.5 14 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
                         : <><span style={{ fontWeight: 700, fontSize: 11, color: 'var(--teal)' }}>{bt.icon}</span>{' '}{bt.label}</>}
@@ -176,8 +176,8 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                   <div key={block.id}
                     style={{
                       borderRadius: editingIdx === idx ? '8px 8px 0 0' : 8, marginBottom: editingIdx === idx ? 0 : 4,
-                      border: `1px solid ${editingIdx === idx ? 'var(--teal)' : dropIdx === idx ? 'rgba(216,108,45,.5)' : 'var(--border)'}`,
-                      background: editingIdx === idx ? 'rgba(216,108,45,.04)' : 'var(--glass)',
+                      border: `1px solid ${editingIdx === idx ? 'var(--teal)' : dropIdx === idx ? 'rgba(var(--accent-rgb),.45)' : 'var(--border)'}`,
+                      background: editingIdx === idx ? 'rgba(var(--accent-rgb),.04)' : 'var(--glass)',
                       transition: 'border-color .1s', overflow: 'hidden',
                     }}
                     onDragOver={(e) => { e.preventDefault(); setDropIdx(idx); }}
@@ -318,7 +318,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
           {/* ── Right: preview ── */}
           <div style={{ position: 'sticky', top: 16 }}>
             <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.08em', color: 'var(--muted)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'radial-gradient(circle at 38% 30%,#ffdcb8,#e0793f 46%,#b5501f)', boxShadow: '0 0 6px 1px rgba(224,121,63,.75),inset 0 1px 1px rgba(255,236,214,.5)', display: 'inline-block' }} />
+              <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--signal-glow)', boxShadow: '0 0 6px 1px rgba(var(--accent-rgb),.35)', display: 'inline-block' }} />
               Preview — <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>click to select · type to edit</span>
             </div>
             <ReadingPane compact subject="Email Preview" fromName={meta?.sender?.name} fromEmail={meta?.sender?.email}
@@ -395,7 +395,7 @@ export default function OutreachTemplates({ templates, setTemplates, meta }) {
                   <div style={{ fontWeight: 600, marginBottom: 3, display: 'flex', alignItems: 'center', gap: 8 }}>
                     {t.name}
                     {t.builder_json
-                      ? <span style={{ fontSize: 10, background: 'rgba(216,108,45,.12)', color: 'var(--teal)', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>BUILDER</span>
+                      ? <span style={{ fontSize: 10, background: 'rgba(var(--accent-rgb),.08)', color: 'var(--teal)', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>BUILDER</span>
                       : <span style={{ fontSize: 10, background: 'var(--glass)', color: 'var(--muted)', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>PLAIN</span>}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.subject}</div>

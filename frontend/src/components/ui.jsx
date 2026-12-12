@@ -22,7 +22,7 @@ function useThemePref() {
     if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
     else document.documentElement.removeAttribute('data-theme');
     writePref('hs-theme', theme);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#c9c1b0' : '#1b1917');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#c2c2c2' : '#1b1b1b');
   }, [theme]);
   return [theme, setTheme];
 }
@@ -73,7 +73,7 @@ const VARIANT = {
   key: 'kbtn', keylit: 'kbtn lit-key',
 };
 
-/** primary = the lit amber key; secondary = dark plastic; key / keylit = small keycaps for table rows. */
+/** primary = the lit key; secondary = dark plastic; key / keylit = small keycaps for table rows. */
 export function Button({ variant = 'secondary', size, loading, className, children, ...rest }) {
   const isKey = variant === 'key' || variant === 'keylit';
   return (
@@ -222,7 +222,7 @@ export function StatusBadge({ status, className }) {
 
 const LED = { done: 'done', good: 'done', run: 'run', brand: 'run', gold: 'run', queue: 'queue', info: 'queue', err: 'err', bad: 'err', warn: 'warn' };
 
-/** Recessed indicator lamp: done (green), run (amber, pulsing), queue (dim amber), warn, err, idle (unlit). */
+/** Recessed indicator lamp: done (sage), run (lit, pulsing), queue (dim), warn, err, idle (unlit). */
 export function Led({ tone = 'idle', small, className, title }) {
   return <span title={title} className={cx('led', LED[tone], small && 'sm', className)} />;
 }
@@ -318,7 +318,7 @@ export function MiniStat({ label, value, sub, tone }) {
   );
 }
 
-/** Amber filament progress bar in a debossed channel. */
+/** Lit filament progress bar in a debossed channel. */
 export function Progress({ value = 0, max = 100, tone, className, size = 'sm' }) {
   const p = max ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
   const fill = tone === 'bad' ? { background: 'linear-gradient(180deg,#f29a9a,#d05050)', boxShadow: '0 0 8px rgba(208,80,80,.6)' }
