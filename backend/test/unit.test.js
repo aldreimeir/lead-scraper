@@ -33,6 +33,9 @@ const cacheRules = await import('../src/scraper/cache-rules.js');
 const { PriorityQueue, jobTimeoutMs } = await import('../src/scraper/pipeline.js');
 const { buildOverpassQuery } = await import('../src/scraper/sources/osm.js');
 const { VERTICALS } = await import('../src/scraper/taxonomy.js');
+const sectorRules = await import('../src/scraper/sector-rules.js');
+const refresh = await import('../src/scraper/refresh.js');
+const { evaluateCrawl, Rejection } = await import('../src/scraper/evaluate.js');
 
 const codes = (r) => r.issues.map((i) => i.code);
 const SENDING = { days: [1, 2, 3, 4, 5], start_time: '08:30', end_time: '17:00', timezone: 'Australia/Sydney' };
@@ -989,6 +992,9 @@ describe('lead finder queue and repeat searches', () => {
     assert.equal(applies('not_sydney_hq', {}, 1, { ...job, strict_hq: true }), true);
     assert.equal(applies('no_email', {}), true);
     assert.equal(applies('no_email', {}, 1, { ...job, require_email: false }), false);
+    assert.equal(applies('no_refresh_sign', {}), false, 'a search without the switch keeps it');
+    assert.equal(applies('no_refresh_sign', {}, 1, { ...job, refresh_only: true }), true);
+    assert.equal(applies('no_refresh_sign', {}, 22, { ...job, refresh_only: true }), false, 'looked at again after 3 weeks');
   });
 
   it('asks OpenStreetMap only for places with a website', () => {
@@ -1083,5 +1089,204 @@ describe('spam-rate brakes and Google Postmaster Tools', () => {
     assert.equal(postmaster.readPostmasterError(429, {}).kind, 'rate_limited');
     assert.equal(postmaster.emailFromIdToken(`e30.${Buffer.from(JSON.stringify({ email: 'Hello@HumanStudios.co' })).toString('base64url')}.x`), 'hello@humanstudios.co');
     assert.equal(postmaster.emailFromIdToken('nonsense'), null);
+  });
+});
+
+describe('the newer sectors: wine, hotels, clubs, yachting, cars, art, furniture and leather', () => {
+  const place = (name, category, over = {}) => placesMap.placeToRecord({
+    id: name,
+    names: { primary: name },
+    websites: [`https://${name.toLowerCase().replace(/[^a-z0-9]/g, '')}.com.au`],
+    basic_category: category,
+    taxonomy: { primary: category, hierarchy: [category], alternates: [] },
+    addresses: [{ locality: 'Paddington', postcode: '2021' }],
+    bbox: { xmin: 151.22, xmax: 151.22, ymin: -33.88, ymax: -33.88 },
+    operating_status: 'open',
+    confidence: 0.9,
+    ...over,
+  });
+  const sectors = (name, category) => place(name, category)?.verticals || null;
+
+  it('moves leather goods, furniture, lighting and antiques into their own sectors', () => {
+    assert.deepEqual(sectors('Status Anxiety', 'handbag_store'), ['leather']);
+    assert.deepEqual(sectors('Bright Eyes Optical', 'sunglasses_store').sort(), ['fashion', 'leather']);
+    assert.deepEqual(sectors('Jardan', 'furniture_store'), ['furniture']);
+    assert.deepEqual(sectors('Lights Studio', 'lighting_store'), ['furniture']);
+    assert.deepEqual(sectors('Leski Auctions', 'auction_house'), ['art']);
+    assert.deepEqual(sectors('Old Wares Antiques', 'antique_store'), ['art']);
+    // Galleries can be either: the website decides between a commercial gallery and a public one.
+    assert.deepEqual(sectors('Roslyn Oxley9 Gallery', 'art_gallery').sort(), ['art', 'gov_civic']);
+    assert.deepEqual(sectors('Museum of Test Art', 'art_museum'), ['gov_civic']);
+    assert.ok(Number.isInteger(placesMap.MAP_VERSION) && placesMap.MAP_VERSION >= 2);
+  });
+
+  it('keeps wine bars, wineries, distilleries and merchants, never a bottle-shop chain', () => {
+    assert.deepEqual(sectors('P&V Wine + Liquor Merchants', 'liquor_store'), ['wine']);
+    assert.equal(sectors("Dan Murphy's Bondi", 'liquor_store'), null);
+    assert.equal(sectors('Vintage Cellars Double Bay', 'beer_wine_spirits_store'), null);
+    assert.equal(sectors("Kemeny's Food & Liquor", 'liquor_store'), null, 'a liquor store must say it is a merchant');
+    assert.deepEqual(sectors('Archie Rose Distilling Co.', 'distillery'), ['wine']);
+    assert.deepEqual(sectors('Bar Test Wine Bar', 'restaurant'), ['wine'], 'a wine bar filed as a restaurant');
+    assert.equal(sectors('Test Brewing Co', 'brewery'), null);
+  });
+
+  it('keeps prestige and classic car businesses only', () => {
+    assert.deepEqual(sectors('Porsche Centre Sydney South', 'auto_dealer'), ['auto']);
+    assert.deepEqual(sectors('Classic Throttle Shop', 'used_auto_dealer'), ['auto']);
+    assert.equal(sectors('Sydney City Toyota', 'auto_dealer'), null);
+    assert.equal(sectors('Toyota & Lexus Parramatta', 'auto_dealer'), null);
+    assert.equal(sectors('Prestige Smash Repairs', 'auto_dealer'), null);
+  });
+
+  it('leaves out budget hotel chains, motels, hostels, pubs by name and masonic lodges', () => {
+    assert.deepEqual(sectors('Park Hyatt Sydney', 'hotel'), ['hotels']);
+    assert.equal(sectors('ibis Sydney King Street Wharf', 'hotel'), null);
+    assert.equal(sectors('Kings Cross Backpackers', 'hotel'), null);
+    assert.equal(sectors('Lodge No. 666', 'lodge'), null);
+    assert.equal(sectors('Board My Paws', 'hotel'), null);
+  });
+
+  it('keeps private, golf, tennis and yacht clubs, not licensed or community clubs', () => {
+    assert.deepEqual(sectors('Royal Sydney Golf Club', 'golf_course'), ['clubs']);
+    assert.deepEqual(sectors('Royal Sydney Yacht Squadron', 'social_club').sort(), ['clubs', 'yachting']);
+    assert.equal(sectors('Belfield RSL Club', 'social_club'), null);
+    assert.equal(sectors('Wests Leagues Club', 'private_association'), null);
+    assert.equal(sectors('Holey Moley Mini Golf', 'golf_course'), null);
+    assert.equal(sectors('Voyager Tennis Court Hire', 'tennis_court'), null);
+    assert.deepEqual(sectors('White City Tennis Club', 'tennis_court'), ['clubs']);
+  });
+
+  it('keeps yachts, charters, marinas and sailing, not tinnies, fishing or whale watching', () => {
+    assert.deepEqual(sectors('Sydney Harbour Exclusive', 'boat_charter'), ['yachting']);
+    assert.deepEqual(sectors('Burraneer Bay Marina', 'marina'), ['yachting']);
+    assert.deepEqual(sectors('XTsea Catamaran Charter', 'boat_tour'), ['yachting']);
+    assert.equal(sectors('Cronulla Whale Watching', 'boat_tour'), null);
+    assert.equal(sectors('Port Hacking Boat Hire', 'boat_rental_and_training'), null);
+  });
+
+  it('checks the website too: bottle shops, pubs, mainstream dealers, gaming clubs, public galleries', () => {
+    const m = sectorRules.sectorMismatch;
+    assert.match(m('wine', { name: 'Corner Cellars', text: 'Bottle shop open late. Drive thru. Cold beer, slabs and premix RTDs.' }), /bottle shop/);
+    assert.equal(m('wine', { name: 'The Test Wine Room', text: 'Natural wine bar with a long wine list and wines by the glass from small producers.' }), null);
+    assert.match(m('hotels', { name: 'The Royal Hotel', text: 'Bistro, beer garden, TAB and live music every Friday.' }), /no rooms/);
+    assert.equal(m('hotels', { name: 'The Test House', text: 'Thirty-two rooms and suites. Book your stay.' }), null);
+    assert.match(m('auto', { name: 'Parramatta Test Motors', text: 'New and used Toyota, Kia and Mazda. Book a service.' }), /not a prestige/);
+    assert.equal(m('auto', { name: 'Test Autohaus', text: 'Official Porsche partner since 1998.' }), null);
+    assert.match(m('clubs', { name: 'Test Club', text: 'Gaming room with 200 pokies, keno and TAB. Courtesy bus.' }), /gaming/);
+    assert.match(m('art', { name: 'Test Regional Gallery', domain: 'testgallery.nsw.gov.au', text: 'Free entry. Public programs.' }), /public gallery/);
+    assert.equal(m('art', { name: 'Test Contemporary', domain: 'testcontemporary.com', text: 'Represented artists. Available works. Enquire about this work.' }), null);
+    assert.match(m('gov_civic', { name: 'Test Contemporary', domain: 'testcontemporary.com', text: 'Represented artists and available works.' }), /commercial gallery/);
+    assert.equal(m('gov_civic', { name: 'Test Museum', domain: 'testmuseum.org.au', text: 'A museum with free entry.' }), null);
+  });
+
+  // A crawled site, as crawlSite returns it, with only what evaluateCrawl reads.
+  const crawl = (over = {}) => ({
+    ok: true,
+    domain: 'thetesthouse.com.au',
+    url: 'https://thetesthouse.com.au/',
+    name: 'The Test House',
+    description: '',
+    title: 'The Test House',
+    platform: null,
+    emails: [{ email: 'hello@thetesthouse.com.au', role: 'general', score: 70, sameDomain: true, source_url: 'https://thetesthouse.com.au/contact' }],
+    phones: [],
+    socials: { instagram: 'https://instagram.com/thetesthouse' },
+    people: [],
+    contactUrl: null,
+    contactFormUrl: null,
+    shopify: {},
+    priceMedian: null,
+    productsCount: null,
+    multiBrand: false,
+    topVendors: [],
+    structuredAddresses: [],
+    textAddresses: [],
+    storeAddresses: [],
+    statement: null,
+    otherCity: null,
+    sydneyPhone: false,
+    sydneyMentions: 3,
+    noSolicit: null,
+    whyNow: [],
+    classifyText: 'A boutique hotel in Paddington. Thirty-two rooms and suites, a rooftop bar and concierge. Book your stay.',
+    ...over,
+  });
+  const candidate = { name: 'The Test House', website: 'https://thetesthouse.com.au/', source: 'overture', vertical: 'hotels', maps: { inSydney: true, suburb: 'Paddington', postcode: '2021', address: '1 Test St, Paddington, NSW, 2021' } };
+  const job = (over = {}) => ({ verticals: ['hotels', 'wine'], lead_types: [], min_score: 40, require_email: true, ...over });
+  const evaluate = (c, j, cand = candidate) => evaluateCrawl(cand, c, { job: j, checkMx: false });
+
+  it('files hotels, clubs, galleries, marinas and car showrooms as venues', async () => {
+    const lead = await evaluate(crawl(), job());
+    assert.equal(lead.vertical, 'hotels');
+    assert.equal(lead.lead_type, 'venue');
+    assert.deepEqual(lead.why_now, []);
+    // A brand-type filter doesn't drop the venues of a sector the search picked.
+    assert.equal((await evaluate(crawl(), job({ lead_types: ['indie_brand'] }))).lead_type, 'venue');
+  });
+
+  it('rejects a pub filed as a hotel, and tries the next sector the site fits', async () => {
+    const pub = crawl({ classifyText: 'The Test Hotel. Bistro, beer garden and TAB. Hotel trivia on Tuesdays.' });
+    await assert.rejects(evaluate(pub, job({ verticals: ['hotels'] })), (e) => e instanceof Rejection && e.reason === 'off_vertical' && /no rooms/.test(e.detail));
+    // Reads as a hotel first (the search's hint), fails the rooms rule, and fits Wine & spirits.
+    const bar = crawl({ classifyText: 'The Test Hotel. Hotel bar and bistro with wines by the glass.' });
+    const { vertical: first } = score.classifyVertical(`${bar.classifyText} 1 Test St`, 'hotels');
+    assert.equal(first, 'hotels');
+    assert.equal((await evaluate(bar, job())).vertical, 'wine');
+  });
+
+  it('keeps only brands due for a refresh when the switch is on, and records the signs on every lead', async () => {
+    await assert.rejects(evaluate(crawl(), job({ refresh_only: true })), (e) => e instanceof Rejection && e.reason === 'no_refresh_sign');
+    const signs = [{ key: 'old_copyright', label: 'Copyright line last updated 2019' }];
+    const lead = await evaluate(crawl({ whyNow: signs }), job({ refresh_only: true }));
+    assert.deepEqual(lead.why_now, signs);
+    assert.deepEqual((await evaluate(crawl({ whyNow: signs }), job())).why_now, signs);
+  });
+});
+
+describe('signs a brand is due for a refresh ("why now")', () => {
+  const now = new Date('2026-12-12T00:00:00Z');
+  const keys = (f) => refresh.refreshSigns(f, now).map((s) => s.key);
+
+  it('reads the newest year in copyright lines', () => {
+    assert.equal(refresh.copyrightYear('© 2012–2019 Test Pty Ltd. All rights reserved.', now), 2019);
+    assert.equal(refresh.copyrightYear('Copyright © Test Studio 2024', now), 2024);
+    assert.equal(refresh.copyrightYear('Since 2015, no notice', now), null);
+    assert.equal(refresh.copyrightYear('© 2031', now), null, 'a typo in the future is ignored');
+  });
+
+  it('spots a dated website', () => {
+    assert.deepEqual(keys({ secure: false, viewport: false, builder: 'Adobe Muse', copyrightYear: 2017, homeText: 'Welcome' }), ['not_secure', 'not_mobile', 'old_builder', 'old_copyright']);
+    assert.deepEqual(keys({ secure: true, viewport: true, copyrightYear: 2024, homeText: 'Welcome' }), [], 'two years old is fine');
+    assert.deepEqual(keys({ secure: null, viewport: true, homeText: 'Welcome' }), [], 'https not checked: no sign');
+    assert.equal(refresh.oldBuilder({ generator: 'Adobe Muse CC 2018.1.1.386' }), 'Adobe Muse');
+    assert.equal(refresh.oldBuilder({ generator: 'WordPress 6.4' }), null);
+    assert.equal(refresh.oldBuilder({ flash: true }), 'Flash');
+    const page = extract.extractPage('<html><head><meta name="Generator" content="iWeb 3.0.4"></head><body><embed src="intro.swf"><footer>© 2011 Test</footer></body></html>', 'https://test.com.au/');
+    assert.equal(page.viewport, false);
+    assert.equal(page.generator, 'iWeb 3.0.4');
+    assert.equal(page.flash, true);
+    assert.equal(extract.extractPage('<html><head><meta name="viewport" content="width=device-width"></head><body></body></html>', 'https://test.com.au/').viewport, true);
+  });
+
+  it('spots a holding page, but not a newsletter box on a full site', () => {
+    assert.deepEqual(keys({ viewport: false, homeText: 'Test Studio. Our new website is coming soon. hello@teststudio.com.au' }), ['holding_page']);
+    const full = `${'Shop the collection. '.repeat(100)} Join our newsletter and be the first to know.`;
+    assert.deepEqual(keys({ homeText: full }), []);
+  });
+
+  it('spots new owners, a new name, an anniversary this year or next, and a new location', () => {
+    const all = 'Under new ownership from March. Formerly known as The Wine Room. Family owned since 2002. Our new showroom in Alexandria opens in February 2027.';
+    const signs = refresh.refreshSigns({ homeText: 'Welcome', allText: all }, now);
+    assert.deepEqual(signs.map((s) => s.key), ['new_owner', 'new_name', 'anniversary', 'new_location']);
+    assert.equal(signs[2].label, '25 years in 2027 (since 2002)');
+    assert.match(signs[0].evidence, /Under new ownership/);
+    assert.deepEqual(keys({ homeText: 'x', allText: 'We have moved to a new studio at 12 Smith St.' }), ['new_location']);
+    assert.deepEqual(keys({ homeText: 'x', allText: 'Celebrating 30 years of craft.' }), ['anniversary']);
+    assert.deepEqual(keys({ homeText: 'x', allText: 'Established in 2019.' }), [], 'seven years is no milestone');
+  });
+
+  it('ignores the usual look-alikes', () => {
+    const text = 'Shop new arrivals. A new home for your plants, in stock now. Formerly a warehouse, the hotel opened in 2019. Work acquired by the National Gallery. Stay in touch.';
+    assert.deepEqual(keys({ homeText: text.repeat(20), allText: text }), []);
   });
 });

@@ -11,7 +11,7 @@ import {
 import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconUpload, IconUsers } from '../components/Icons.jsx';
 import { hostname, n, ROLE_LABEL, TIER_LABEL } from '../format.js';
 
-const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'sort', 'page'];
+const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
 
 // Quick views across the top, like the source tabs in RawLeads.
 const VIEWS = [
@@ -208,7 +208,7 @@ export default function Leads() {
             <IconSearch size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-[1] -translate-y-1/2 text-cream-500" />
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company, email, suburb…" className="!pl-10" aria-label="Search leads" />
           </div>
-          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none xl:!grid-cols-6">
+          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none xl:!grid-cols-7">
             <FilterSelect label="Sector" value={filters.vertical} onChange={(v) => setFilter({ vertical: v })}>
               <option value="">All sectors</option>
               {options?.verticals.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
@@ -226,6 +226,10 @@ export default function Leads() {
               <option value="high">Verified</option>
               <option value="medium">Likely</option>
               <option value="manual">Added manually</option>
+            </FilterSelect>
+            <FilterSelect label="Why now" value={filters.why_now} onChange={(v) => setFilter({ why_now: v })}>
+              <option value="">Any</option>
+              <option value="true">Due for a refresh</option>
             </FilterSelect>
             <FilterSelect label="Tag" value={filters.tag} onChange={(v) => setFilter({ tag: v })}>
               <option value="">Any tag</option>
@@ -320,6 +324,7 @@ export default function Leads() {
                     <td>
                       <div className="text-cream-100">{labelFor(options, 'verticals', l.vertical)}</div>
                       <div className="td-sub">{labelFor(options, 'leadTypes', l.lead_type)}</div>
+                      {l.why_now?.length > 0 && <Badge tone="signal" className="mt-1.5" title={l.why_now.map((s) => s.label).join('\n')}>Why now · {l.why_now.length}</Badge>}
                     </td>
                     <td>
                       <div className="text-cream-100">{l.suburb || 'Sydney'}</div>

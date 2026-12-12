@@ -29,6 +29,7 @@ export const REJECT_LABELS = {
   no_solicit: 'Asks for no unsolicited email',
   suppressed: 'Suppressed / unsubscribed',
   low_score: 'Below minimum score',
+  no_refresh_sign: 'No sign it’s due for a refresh',
   seen_recently: 'Checked recently',
   blocked: 'On your blocked list',
 };
@@ -418,9 +419,12 @@ export async function runScrapeJob(job, { signal } = {}) {
     const known = (directorySkipped.duplicate || 0) + stats.duplicates;
     const recent = (directorySkipped.seen_recently || 0) + (rejectStats.seen_recently || 0);
     const tips = ['add more sectors or areas', 'lower the minimum score'];
+    if (job.refresh_only) tips.unshift('turn off “Only brands due for a refresh”');
     if (job.require_email !== false) tips.push('allow leads with only a contact form');
     if (!placesConfigured()) tips.push('add a Google Maps key in Settings → Data sources');
-    note('warn', `Every place this search can reach has been checked: ${known} are already in your leads and ${recent} were checked recently. For more, ${tips.join(', ')}.`);
+    const noSign = rejectStats.no_refresh_sign || 0;
+    const skippedGood = job.refresh_only && noSign ? ` ${noSign} good lead${noSign === 1 ? '' : 's'} had no sign of being due for a refresh.` : '';
+    note('warn', `Every place this search can reach has been checked: ${known} are already in your leads and ${recent} were checked recently.${skippedGood} For more, ${tips.join(', ')}.`);
   }
   if (finalStatus === 'done') note('info', summary);
   stage = finalStatus === 'done' ? summary : (finalStatus === 'cancelled' ? 'Cancelled' : 'Failed');

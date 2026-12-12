@@ -49,6 +49,9 @@ sydney = [
     place('s11', 'Zimmermann', 'fashion_boutique', ['https://www.zimmermann.com/'], -33.8880, 151.2270, 'Paddington', '2021', brand=('Q8072431', 'Zimmermann')),
     place('s12', 'Cheap Test Mart', 'clothing_store', ['https://www.kmart.com.au/store/1'], -33.9000, 151.2000, 'Alexandria', '2015'),
     place('s13', 'Test Candle Studio', 'candle_store', ['https://testcandlestudio.com.au'], -33.8950, 151.1950, 'Redfern', '2016'),
+    # Wine & spirits keeps merchants and leaves out bottle-shop chains (sector-rules.js).
+    place('s14', 'Test Wine Merchants', 'liquor_store', ['https://testwinemerchants.com.au'], -33.8790, 151.2200, 'Darlinghurst', '2010'),
+    place('s15', "Dan Murphy's Test", 'liquor_store', ['https://testdanmurphys.com.au'], -33.8790, 151.2200, 'Darlinghurst', '2010'),
 ] + [
     place(f's7-{i}', f'Test Chain Store {i}', 'clothing_store', [f'https://testchainstore.com.au/stores/{i}'], -33.80 - i / 100, 151.10, 'Ryde', '2112')
     for i in range(7)

@@ -10,6 +10,7 @@ import { latestRelease } from './sources/overture.js';
 import { AREAS, areaKeys, inBbox, GREATER_SYDNEY_BBOX } from './sydney.js';
 import { VERTICALS } from './taxonomy.js';
 import { isLuxuryHouse } from './filters.js';
+import { MAP_VERSION } from './places-map.js';
 
 const STATE_KEY = 'place_index';
 // After a failed download: retry a missing directory on the next search two minutes later (a
@@ -34,6 +35,8 @@ export async function directoryStatus() {
     building: Boolean(building),
     error: state?.error || null,
     failedAt: state?.failed_at || null,
+    // Built with the current category map? (Older directories lack the newer sectors.)
+    current: (state?.map_version || 1) === MAP_VERSION,
   };
 }
 
@@ -101,7 +104,7 @@ async function build({ release: wanted = null, log = () => {} } = {}) {
   await writeIndex(records);
   const state = {
     release, built_at: new Date().toISOString(), checked_at: new Date().toISOString(), count: records.length,
-    places, bytes, ms: Date.now() - started, error: null, failed_at: null,
+    places, bytes, ms: Date.now() - started, error: null, failed_at: null, map_version: MAP_VERSION,
   };
   await setState(STATE_KEY, state);
   log(`Sydney business directory ready: ${records.length} websites from ${places} places (${Math.round(bytes / 1e6)} MB, ${Math.round(state.ms / 1000)}s)`);
@@ -144,6 +147,7 @@ async function refreshIfNewer(state, log) {
 export async function ensureDirectory({ wait = true, log = (m) => console.log(`[directory] ${m}`) } = {}) {
   if (config.sources.directoryDisabled) return { ready: false, count: 0, error: 'switched off (DIRECTORY_DISABLED)' };
   const status = await directoryStatus();
+  if (status.count > 0 && !status.current) return updateDirectory(status, { wait, log });
   if (status.count > 0) {
     return { ready: true, count: status.count, release: status.release, error: null };
   }
@@ -162,6 +166,32 @@ export async function ensureDirectory({ wait = true, log = (m) => console.log(`[
     return { ready: true, count: s.count, release: s.release, error: null };
   } catch (err) {
     return { ready: false, count: 0, error: err.message };
+  }
+}
+
+/**
+ * A directory built before the sectors changed (an older MAP_VERSION) is rebuilt once, so new
+ * sectors have places straight away. The old one stays in use until the new one is ready, and
+ * if the rebuild fails (it's retried after 15 minutes).
+ */
+async function updateDirectory(status, { wait, log }) {
+  const old = { ready: true, count: status.count, release: status.release, error: null };
+  if (!building && status.failedAt && Date.now() - new Date(status.failedAt).getTime() < RETRY_REFRESH_AFTER_MS) return old;
+  const joining = Boolean(building);
+  const pending = startBuild({ log });
+  if (!wait) {
+    pending.catch((err) => console.error('[directory] update failed:', err.message));
+    return { ...old, building: true };
+  }
+  log(joining
+    ? 'Waiting for the Sydney business directory to finish updating (once, under a minute)'
+    : 'Updating the Sydney business directory with the new sectors (once, under a minute)');
+  try {
+    const s = await pending;
+    return { ready: true, count: s.count, release: s.release, error: null };
+  } catch (err) {
+    log(`Couldn't update the business directory (${err.message}); using the current one`);
+    return old;
   }
 }
 
@@ -187,6 +217,10 @@ export async function refreshWhenIdle({ log = (m) => console.log(`[directory] ${
   if (!status.count) {
     await ensureDirectory({ wait: true, log });
     return 'built';
+  }
+  if (!status.current) {
+    await ensureDirectory({ wait: true, log });
+    return (await directoryStatus()).current ? 'updated' : 'update_failed';
   }
   const checked = new Date(status.checkedAt || status.builtAt || 0).getTime();
   if (Date.now() - checked < config.sources.directoryRefreshDays * 86400000) return 'fresh';

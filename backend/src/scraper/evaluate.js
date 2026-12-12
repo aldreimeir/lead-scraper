@@ -4,6 +4,7 @@ import { VERTICALS } from './taxonomy.js';
 import { assessSydney, canonicalSuburb } from './sydney.js';
 import { classifyVertical, luxurySignals, scoreLead } from './score.js';
 import { isLuxuryHouse, isMassMarket, rootDomain } from './filters.js';
+import { sectorMismatch, VENUE_SECTORS, isWineBar } from './sector-rules.js';
 import { verifyEmail } from '../email/verify.js';
 import { cleanCompanyName } from '../utils/text.js';
 
@@ -22,6 +23,9 @@ export class Rejection extends Error {
 function leadTypeFor({ vertical, domain, name, crawl, candidate, text }) {
   if (vertical === 'gov_civic') return 'civic';
   if (isLuxuryHouse({ domain, name })) return 'luxury_house';
+  // Hotels, clubs, galleries, marinas, car showrooms and wine bars are places to visit, not product brands.
+  if (VENUE_SECTORS.has(vertical)) return 'venue';
+  if (vertical === 'wine' && isWineBar(`${name} ${candidate.category || ''} ${candidate.maps?.category || ''}`)) return 'venue';
   if (crawl.multiBrand) return 'concept_store';
   if (candidate.leadTypeHint === 'concept_store' && CONCEPT_TEXT_RE.test(text)) return 'concept_store';
   if (CONCEPT_TEXT_RE.test(text) && (crawl.topVendors?.length || 0) >= 3) return 'concept_store';
@@ -30,7 +34,7 @@ function leadTypeFor({ vertical, domain, name, crawl, candidate, text }) {
 
 /**
  * Throws Rejection when the site doesn't qualify. `opts`:
- *  job (verticals, lead_types, min_score, require_email, strict_hq), suppressed(email) -> bool,
+ *  job (verticals, lead_types, min_score, require_email, strict_hq, refresh_only), suppressed(email) -> bool,
  *  skipNoSolicit, checkMx
  */
 export async function evaluateCrawl(candidate, crawl, opts) {
@@ -44,17 +48,27 @@ export async function evaluateCrawl(candidate, crawl, opts) {
   );
 
   // ---- Vertical: what the site is actually about (the search that found it is only a hint).
+  // The site's best match comes first when the search wants it, then the other wanted sectors its
+  // words fit; each must also pass that sector's rules (no bottle shops, pubs or mainstream dealers).
   const { vertical: guessed, scores } = classifyVertical(text, candidate.vertical);
   const raw = (v) => (scores[v] || 0) - (v === candidate.vertical ? 2 : 0);
-  let vertical = guessed;
   const allowed = job.verticals?.length ? job.verticals : Object.keys(VERTICALS);
-  if (!allowed.includes(vertical)) {
-    const alt = allowed.filter((v) => raw(v) >= 1).sort((a, b) => raw(b) - raw(a))[0];
-    if (!alt) throw new Rejection('off_vertical', `looks like ${VERTICALS[vertical]?.label || 'something else'}`, { verticals: allowed });
-    vertical = alt;
+  const lenient = candidate.seededSydney || candidate.source === 'manual';
+  let options = allowed.filter((v) => raw(v) >= 1).sort((a, b) => raw(b) - raw(a));
+  if (allowed.includes(guessed)) options = [guessed, ...options.filter((v) => v !== guessed)];
+  let vertical = null;
+  let mismatch = null;
+  for (const v of options) {
+    if (raw(v) < 1 && !lenient) continue;
+    const why = sectorMismatch(v, { name, domain: crawl.domain, text });
+    if (why) { mismatch = mismatch || why; continue; }
+    vertical = v;
+    break;
   }
-  if (raw(vertical) < 1 && !candidate.seededSydney && candidate.source !== 'manual') {
-    throw new Rejection('off_vertical', 'no sign of the selected sectors on the site', { verticals: allowed });
+  if (!vertical) {
+    let detail = mismatch;
+    if (!detail) detail = allowed.includes(guessed) ? 'no sign of the selected sectors on the site' : `looks like ${VERTICALS[guessed]?.label || 'something else'}`;
+    throw new Rejection('off_vertical', detail, { verticals: allowed });
   }
 
   // ---- Luxury / mass-market positioning
@@ -86,8 +100,10 @@ export async function evaluateCrawl(candidate, crawl, opts) {
   // ---- Lead type
   const leadType = leadTypeFor({ vertical, domain: crawl.domain, name, crawl, candidate, text });
   if (job.lead_types?.length && !job.lead_types.includes(leadType)) {
-    // Civic organisations come from the Government & civic sector; don't drop them for a type filter.
-    if (!(leadType === 'civic' && allowed.includes('gov_civic'))) throw new Rejection('off_type', `classified as ${leadType.replace('_', ' ')}`, { leadType });
+    // Civic organisations come from the Government & civic sector, and venues from the venue sectors
+    // the search picked: don't drop them for a type filter meant for brands.
+    const exempt = (leadType === 'civic' && allowed.includes('gov_civic')) || leadType === 'venue';
+    if (!exempt) throw new Rejection('off_type', `classified as ${leadType.replace('_', ' ')}`, { leadType });
   }
 
   // ---- Spam Act: published "no unsolicited email" notices withdraw inferred consent.
@@ -134,6 +150,10 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     keyPerson: crawl.people?.[0] || null,
   });
   if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`, { score: scored.score });
+
+  // ---- "Only brands due for a refresh": keep only sites showing it's time for new branding.
+  const whyNow = Array.isArray(crawl.whyNow) ? crawl.whyNow : [];
+  if (job.refresh_only && !whyNow.length) throw new Rejection('no_refresh_sign', 'no sign it is due for a brand refresh');
 
   const phone = maps?.phone || crawl.phones.find((p) => /^\(02\)/.test(p)) || crawl.phones[0] || null;
   const hqAddress = crawl.structuredAddresses?.[0] || crawl.textAddresses?.[0] || null;
@@ -184,6 +204,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     quality_score: scored.score,
     tier: scored.tier,
     signals: scored.signals,
+    why_now: whyNow,
     no_solicit: Boolean(crawl.noSolicit),
     no_solicit_evidence: crawl.noSolicit || null,
     source: candidate.source,
@@ -196,14 +217,14 @@ export const LEAD_COLUMNS = [
   'description', 'email', 'email_role', 'email_source_url', 'email_status', 'emails', 'contact_name', 'first_name',
   'phone', 'address', 'suburb', 'postcode', 'state', 'city', 'lat', 'lng', 'sydney_confidence', 'sydney_evidence',
   'instagram', 'linkedin', 'tiktok', 'facebook', 'platform', 'abn', 'vendors', 'price_median', 'price_level',
-  'rating', 'rating_count', 'products_count', 'quality_score', 'tier', 'signals', 'no_solicit',
+  'rating', 'rating_count', 'products_count', 'quality_score', 'tier', 'signals', 'why_now', 'no_solicit',
   'no_solicit_evidence', 'source', 'source_url', 'scrape_job_id',
 ];
 
 /** Inserts a lead; returns its id, or null if another lead already has this domain. */
 export async function insertLead(db, lead) {
   const cols = LEAD_COLUMNS.filter((c) => lead[c] !== undefined);
-  const vals = cols.map((c) => (['emails', 'signals'].includes(c) ? JSON.stringify(lead[c] ?? []) : lead[c]));
+  const vals = cols.map((c) => (['emails', 'signals', 'why_now'].includes(c) ? JSON.stringify(lead[c] ?? []) : lead[c]));
   const { rows } = await db.query(
     `INSERT INTO leads (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})
      ON CONFLICT (domain) WHERE domain IS NOT NULL DO NOTHING RETURNING id`,

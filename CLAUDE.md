@@ -26,7 +26,11 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   on every start. Lead finder in `src/scraper/`, sending, inbox sync and spam checks in `src/email/`.
   The finder's main free source is the Sydney business directory (`src/scraper/directory.js`): the Sydney part
   of Overture Maps' open places data, downloaded at runtime in a small child process into the `place_index`
-  table, mapped onto our sectors by `places-map.js`.
+  table, mapped onto our sectors by `places-map.js`. Sectors are defined in `taxonomy.js`; `sector-rules.js` keeps
+  the broad map categories high-end (by name in the directory, by website text in `evaluate.js`). Bump
+  `MAP_VERSION` in `places-map.js` when the mapping changes, so the directory rebuilds once after the deploy.
+  `refresh.js` reads the "why now" signs (a brand due for new branding) from the pages the crawler already fetched;
+  the Find page's "Only brands due for a refresh" switch (`refresh_only` on a search) keeps only leads with a sign.
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
@@ -49,6 +53,11 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 ## Things to keep true
 
 - Leads must be meetable in Sydney.
+- Leads stay high-end. Wine & spirits means wine bars, wineries, distilleries and wine merchants only, never a
+  general bottle shop or liquor chain; hotels, clubs, cars and yachting skip budget chains, licensed gaming clubs,
+  mainstream dealers and small-boat hire (`src/scraper/sector-rules.js`).
+- Don't fetch Instagram, LinkedIn or Facebook pages for leads or "why now" signs: they need a login and forbid
+  scraping. Reading the links to them on a brand's own website is fine.
 - Email goes out from hello@humanstudios.co only, in plain text by default (a single text/plain part).
   Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.

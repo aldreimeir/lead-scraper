@@ -1,6 +1,7 @@
 // How long a rejected website is remembered, so repeat searches skip it and go straight to new ones.
-// Some reasons depend on the search (its sectors, lead types, quality bar or "head office only"):
-// those are only skipped when the new search would reject the site for the same reason.
+// Some reasons depend on the search (its sectors, lead types, quality bar, "head office only" or
+// "only brands due for a refresh"): those are only skipped when the new search would reject the
+// site for the same reason.
 
 export const REJECT_CACHE_DAYS = {
   not_sydney: 30,
@@ -14,6 +15,7 @@ export const REJECT_CACHE_DAYS = {
   off_type: 45,
   low_score: 30,
   not_sydney_hq: 30,
+  no_refresh_sign: 21,
 };
 
 /**
@@ -39,6 +41,9 @@ export function rejectStillApplies(row, job = {}, now = Date.now()) {
       return Number.isFinite(data.score) && data.score < (job.min_score ?? 0);
     case 'not_sydney_hq':
       return Boolean(job.strict_hq);
+    case 'no_refresh_sign':
+      // A good lead with no sign it's due for a refresh: any search without the switch keeps it.
+      return Boolean(job.refresh_only);
     case 'no_email':
       return job.require_email !== false;
     default:

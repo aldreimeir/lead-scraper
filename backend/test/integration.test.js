@@ -972,11 +972,13 @@ test('Sydney business directory: built from the open map data, fresh places for 
   assert.ok(waitLog.some((m) => /Waiting for the Sydney business directory/.test(m)), JSON.stringify(waitLog));
   assert.equal(built.release, s3.latest, 'the newest numbered release, not a beta');
   const rows = Object.fromEntries((await mods.db.query('SELECT * FROM place_index')).rows.map((r) => [r.domain, r]));
-  // Closed, social-only, mass-market, off-sector and out-of-Sydney places are left out.
+  // Closed, social-only, mass-market, off-sector and out-of-Sydney places are left out, and so are
+  // bottle-shop chains (Wine & spirits is wine bars, wineries, distilleries and merchants only).
   assert.deepEqual(Object.keys(rows).sort(), [
     'harbourtestjewellery.com.au', 'kimonotesthouse.com.au', 'maisontestatelier.com.au', 'testcandlestudio.com.au',
-    'testchainstore.com.au', 'testmuseum.org.au', 'testsurfco.com.au', 'zimmermann.com',
+    'testchainstore.com.au', 'testmuseum.org.au', 'testsurfco.com.au', 'testwinemerchants.com.au', 'zimmermann.com',
   ]);
+  assert.deepEqual(rows['testwinemerchants.com.au'].verticals, ['wine']);
   assert.equal(rows['maisontestatelier.com.au'].website, 'https://www.maisontestatelier.com.au/');
   assert.equal(rows['maisontestatelier.com.au'].suburb, 'Paddington');
   assert.deepEqual(rows['testcandlestudio.com.au'].verticals.sort(), ['fragrance', 'luxury']);
@@ -989,7 +991,7 @@ test('Sydney business directory: built from the open map data, fresh places for 
   assert.equal(s3.state.rangeRequests, fetchedBefore, 'a ready directory is not downloaded again');
 
   const opts = await api('GET', '/api/scrape/options');
-  assert.equal(opts.data.directory.count, 8);
+  assert.equal(opts.data.directory.count, 9);
   assert.equal(opts.data.maxTarget, 500);
   assert.ok(opts.data.sources.find((s) => s.key === 'overture' && s.available && s.defaultOn));
 
@@ -1055,4 +1057,54 @@ test('Sydney business directory: built from the open map data, fresh places for 
   assert.equal(await dir.refreshWhenIdle(quiet), 'checked');
   assert.equal(s3.state.rangeRequests, after, 'the same release is not downloaded again');
   assert.ok(new Date((await getState('place_index')).checked_at) > new Date('2026-12-01'), 'the check is recorded');
+
+  // A directory built before the sectors changed is rebuilt once, even with no newer release.
+  await setState('place_index', { ...(await getState('place_index')), map_version: 1 });
+  assert.equal((await dir.directoryStatus()).current, false);
+  const beforeUpdate = s3.state.rangeRequests;
+  assert.equal(await dir.refreshWhenIdle(quiet), 'updated');
+  assert.ok(s3.state.rangeRequests > beforeUpdate, 'downloaded again with the new sectors');
+  assert.equal((await dir.directoryStatus()).current, true);
+  assert.equal(await dir.refreshWhenIdle(quiet), 'fresh');
+});
+
+test('Find: the newer sectors, venues and “Only brands due for a refresh”', { skip }, async () => {
+  const opts = await api('GET', '/api/scrape/options');
+  const sectors = opts.data.verticals.map((v) => v.key);
+  for (const k of ['furniture', 'art', 'wine', 'auto', 'leather', 'yachting', 'hotels', 'clubs']) assert.ok(sectors.includes(k), k);
+  assert.equal(opts.data.verticals.find((v) => v.key === 'wine').label, 'Wine & spirits');
+  assert.ok(opts.data.leadTypes.find((t) => t.key === 'venue'));
+  assert.equal(opts.data.defaults.refresh_only, false);
+  assert.match(opts.data.rejectLabels.no_refresh_sign, /refresh/);
+
+  // The switch is saved with the search (and kept by "run again" and by schedules).
+  const created = await api('POST', '/api/scrape-jobs', { verticals: ['hotels', 'wine'], refresh_only: true, target_count: 5, sources: ['starter'] });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.job.refresh_only, true);
+  await api('POST', `/api/scrape-jobs/${created.data.job.id}/cancel`);
+  const rerun = await api('POST', `/api/scrape-jobs/${created.data.job.id}/rerun`);
+  assert.equal(rerun.data.job.refresh_only, true);
+  await api('POST', `/api/scrape-jobs/${rerun.data.job.id}/cancel`);
+  const list = await api('GET', '/api/scrape-jobs');
+  assert.equal(list.data.jobs.find((j) => j.id === created.data.job.id).refresh_only, true);
+  const plain = await api('POST', '/api/scrape-jobs', { verticals: ['art'], target_count: 5, sources: ['starter'] });
+  assert.equal(plain.data.job.refresh_only, false);
+  await api('POST', `/api/scrape-jobs/${plain.data.job.id}/cancel`);
+
+  // The signs are kept on each lead: shown, filterable and exported.
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const signs = [{ key: 'old_copyright', label: 'Copyright line last updated 2019' }, { key: 'not_mobile', label: 'Website isn’t built for phones' }];
+  const id = await insertLead(mods.db, {
+    company: 'The Test Hotel Due', domain: 'thetesthoteldue.com.au', website_url: 'https://thetesthoteldue.com.au/', vertical: 'hotels',
+    lead_type: 'venue', email: 'hello@thetesthoteldue.com.au', quality_score: 60, why_now: signs, source: 'overture',
+  });
+  assert.ok(id);
+  const one = await api('GET', `/api/leads/${id}`);
+  assert.deepEqual(one.data.lead.why_now, signs);
+  const due = await api('GET', '/api/leads?why_now=true&page_size=500');
+  assert.ok(due.data.rows.some((l) => l.id === id));
+  assert.ok(due.data.rows.every((l) => l.why_now.length > 0));
+  const csv = await api('GET', '/api/leads/export.csv?why_now=true');
+  assert.match(csv.data, /Copyright line last updated 2019; Website isn’t built for phones/);
+  await mods.db.query('DELETE FROM leads WHERE id = $1', [id]);
 });

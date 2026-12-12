@@ -175,7 +175,7 @@ export default function Dashboard() {
       <PageHeader
         trail={today}
         title="Overview"
-        subtitle="Sydney leads in fashion, beauty, fragrance, luxury, consumer tech, outdoor and civic, and how your outreach is landing."
+        subtitle="Your Sydney leads across every sector, and how your outreach is landing."
         actions={<Link to="/find" className="btn-teal"><IconSearch size={15} /> Find leads</Link>}
       />
       {live && options && <JobConsole job={live} options={options} actions={<Link to="/find" className="kbtn">Open</Link>} />}

@@ -20,7 +20,7 @@ r.get('/scrape/options', async (_req, res) => {
     sources: sourceStatus(),
     directory: await directoryStatus(),
     rejectLabels: REJECT_LABELS,
-    defaults: { target_count: 50, min_score: 40, require_email: true, strict_hq: false },
+    defaults: { target_count: 50, min_score: 40, require_email: true, strict_hq: false, refresh_only: false },
     maxTarget: 500,
   });
 });
@@ -35,7 +35,7 @@ r.post('/scrape/directory/refresh', async (_req, res) => {
   res.status(202).json({ directory: await directoryStatus() });
 });
 
-const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, status, stage,
+const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, refresh_only, status, stage,
   discovered, crawled, qualified, emails_found, rejected, duplicates, source_stats, reject_stats, error, schedule, next_run_at, last_run_at, parent_id,
   created_at, started_at, finished_at`;
 
@@ -67,6 +67,7 @@ r.post('/scrape-jobs', async (req, res) => {
     min_score: Math.min(100, Math.max(0, Number(b.min_score ?? 40))),
     require_email: b.require_email !== false,
     strict_hq: Boolean(b.strict_hq),
+    refresh_only: Boolean(b.refresh_only),
     schedule: ['daily', 'weekly'].includes(b.schedule) ? b.schedule : null,
   });
   res.status(201).json({ job });
@@ -77,7 +78,7 @@ r.get('/scrape-jobs/:id', async (req, res) => {
   if (!job) return res.status(404).json({ message: 'Not found' });
   const [{ rows: leads }, { rows: roles }] = await Promise.all([
     query(
-      `SELECT id, company, domain, email, email_role, vertical, lead_type, suburb, quality_score, tier, sydney_confidence, created_at
+      `SELECT id, company, domain, email, email_role, vertical, lead_type, suburb, quality_score, tier, sydney_confidence, why_now, created_at
        FROM leads WHERE scrape_job_id = $1 ORDER BY created_at DESC LIMIT 200`,
       [job.id],
     ),

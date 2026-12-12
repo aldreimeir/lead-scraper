@@ -12,6 +12,7 @@ import { mineEditorial } from './sources/editorial.js';
 import { starterCandidates } from './sources/starter.js';
 import { ensureDirectory, directoryCandidates } from './directory.js';
 import { hostOf, normalizeWebsite, isNonBrandHost, isEditorialHost, isMassMarket } from './filters.js';
+import { placeAllowed } from './sector-rules.js';
 import { config } from '../config.js';
 
 export const SOURCES = {
@@ -77,6 +78,12 @@ const whenAborted = (signal, value) => new Promise((resolve) => {
   else signal?.addEventListener('abort', () => resolve(value), { once: true });
 });
 
+// Map and OpenStreetMap results pass the same name rules as the directory (no bottle-shop chains,
+// mainstream car dealers, budget hotels or licensed clubs), so they aren't crawled for nothing.
+const keepNamed = (vertical, res) => (Array.isArray(res?.candidates)
+  ? { ...res, candidates: res.candidates.filter((c) => !c.name || placeAllowed(vertical, { name: c.name })) }
+  : res);
+
 /** The directory task: builds the directory on first use, then hands over the places not tried yet. */
 function directoryTask(job, ctx) {
   return {
@@ -118,18 +125,18 @@ export function planDiscovery(job, ctx = {}) {
     const tasks = [];
     const extra = { vertical: v };
     const mapQueries = [...def.places];
-    if (wantsConcept && ['fashion', 'beauty', 'fragrance', 'luxury', 'outdoor'].includes(v)) mapQueries.push(...CONCEPT_STORE_PLACES.slice(0, 2));
+    if (wantsConcept && ['fashion', 'leather', 'beauty', 'fragrance', 'luxury', 'outdoor'].includes(v)) mapQueries.push(...CONCEPT_STORE_PLACES.slice(0, 2));
     if (wantsHouses && v === 'fashion') mapQueries.push('luxury designer flagship boutique');
-    for (const k of keywords) mapQueries.push(`${k} ${VERTICALS[v].label.split(' ')[0].toLowerCase()}`);
+    for (const k of keywords) mapQueries.push(`${k} ${def.term || def.label.split(' ')[0].toLowerCase()}`);
 
     for (const q of mapQueries) {
       for (const a of areas) {
         const area = AREAS[a];
         const query = `${q} ${a === 'all' ? 'Sydney' : `in ${area.query}`}`;
         if (sources.has('google_places')) {
-          tasks.push({ source: 'google_places', label: `Google Places: “${query}”`, priority: 80, run: (signal) => searchPlaces(query, area.bbox, { signal, extra }) });
+          tasks.push({ source: 'google_places', label: `Google Places: “${query}”`, priority: 80, run: async (signal) => keepNamed(v, await searchPlaces(query, area.bbox, { signal, extra })) });
         } else if (sources.has('serpapi')) {
-          tasks.push({ source: 'serpapi', label: `Google Maps (SerpAPI): “${query}”`, priority: 80, run: (signal) => serpMaps(query, area, { signal, extra }) });
+          tasks.push({ source: 'serpapi', label: `Google Maps (SerpAPI): “${query}”`, priority: 80, run: async (signal) => keepNamed(v, await serpMaps(query, area, { signal, extra })) });
         }
       }
     }
@@ -156,7 +163,7 @@ export function planDiscovery(job, ctx = {}) {
 
     if (sources.has('osm') && def.osm?.length) {
       const bbox = unionBbox(areas);
-      tasks.push({ source: 'osm', label: `OpenStreetMap: ${def.label}`, priority: 50, run: (signal) => overpass(def.osm, bbox, { signal, extra, includeChains: wantsHouses }) });
+      tasks.push({ source: 'osm', label: `OpenStreetMap: ${def.label}`, priority: 50, run: async (signal) => keepNamed(v, await overpass(def.osm, bbox, { signal, extra, includeChains: wantsHouses })) });
     }
 
     const sections = (EDITORIAL_SECTIONS[v] || []).filter((u) => !minedSections.has(u));

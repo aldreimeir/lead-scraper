@@ -267,6 +267,11 @@ ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'cam
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS template_id INTEGER;
 CREATE INDEX IF NOT EXISTS idx_messages_rfc ON messages(rfc_message_id) WHERE rfc_message_id IS NOT NULL;
 
+-- "Only brands due for a refresh" on the Find page, and the signs found on each lead's website
+-- (old copyright line, not built for phones, holding page, new owner or name, anniversary, new location).
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS refresh_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS why_now JSONB NOT NULL DEFAULT '[]'::JSONB;
+
 -- The Sydney business directory: places with a website from Overture Maps' open data, one row per
 -- website domain, rebuilt when a new monthly release is out. Searches draw fresh candidates from it.
 -- (No emails or phone numbers are stored here; contact details come from each brand's own site.)

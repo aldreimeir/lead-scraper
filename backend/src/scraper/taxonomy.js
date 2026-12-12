@@ -1,22 +1,35 @@
-// What Human Studios targets: high-end brands (plus consumer tech, outdoor and civic)
-// that can be met in person in Sydney.
+// What Human Studios targets: high-end brands, venues and showrooms (plus consumer tech, outdoor
+// and civic) that can be met in person in Sydney.
 
+// Each sector: label and hint (the Find page), term (added to your keywords in map searches),
+// places (Google Maps queries, with a key), osm (OpenStreetMap tags), web (web-search queries),
+// keywords (what its websites say; see classifyVertical) and price (median product price for
+// "premium" and "luxury", or null where sites don't list prices).
 export const VERTICALS = {
   fashion: {
-    label: 'Fashion & accessories',
-    hint: 'Designer labels, swim, bridal, handbags, eyewear',
+    label: 'Fashion',
+    hint: 'Designer labels, swim, bridal, knitwear',
     places: [
       'luxury fashion boutique', 'fashion designer studio', 'designer clothing label showroom',
-      'womenswear designer boutique', 'menswear designer boutique', 'swimwear label',
-      'bridal couture designer', 'designer handbags leather goods', 'designer eyewear boutique',
+      'womenswear designer boutique', 'menswear designer boutique', 'swimwear label', 'bridal couture designer',
     ],
-    osm: [['shop', 'clothes'], ['shop', 'boutique'], ['shop', 'fashion'], ['shop', 'fashion_accessories'], ['shop', 'bag'], ['shop', 'leather'], ['craft', 'dressmaker']],
+    osm: [['shop', 'clothes'], ['shop', 'boutique'], ['shop', 'fashion'], ['craft', 'dressmaker']],
     web: [
       'Sydney fashion label', 'Sydney based fashion designer', 'Sydney womenswear label', 'Sydney menswear label',
-      'Sydney swimwear label', 'Sydney designer label studio', 'Sydney handbag label', 'Sydney bridal designer',
+      'Sydney swimwear label', 'Sydney designer label studio', 'Sydney bridal designer',
     ],
-    keywords: ['fashion', 'label', 'collection', 'womenswear', 'menswear', 'ready-to-wear', 'ready to wear', 'designer', 'apparel', 'swimwear', 'swim', 'knitwear', 'denim', 'dresses', 'tailoring', 'bridal', 'handbags', 'leather goods', 'eyewear', 'sunglasses', 'clothing', 'garments', 'wardrobe', 'resort wear', 'lookbook'],
+    keywords: ['fashion', 'label', 'collection', 'womenswear', 'menswear', 'ready-to-wear', 'ready to wear', 'designer', 'apparel', 'swimwear', 'swim', 'knitwear', 'denim', 'dresses', 'tailoring', 'bridal', 'clothing', 'garments', 'wardrobe', 'resort wear', 'lookbook'],
     price: { premium: 180, luxury: 400 },
+  },
+  leather: {
+    label: 'Leather goods & accessories',
+    term: 'leather goods',
+    hint: 'Handbags, leather goods, luggage, eyewear, millinery',
+    places: ['designer handbags leather goods', 'leather goods atelier', 'luxury luggage store', 'designer eyewear boutique', 'milliner hats'],
+    osm: [['shop', 'bag'], ['shop', 'leather'], ['shop', 'fashion_accessories']],
+    web: ['Sydney handbag label', 'Sydney leather goods brand', 'Sydney leather workshop', 'Sydney eyewear brand', 'Sydney milliner', 'Sydney accessories label'],
+    keywords: ['handbags', 'handbag', 'leather goods', 'leather', 'bags', 'tote', 'totes', 'clutch', 'wallets', 'wallet', 'belts', 'luggage', 'travel bags', 'card holder', 'cardholder', 'accessories', 'eyewear', 'sunglasses', 'millinery', 'milliner', 'hats', 'scarves', 'leatherwork', 'saddlery', 'full-grain', 'hand-stitched'],
+    price: { premium: 200, luxury: 600 },
   },
   beauty: {
     label: 'Beauty & skincare',
@@ -38,12 +51,83 @@ export const VERTICALS = {
   },
   luxury: {
     label: 'Jewellery, watches & luxury lifestyle',
-    hint: 'Fine jewellery, watches, homewares, interiors',
-    places: ['fine jewellery designer', 'jewellery atelier', 'luxury watch boutique', 'luxury homewares store', 'design store interiors', 'luxury lifestyle boutique'],
+    term: 'jewellery',
+    hint: 'Fine jewellery, watches, homewares',
+    places: ['fine jewellery designer', 'jewellery atelier', 'luxury watch boutique', 'luxury homewares store', 'luxury lifestyle boutique'],
     osm: [['shop', 'jewelry'], ['shop', 'watches'], ['shop', 'interior_decoration'], ['shop', 'houseware'], ['craft', 'jeweller']],
     web: ['Sydney fine jewellery brand', 'Sydney jewellery designer', 'Sydney luxury homewares brand', 'Sydney luxury lifestyle brand', 'Sydney ceramics studio brand'],
-    keywords: ['jewellery', 'jewelry', 'fine jewellery', 'diamond', 'engagement ring', 'gold', 'sterling silver', 'watch', 'timepiece', 'homewares', 'ceramics', 'interiors', 'furniture', 'lighting', 'objects', 'lifestyle', 'bespoke', 'atelier'],
+    keywords: ['jewellery', 'jewelry', 'fine jewellery', 'diamond', 'engagement ring', 'gold', 'sterling silver', 'watch', 'timepiece', 'homewares', 'ceramics', 'interiors', 'objects', 'lifestyle', 'bespoke', 'atelier'],
     price: { premium: 200, luxury: 600 },
+  },
+  furniture: {
+    label: 'Designer furniture & lighting',
+    term: 'furniture',
+    hint: 'Furniture, lighting and rugs, makers and showrooms',
+    places: ['designer furniture showroom', 'luxury furniture store', 'designer lighting showroom', 'contemporary furniture design store', 'furniture designer maker', 'designer rug store'],
+    osm: [['shop', 'furniture'], ['shop', 'lighting']],
+    web: ['Sydney designer furniture brand', 'Sydney furniture designer maker', 'Sydney lighting design brand', 'Sydney designer furniture showroom', 'Sydney rug designer'],
+    keywords: ['furniture', 'designer furniture', 'outdoor furniture', 'sofa', 'sofas', 'armchair', 'armchairs', 'dining table', 'dining chairs', 'chairs', 'sideboard', 'upholstery', 'lighting', 'pendant lights', 'pendant lighting', 'floor lamps', 'table lamps', 'lamps', 'rugs', 'rug', 'design classics', 'collectible design'],
+    price: { premium: 1500, luxury: 4000 },
+  },
+  art: {
+    label: 'Art & collectibles',
+    term: 'gallery',
+    hint: 'Commercial galleries, auction houses, antiques',
+    places: ['contemporary art gallery', 'commercial art gallery', 'fine art gallery', 'auction house', 'antiques dealer', 'art advisory'],
+    osm: [['shop', 'art'], ['shop', 'antiques'], ['shop', 'collector'], ['tourism', 'gallery']],
+    web: ['Sydney contemporary art gallery', 'Sydney commercial gallery represented artists', 'Sydney auction house', 'Sydney antiques dealer', 'Sydney art advisory'],
+    keywords: ['art', 'artist', 'artists', 'artwork', 'artworks', 'exhibition', 'exhibitions', 'gallery', 'contemporary art', 'fine art', 'paintings', 'painting', 'sculpture', 'works on paper', 'prints', 'represented artists', 'available works', 'collectors', 'collector', 'collectibles', 'collectables', 'auction', 'auctions', 'antiques', 'antique', 'provenance', 'memorabilia', 'art advisory', 'framing'],
+    price: null,
+  },
+  wine: {
+    label: 'Wine & spirits',
+    term: 'wine',
+    hint: 'Wine bars, wineries, distilleries and merchants',
+    places: ['wine bar', 'natural wine bar', 'urban winery cellar door', 'craft distillery', 'gin distillery', 'fine wine merchant', 'independent wine shop'],
+    osm: [['shop', 'wine'], ['craft', 'winery'], ['craft', 'distillery']],
+    web: ['Sydney wine bar', 'Sydney natural wine bar', 'Sydney distillery', 'Sydney gin distillery', 'Sydney wine merchant', 'Sydney urban winery'],
+    keywords: ['wine', 'wines', 'wine bar', 'winery', 'vineyard', 'cellar door', 'cellar', 'sommelier', 'by the glass', 'wine list', 'natural wine', 'winemaker', 'distillery', 'distilled', 'spirits', 'gin', 'whisky', 'whiskey', 'rum', 'vermouth', 'amaro', 'single malt', 'tastings'],
+    price: { premium: 45, luxury: 100 },
+  },
+  hotels: {
+    label: 'Hotels & resorts',
+    term: 'hotel',
+    hint: 'Luxury and boutique hotels, resorts, retreats',
+    places: ['luxury hotel', 'boutique hotel', 'five star hotel', 'luxury resort', 'design hotel', 'luxury retreat'],
+    osm: [['tourism', 'hotel']],
+    web: ['Sydney boutique hotel', 'Sydney luxury hotel', 'Sydney design hotel', 'new hotel opening Sydney', 'Sydney luxury retreat'],
+    keywords: ['hotel', 'hotels', 'resort', 'boutique hotel', 'luxury hotel', 'accommodation', 'rooms', 'suites', 'suite', 'guest rooms', 'your stay', 'stay with us', 'book your stay', 'check-in', 'check-out', 'room service', 'concierge', 'retreat', 'villa', 'villas', 'guesthouse', 'bed and breakfast', 'staycation', 'overnight'],
+    price: null,
+  },
+  clubs: {
+    label: 'Private clubs & sport',
+    term: 'club',
+    hint: 'Members, golf and tennis clubs, racing, sport',
+    places: ['private members club', 'golf club', 'country club', 'tennis club', 'racecourse', 'polo club'],
+    osm: [['leisure', 'golf_course']],
+    web: ['Sydney private members club', 'Sydney golf club membership', 'Sydney tennis club membership', 'Sydney country club', 'Sydney polo club'],
+    keywords: ['club', 'members', 'membership', 'members club', 'private club', 'golf', 'golf club', 'golf course', 'country club', 'tennis', 'tennis club', 'racing', 'racecourse', 'polo', 'equestrian', 'reciprocal clubs', 'clubhouse', 'pro shop', 'season tickets', 'stadium', 'rowing'],
+    price: null,
+  },
+  yachting: {
+    label: 'Yachting',
+    term: 'yacht',
+    hint: 'Yacht sales and charter, marinas, sailing',
+    places: ['yacht charter', 'luxury yacht charter', 'yacht broker', 'yacht sales', 'marina', 'sailing school', 'yacht club'],
+    osm: [['leisure', 'marina'], ['shop', 'boat'], ['club', 'sailing']],
+    web: ['Sydney yacht charter', 'Sydney luxury yacht charter', 'Sydney yacht broker', 'Sydney yacht sales', 'Sydney superyacht', 'Sydney sailing school'],
+    keywords: ['yacht', 'yachts', 'yachting', 'superyacht', 'superyachts', 'sailing', 'sail', 'catamaran', 'catamarans', 'marina', 'berths', 'berth', 'charter', 'charters', 'skipper', 'crewed', 'regatta', 'motor yacht', 'cruiser', 'harbour cruise', 'nautical'],
+    price: null,
+  },
+  auto: {
+    label: 'Prestige automotive',
+    term: 'cars',
+    hint: 'Prestige and classic cars, restorers, motorsport',
+    places: ['prestige car dealer', 'luxury car showroom', 'supercar dealer', 'classic car dealer', 'classic car restoration', 'luxury motorcycle dealer'],
+    osm: [['shop', 'car'], ['shop', 'motorcycle']],
+    web: ['Sydney prestige car dealer', 'Sydney supercar dealer', 'Sydney classic car dealer', 'Sydney classic car restoration', 'Sydney luxury car showroom'],
+    keywords: ['prestige', 'supercar', 'supercars', 'classic car', 'classic cars', 'collector cars', 'luxury cars', 'performance cars', 'restoration', 'concours', 'motorsport', 'test drive', 'pre-owned', 'coupe', 'convertible', 'porsche', 'ferrari', 'lamborghini', 'mclaren', 'bentley', 'rolls-royce', 'aston martin', 'maserati', 'mercedes-benz', 'bmw', 'audi', 'lexus', 'range rover', 'jaguar', 'ducati'],
+    price: null,
   },
   consumer_tech: {
     label: 'Consumer tech',
@@ -65,7 +149,7 @@ export const VERTICALS = {
   },
   gov_civic: {
     label: 'Government & civic',
-    hint: 'Councils, NSW agencies, museums, galleries, festivals',
+    hint: 'Councils, NSW agencies, museums, public galleries, festivals',
     places: ['city council', 'council chambers', 'museum', 'public art gallery', 'cultural centre', 'performing arts centre', 'state library', 'festival office'],
     osm: [['amenity', 'townhall'], ['amenity', 'arts_centre'], ['amenity', 'library'], ['tourism', 'museum'], ['tourism', 'gallery'], ['office', 'government']],
     web: ['Sydney council marketing team', 'NSW Government agency brand campaign', 'Sydney cultural institution', 'Sydney festival organisation', 'Sydney museum'],
@@ -78,6 +162,7 @@ export const LEAD_TYPES = {
   indie_brand: { label: 'Indie & emerging brands', hint: 'Independent labels and founder-led brands' },
   luxury_house: { label: 'Established luxury houses', hint: 'Heritage houses and big-name brands with Sydney presence' },
   concept_store: { label: 'Concept stores & stockists', hint: 'Curated multi-brand boutiques' },
+  venue: { label: 'Venues & showrooms', hint: 'Hotels, clubs, galleries, marinas, car showrooms and wine bars' },
   civic: { label: 'Government & cultural institutions', hint: 'Used with the Government & civic vertical' },
 };
 
@@ -94,9 +179,17 @@ export const EDITORIAL_DOMAINS = [
 
 export const EDITORIAL_SECTIONS = {
   fashion: ['https://www.broadsheet.com.au/sydney/fashion'],
+  leather: ['https://www.broadsheet.com.au/sydney/fashion'],
   beauty: ['https://www.broadsheet.com.au/sydney/fashion'],
   fragrance: ['https://www.broadsheet.com.au/sydney/fashion'],
   luxury: ['https://www.broadsheet.com.au/sydney/art-and-design'],
+  furniture: ['https://www.broadsheet.com.au/sydney/art-and-design'],
+  art: ['https://www.broadsheet.com.au/sydney/art-and-design'],
+  wine: [],
+  hotels: [],
+  clubs: [],
+  yachting: [],
+  auto: [],
   outdoor: ['https://www.broadsheet.com.au/sydney/fashion'],
   consumer_tech: [],
   gov_civic: ['https://www.broadsheet.com.au/sydney/art-and-design'],
@@ -107,6 +200,14 @@ export const EDITORIAL_WEB_QUERIES = {
   beauty: ['best Sydney skincare brands', 'Sydney beauty brands to know'],
   fragrance: ['Sydney perfume brands to know'],
   luxury: ['Sydney jewellery designers to know'],
+  leather: ['Sydney leather goods brands to know'],
+  furniture: ['Sydney furniture designers to know'],
+  art: ['best commercial art galleries Sydney'],
+  wine: ['best wine bars Sydney', 'best Sydney distilleries'],
+  hotels: ['best boutique hotels Sydney'],
+  clubs: [],
+  yachting: [],
+  auto: [],
   consumer_tech: ['Sydney consumer tech startups to watch'],
   outdoor: ['Sydney activewear brands to know'],
   gov_civic: [],
@@ -119,12 +220,20 @@ export const LUXURY_TERMS = [
   'fine jewelry', '18k', '18ct', 'solid gold', 'cashmere', 'silk', 'italian leather', 'made in italy', 'made in france',
   'made in japan', 'eau de parfum', 'extrait', 'niche fragrance', 'perfumer', 'by appointment', 'private appointment',
   'flagship', 'showroom', 'runway', 'fashion week', 'tailoring', 'savoir-faire', 'craftsmanship',
+  // The newer sectors: hotels, clubs, yachts, art, wine, cars, furniture and leather.
+  'five-star', 'five star', 'boutique hotel', 'luxury hotel', 'luxury resort', 'butler', 'private members', 'members only',
+  'members-only', 'superyacht', 'superyachts', 'blue-chip', 'museum quality', 'museum-quality', 'provenance', 'grand cru',
+  'premier cru', 'single estate', 'concours', 'coachbuilt', 'hand-built', 'supercar', 'supercars', 'designer furniture',
+  'designer lighting', 'design classics', 'full-grain', 'full grain', 'vegetable-tanned', 'vegetable tanned', 'hand-stitched',
+  'hand stitched',
 ];
 // Softer "considered / premium indie" signals.
 export const PREMIUM_TERMS = [
   'premium', 'considered', 'timeless', 'sustainably made', 'ethically made', 'made in australia', 'australian made',
   'organic cotton', 'small batch', 'small-batch', 'independent', 'designed in sydney', 'designed in australia',
   'stockists', 'editorial', 'collaboration', 'capsule', 'seasonal collection', 'linen', 'merino', 'natural fibres',
+  'small producers', 'small producer', 'minimal intervention', 'natural wine', 'biodynamic', 'cellar door', 'private dining',
+  'architect-designed', 'contemporary design', 'scandinavian design', 'italian design', 'made to measure', 'collectors',
 ];
 export const MASS_TERMS = ['cheap', 'budget', 'bargain', 'clearance', 'lowest price', 'wholesale prices', 'dropship', 'up to 70% off', 'up to 80% off', 'mega sale', 'everything must go'];
 
@@ -165,4 +274,16 @@ export const MASS_MARKET_DOMAINS = [
   'adorebeauty.com.au', 'boohoo.com', 'prettylittlething.com.au', 'mecca.com', 'mecca.com.au', 'bonds.com.au',
   'peteralexander.com.au', 'countryroad.com.au', 'witchery.com.au', 'seedheritage.com', 'katies.com.au', 'millers.com.au',
   'rockmans.com.au', 'bigw.com', 'harrisscarfe.com.au', 'specsavers.com.au', 'oporto.com.au',
+  // Bottle-shop chains (Wine & spirits is wine bars, wineries, distilleries and merchants only).
+  'danmurphys.com.au', 'bws.com.au', 'liquorland.com.au', 'firstchoiceliquor.com.au', 'vintagecellars.com.au',
+  'thirstycamel.com.au', 'bottlemart.com.au', 'cellarbrations.com.au', 'thebottle-o.com.au', 'portersliquor.com.au',
+  'liquorlegends.com.au', 'iga.com.au',
+  // Furniture, homewares and lighting chains.
+  'fantasticfurniture.com.au', 'amart.com.au', 'snooze.com.au', 'fortywinks.com.au', 'bedshed.com.au', 'adairs.com.au',
+  'templeandwebster.com.au', 'beaconlighting.com.au', 'zanui.com.au',
+  // Budget and mid-range hotel and apartment chains.
+  'travelodge.com.au', 'questapartments.com.au', 'yha.com.au', 'choicehotels.com.au', 'bestwestern.com.au', 'oakshotels.com',
+  'meritonsuites.com.au',
+  // Bag and eyewear chains.
+  'strandbags.com.au', 'sunglasshut.com', 'opsm.com.au',
 ];

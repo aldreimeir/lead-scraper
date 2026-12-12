@@ -26,13 +26,14 @@ const QUALITY_HINT = {
 };
 
 const DEFAULT_FORM = {
-  verticals: ['fashion', 'beauty', 'fragrance', 'luxury'],
+  verticals: ['fashion', 'leather', 'beauty', 'fragrance', 'luxury', 'furniture'],
   lead_types: [],
   areas: ['all'],
   target_count: 50,
   min_score: 40,
   require_email: true,
   strict_hq: false,
+  refresh_only: false,
   keywords: '',
   seed_urls: '',
   sources: [],
@@ -115,6 +116,19 @@ function SearchForm({ options, onStarted }) {
               <Chip key={t.key} active={form.lead_types.includes(t.key)} title={t.hint} onClick={() => set({ lead_types: toggleIn(form.lead_types, t.key) })}>{t.label}</Chip>
             ))}
           </div>
+        </div>
+
+        <div className="filter-section">
+          <div className="flabel">Timing</div>
+          <Toggle
+            checked={Boolean(form.refresh_only)}
+            onChange={(v) => set({ refresh_only: v })}
+            label="Only brands due for a refresh"
+            hint={form.refresh_only
+              ? 'On: keeps only businesses whose website shows it’s time for new branding. Searches take longer and find fewer leads.'
+              : 'Off: keeps every good lead. Signs that a brand is due for a refresh are still noted on each lead.'}
+          />
+          <p className="fhint">Signs we look for on their own website: a holding page, a site that isn’t secure or built for phones, an old copyright line, new owners, a new name, an anniversary this year or next, or a new location opening.</p>
         </div>
 
         <div className="filter-section">
@@ -219,11 +233,12 @@ const SOURCE_NAME = {
 };
 
 const HOW = [
-  ['Discover', 'The Sydney business directory (about 17,000 Sydney shops, studios and institutions with a website, from Overture Maps’ open data), Google Maps and web search (with a key), OpenStreetMap, Sydney editorial like Broadsheet, and a curated list of Sydney labels. Each search starts with the places you haven’t tried yet, best first.'],
+  ['Discover', 'The Sydney business directory (about 18,000 Sydney shops, studios, venues and institutions with a website, from Overture Maps’ open data), Google Maps and web search (with a key), OpenStreetMap, Sydney editorial like Broadsheet, and a curated list of Sydney labels. Each search starts with the places you haven’t tried yet, best first.'],
   ['Visit each website', 'Contact, about, team, press and stockist pages are read in parallel, so a site takes about two seconds. Busy sites are backed off, not hammered.'],
   ['Verify Sydney', 'Addresses, “designed in Sydney” statements, store locators and 02 numbers. Interstate and overseas brands without a Sydney base are dropped.'],
   ['Pick the best inbox', 'Named people, marketing and PR first, then hello@ and info@. No-reply, privacy and support inboxes are skipped, and so are sites that ask not to be emailed.'],
   ['Score', 'Price point, luxury signals, press and stockists, social presence and email quality.'],
+  ['Note the timing', 'Signs it’s time for new branding: a holding page, a dated or insecure site, an old copyright line, new owners, a new name, an anniversary or a new location. With “Only brands due for a refresh” on, only those are kept.'],
 ];
 
 function HowItWorks() {
@@ -331,7 +346,7 @@ function JobRow({ job, options, onChanged, expanded, onToggle }) {
         <button type="button" onClick={onToggle} className="j-ind min-w-0 bg-transparent text-left" aria-expanded={expanded}>
           <span className="jname !normal-case">{job.verticals.map((v) => labelFor(options, 'verticals', v)).join(' · ')}</span>
           <span className="jloc">
-            <span className="truncate">{area}{job.lead_types?.length ? ` · ${job.lead_types.map((t) => labelFor(options, 'leadTypes', t)).join(', ')}` : ''}{job.keywords ? ` · “${job.keywords}”` : ''}</span>
+            <span className="truncate">{area}{job.lead_types?.length ? ` · ${job.lead_types.map((t) => labelFor(options, 'leadTypes', t)).join(', ')}` : ''}{job.refresh_only ? ' · Due for a refresh' : ''}{job.keywords ? ` · “${job.keywords}”` : ''}</span>
           </span>
         </button>
         <div className="flex min-w-0 flex-col items-start gap-1.5">
@@ -415,7 +430,7 @@ export default function FindLeads() {
         trail="Sydney only"
         title="Find leads"
         count={data ? `${n(data.totals?.leads)} leads · ${n(data.totals?.ready_unassigned)} ready` : undefined}
-        subtitle="High-end fashion, beauty, fragrance and luxury brands, concept stores, consumer tech, outdoor labels and civic institutions you can meet in person in Sydney."
+        subtitle="High-end brands, venues and showrooms, concept stores and civic institutions you can meet in person in Sydney."
       />
 
       {live.map((job) => (

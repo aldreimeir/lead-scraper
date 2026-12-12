@@ -25,10 +25,30 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 
 ### Finds Sydney leads
 
-- **Sectors:** fashion & accessories, beauty & skincare, perfume & fragrance, jewellery, watches &
-  luxury lifestyle, consumer tech, outdoor apparel & footwear, government & civic.
+- **Sectors:** fashion; leather goods & accessories; beauty & skincare; perfume & fragrance; jewellery,
+  watches & luxury lifestyle; designer furniture & lighting; art & collectibles; wine & spirits; hotels &
+  resorts; private clubs & sport; yachting; prestige automotive; consumer tech; outdoor apparel & footwear;
+  government & civic.
+- **The newer sectors stay high-end.** Map categories are broad, so the business's name and then its
+  website decide (`backend/src/scraper/sector-rules.js`):
+  - **Wine & spirits** is wine bars, wineries, distilleries and wine merchants only. Bottle shops and
+    liquor chains (Dan Murphy's, BWS, Liquorland and the like) are skipped, and so are breweries.
+  - **Hotels & resorts** skips budget and mid-range chains, motels, hostels, and pubs whose website has no
+    rooms.
+  - **Private clubs & sport** is members', golf, tennis, yacht and racing clubs; RSL, leagues, bowling and
+    other licensed gaming clubs are skipped.
+  - **Prestige automotive** is prestige, exotic and classic cars, restorers and motorsport; mainstream
+    dealers and repair, tyre and parts shops are skipped.
+  - **Yachting** is yacht sales and charter, marinas and sailing; fishing, ferries, jet-ski and tinny hire
+    are skipped.
+  - **Art & collectibles** has the commercial galleries, auction houses and antique dealers. Public museums
+    and galleries stay in Government & civic.
+  - Handbags, leather goods and eyewear moved from Fashion to Leather goods & accessories, and furniture and
+    lighting from Jewellery, watches & luxury lifestyle to Designer furniture & lighting. Leads you already
+    have keep the sector they were found under.
 - **Lead types:** indie & emerging brands, established luxury houses (with a Sydney boutique or
-  office), concept stores & stockists, government & cultural institutions.
+  office), concept stores & stockists, venues & showrooms (hotels, clubs, galleries, marinas, car
+  showrooms and wine bars), government & cultural institutions.
 - **Sydney only.** Every website is checked for a Sydney head office, studio, store or registered
   address: footers, contact and about pages, store locators, Google Maps listings, (02) numbers and
   Greater Sydney postcodes. Brands run from Melbourne, Byron Bay or overseas are dropped. You can
@@ -47,12 +67,26 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 - **Quality score (0–100)** with reasons you can read: published email and its role, Sydney evidence,
   price point (from the brand's own product data), luxury or premium language, Instagram, Google
   rating. Discount and mass-market sites are rejected, and so are sites outside the chosen sectors.
-- **Fresh leads on every search.** The Sydney business directory (about 17,000 Sydney shops, studios
-  and institutions with a website in these sectors, from Overture Maps' open data) gives every search a
-  deep pool to draw from, best prospects first. Places already in your leads are skipped, and so are sites
-  checked recently for a reason that still applies (no email: 3 weeks; not in Sydney: a month; a different
-  sector: only while you search the same sectors; below your quality bar: only while the bar is as high).
-  When everything a search can reach has been checked, it says so and suggests how to widen it.
+- **Why now: signs a brand is due for a refresh.** Every website the finder reads is also checked for
+  signs that it's time for new branding (`backend/src/scraper/refresh.js`): a holding page instead of a
+  full site, a site that isn't secure (no https) or isn't built for phones, a site made with a builder
+  that's no longer supported (Adobe Muse, iWeb, FrontPage, Flash), a copyright line 3 or more years old,
+  new owners or management, a recent name change or rebrand, an anniversary this year or next ("since
+  2001", "celebrating 25 years"), and a new location opening or a move. The signs found are listed under
+  **Why now** in the lead's panel, as a badge on the Leads page, as a Leads filter and as a column in the
+  CSV export.
+  - The **Only brands due for a refresh** switch on the Find page (under Timing) keeps only the good leads
+    that show at least one sign. It's off by default. With it on, searches take longer and find fewer
+    leads, because most good sites show no sign.
+  - Instagram activity isn't checked: Instagram only shows a profile's posts to signed-in users and doesn't
+    allow automated reading, so a quiet account can't be detected reliably.
+- **Fresh leads on every search.** The Sydney business directory (about 18,000 Sydney shops, studios,
+  venues and institutions with a website in these sectors, from Overture Maps' open data) gives every
+  search a deep pool to draw from, best prospects first. Places already in your leads are skipped, and so
+  are sites checked recently for a reason that still applies (no email: 3 weeks; not in Sydney: a month; a
+  different sector: only while you search the same sectors; below your quality bar: only while the bar is
+  as high; no sign of a refresh: 3 weeks, and only while the switch is on). When everything a search can
+  reach has been checked, it says so and suggests how to widen it.
 - **Fast, up to 500 leads a search.** 24 websites are read at once (2 per host), with 9-second timeouts and
   at most 8 pages per site. Sources are queried in parallel, and the crawl stops early on a site once a good
   contact is found. Big searches get more time (45 minutes for 500). Progress, a live log, each source's
@@ -62,9 +96,9 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 - **Spam Act aware.** Sites that say they don't want unsolicited email are always skipped (this can't be
   switched off).
 - Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, tier,
-  Sydney check, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with those
-  leads picked), CSV import and export, a detail panel with the Sydney evidence, a personal line per lead,
-  and a one-off plain-text email.
+  Sydney check, why now, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with
+  those leads picked), CSV import and export, a detail panel with the Sydney evidence and the why-now signs,
+  a personal line per lead, and a one-off plain-text email.
 
 ### Outreach: sends email that reads like a person wrote it
 
@@ -436,7 +470,7 @@ Free sources work with no setup, led by the Sydney business directory. Each sear
 
 | Source | Key | Notes |
 |---|---|---|
-| **Sydney business directory** | none | Every Greater Sydney place with a website in Overture Maps' open places data, filtered to these sectors (fashion boutiques, jewellers, cosmetics and fragrance stores, homewares, outdoor and surf stores, audio and camera stores, museums, galleries, councils and more): about 17,000 websites. Downloaded when the server starts or on the first search (about a minute, ~60 MB), and refreshed when Overture publishes a new monthly release, only while no search is running (the download briefly needs about 250 MB, a lot on Railway's Trial plan). Settings → Data sources shows its size and has a **Refresh now** button |
+| **Sydney business directory** | none | Every Greater Sydney place with a website in Overture Maps' open places data, filtered to these sectors (fashion boutiques, leather goods and eyewear stores, jewellers, cosmetics and fragrance stores, homewares, furniture and lighting showrooms, commercial galleries and auction houses, wineries, distilleries, wine bars and wine merchants, hotels and resorts, golf, tennis, yacht and racing clubs, marinas and yacht brokers, prestige car dealers, outdoor and surf stores, audio and camera stores, museums, councils and more): about 18,000 websites. Downloaded when the server starts or on the first search (about a minute, ~60 MB), and refreshed when Overture publishes a new monthly release, only while no search is running (the download briefly needs about 250 MB, a lot on Railway's Trial plan). When an update changes which places count for which sector, it's rebuilt once on its own after the update, and the old one is used until then. Settings → Data sources shows its size and has a **Refresh now** button |
 | Curated Sydney list | none | Hand-picked Sydney brands, stockists and cultural institutions. Each one is still verified by reading its site |
 | Sydney editorial | none | Brand round-ups from Sydney fashion, beauty and lifestyle publications |
 | OpenStreetMap | none | Shops and venues with a website inside Greater Sydney |

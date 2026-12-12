@@ -49,14 +49,15 @@ export async function pump() {
 export async function enqueueJob(fields) {
   const job = await one(
     `INSERT INTO scrape_jobs (verticals, lead_types, areas, keywords, seed_urls, sources, target_count, min_score,
-       require_email, strict_hq, schedule, next_run_at, parent_id, status, stage)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'queued', 'Waiting to start')
+       require_email, strict_hq, schedule, next_run_at, parent_id, refresh_only, status, stage)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'queued', 'Waiting to start')
      RETURNING *`,
     [
       fields.verticals || [], fields.lead_types || [], fields.areas || [], fields.keywords || null,
       fields.seed_urls || [], fields.sources || [], fields.target_count || 50, fields.min_score ?? 40,
       fields.require_email !== false, Boolean(fields.strict_hq), fields.schedule || null,
       fields.schedule ? new Date(Date.now() + SCHEDULE_MS[fields.schedule]) : null, fields.parent_id || null,
+      Boolean(fields.refresh_only),
     ],
   );
   setImmediate(pump);

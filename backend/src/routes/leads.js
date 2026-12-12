@@ -42,6 +42,7 @@ function buildFilter(q) {
   if (q.has_email === 'false') where.push('email IS NULL');
   if (q.not_in_campaign === 'true') where.push('NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id)');
   if (q.tag) add('$? = ANY(tags)', cleanTag(q.tag));
+  if (q.why_now === 'true') where.push(`jsonb_array_length(why_now) > 0`);
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
 }
 
@@ -54,7 +55,7 @@ r.get('/leads', async (req, res) => {
     query(
       `SELECT id, company, domain, website_url, email, email_role, email_status, contact_name, first_name, vertical, lead_type,
          category, suburb, phone, instagram, quality_score, tier, sydney_confidence, status, price_median, source, created_at,
-         last_contacted_at, replied_at, no_solicit, contact_form_url, tags
+         last_contacted_at, replied_at, no_solicit, contact_form_url, tags, why_now
        FROM leads ${sql} ORDER BY ${order} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     ),
@@ -68,7 +69,8 @@ r.get('/leads/export.csv', async (req, res) => {
   const { rows } = await query(
     `SELECT company, email, email_role, contact_name, first_name, website_url, domain, vertical, lead_type, category, suburb, postcode,
        phone, instagram, linkedin, quality_score, tier, sydney_confidence, sydney_evidence, price_median, status, source, email_source_url,
-       contact_form_url, notes, array_to_string(tags, '; ') AS tags, created_at
+       contact_form_url, notes, array_to_string(tags, '; ') AS tags,
+       (SELECT string_agg(s->>'label', '; ') FROM jsonb_array_elements(why_now) s) AS why_now, created_at
      FROM leads ${sql} ORDER BY quality_score DESC NULLS LAST`,
     params,
   );

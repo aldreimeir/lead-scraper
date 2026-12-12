@@ -167,6 +167,19 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
           </div>
           {lead.description && <p className="sub -mt-2">{lead.description}</p>}
 
+          {(lead.why_now || []).length > 0 && (
+            <Section title="Why now" sub="Signs on their website that it may be time for new branding.">
+              <ul className="well">
+                {lead.why_now.map((s) => (
+                  <li key={s.key} className="jrow !block !py-3 text-[13px]">
+                    <div className="font-semibold text-cream-100">{s.label}</div>
+                    {s.evidence && <div className="mt-0.5 text-xs text-cream-500">“{s.evidence}”</div>}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
           <Section title="Contact">
             <div className="well">
               <div className="jrow !grid" style={{ gridTemplateColumns: 'auto minmax(0,1fr)' }}>

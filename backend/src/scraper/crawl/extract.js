@@ -254,6 +254,10 @@ export function extractPage(html, pageUrl) {
   const description = meta('meta[name="description"]') || meta('meta[property="og:description"]');
   const jsonLd = parseJsonLd($);
   const platform = detectPlatform(html);
+  // How old the site is ("why now" signs, see refresh.js): built for phones, and what made it.
+  const viewport = $('meta[name="viewport" i]').length > 0;
+  const generator = meta('meta[name="generator" i]').slice(0, 120) || null;
+  const flash = $('embed[src*=".swf" i], object[data*=".swf" i], param[value*=".swf" i]').length > 0;
 
   const emails = new Map(); // email -> via
   const addEmail = (e, via) => { if (e && !emails.has(e)) emails.set(e, via); };
@@ -333,6 +337,9 @@ export function extractPage(html, pageUrl) {
     hasContactForm,
     text,
     footerText,
+    viewport,
+    generator,
+    flash,
     abn: (text.match(/\bA\.?B\.?N\.?[:\s]*((?:\d\s?){11})\b/i)?.[1] || '').replace(/\s/g, '') || null,
     people: findPeople(text, jsonLd.people),
   };

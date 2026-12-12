@@ -2,41 +2,37 @@
 // directory record. Pure functions (no database), so they are easy to test.
 import { normalizeWebsite, hostOf, rootDomain, isNonBrandHost, isMassMarket, isLuxuryHouse } from './filters.js';
 import { inBbox, postcodeIsSydney } from './sydney.js';
+import { placeAllowed, sectorsFromName, categoryFromName } from './sector-rules.js';
+
+// Bump when the category map or the name rules change: the server then rebuilds the directory once
+// (directory.js), so places in new sectors are added without waiting for Overture's next release.
+export const MAP_VERSION = 2;
 
 // category key -> [sectors, weight (how promising the category is), label].
 // Each label names the category with a word the sector classifier knows (see score.js), so the
 // directory's category counts as evidence for the sector alongside what the website says.
 const C = (verticals, weight, label) => ({ verticals, weight, label });
 export const CATEGORY_MAP = {
-  // Fashion & accessories
+  // Fashion
   designer_clothing: C(['fashion'], 30, 'Designer clothing label'),
   fashion_boutique: C(['fashion'], 28, 'Fashion boutique'),
   clothing_company: C(['fashion'], 26, 'Clothing label'),
-  handbag_store: C(['fashion'], 24, 'Handbags and leather goods'),
-  leather_goods_store: C(['fashion'], 24, 'Leather goods and handbags'),
   womens_clothing_store: C(['fashion'], 22, 'Womenswear clothing store'),
   mens_clothing_store: C(['fashion'], 22, 'Menswear clothing store'),
   swimwear_store: C(['fashion', 'outdoor'], 22, 'Swimwear and surf label'),
-  fashion_accessories_store: C(['fashion'], 20, 'Fashion accessories'),
   bridal_shop: C(['fashion'], 20, 'Bridal fashion boutique'),
   lingerie_store: C(['fashion'], 18, 'Lingerie fashion label'),
   apparel_manufacturer: C(['fashion'], 18, 'Apparel and clothing maker'),
-  leather_products_manufacturer: C(['fashion'], 18, 'Leather goods maker'),
   formal_wear_store: C(['fashion'], 16, 'Formal wear and tailoring'),
-  hat_store: C(['fashion'], 16, 'Millinery and fashion accessories'),
   denim_wear_store: C(['fashion'], 16, 'Denim clothing'),
-  sunglasses_store: C(['fashion'], 16, 'Sunglasses and eyewear'),
-  bags_luggage_company: C(['fashion'], 14, 'Handbags and luggage label'),
   clothing_store: C(['fashion'], 14, 'Clothing store'),
   shoe_store: C(['fashion', 'outdoor'], 14, 'Shoes and fashion footwear'),
   fashion_and_apparel_store: C(['fashion'], 12, 'Fashion and apparel store'),
   footwear_wholesaler: C(['fashion', 'outdoor'], 12, 'Footwear label'),
   tailor: C(['fashion'], 12, 'Tailoring'),
   custom_clothing_store: C(['fashion'], 12, 'Custom clothing and tailoring'),
-  eyewear_store: C(['fashion'], 10, 'Eyewear store'),
   plus_size_clothing_store: C(['fashion'], 10, 'Clothing store'),
   pop_up_store: C(['fashion'], 8, 'Fashion pop-up store'),
-  luggage_store: C(['fashion'], 8, 'Luggage and leather goods'),
   childrens_clothing_store: C(['fashion'], 8, "Children's clothing"),
   maternity_wear: C(['fashion'], 8, 'Maternity clothing'),
   second_hand_clothing_store: C(['fashion'], 6, 'Vintage clothing'),
@@ -44,6 +40,17 @@ export const CATEGORY_MAP = {
   dancewear_store: C(['fashion'], 6, 'Dancewear clothing'),
   t_shirt_store: C(['fashion'], 6, 'T-shirt clothing label'),
   textile_manufacturer: C(['fashion'], 6, 'Textiles and apparel'),
+
+  // Leather goods & accessories
+  handbag_store: C(['leather'], 24, 'Handbags and leather goods'),
+  leather_goods_store: C(['leather'], 24, 'Leather goods and handbags'),
+  fashion_accessories_store: C(['leather', 'fashion'], 20, 'Fashion accessories'),
+  leather_products_manufacturer: C(['leather'], 18, 'Leather goods maker'),
+  hat_store: C(['leather', 'fashion'], 16, 'Millinery and fashion accessories'),
+  sunglasses_store: C(['leather', 'fashion'], 16, 'Sunglasses, eyewear and fashion accessories'),
+  bags_luggage_company: C(['leather'], 14, 'Handbags and luggage label'),
+  eyewear_store: C(['leather', 'fashion'], 10, 'Eyewear and fashion accessories store'),
+  luggage_store: C(['leather'], 8, 'Luggage and leather goods'),
 
   // Beauty & skincare
   perfume_store: C(['fragrance', 'beauty'], 28, 'Perfume, fragrance and beauty store'),
@@ -63,22 +70,85 @@ export const CATEGORY_MAP = {
   jewelry_and_watches_manufacturer: C(['luxury'], 22, 'Jewellery and watch maker'),
   diamond_dealer: C(['luxury'], 18, 'Diamond jewellery'),
   home_decor_store: C(['luxury'], 20, 'Homewares and interiors store'),
-  lighting_store: C(['luxury'], 14, 'Lighting and interiors store'),
-  rug_store: C(['luxury'], 14, 'Rugs and interiors'),
-  furniture_store: C(['luxury'], 12, 'Furniture and homewares store'),
-  furniture_manufacturer: C(['luxury'], 12, 'Furniture maker'),
   home_goods_store: C(['luxury'], 12, 'Homewares store'),
   linen_store: C(['luxury'], 12, 'Linen and homewares'),
   interior_design: C(['luxury'], 10, 'Interiors and design studio'),
-  furniture_accessory_store: C(['luxury'], 10, 'Furniture and homewares'),
   bedding_and_bath_store: C(['luxury'], 10, 'Linen and homewares'),
-  lighting_fixture_manufacturer: C(['luxury'], 10, 'Lighting design'),
-  antique_store: C(['luxury'], 10, 'Antiques and objects'),
-  product_design: C(['luxury', 'consumer_tech'], 10, 'Product design (furniture, objects and hardware)'),
-  outdoor_furniture_store: C(['luxury'], 8, 'Outdoor furniture'),
+  product_design: C(['luxury', 'furniture', 'consumer_tech'], 10, 'Product design (furniture, objects and hardware)'),
   wallpaper_store: C(['luxury'], 8, 'Wallpaper and interiors'),
-  lighting_fixtures_and_equipment: C(['luxury'], 8, 'Lighting'),
   gift_shop: C(['luxury'], 8, 'Gifts, homewares and lifestyle store'),
+
+  // Designer furniture & lighting
+  lighting_store: C(['furniture'], 20, 'Designer lighting store'),
+  furniture_manufacturer: C(['furniture'], 18, 'Furniture maker and designer'),
+  furniture_store: C(['furniture'], 16, 'Furniture store'),
+  lighting_fixture_manufacturer: C(['furniture'], 16, 'Lighting design and manufacture'),
+  rug_store: C(['furniture'], 14, 'Designer rugs'),
+  furniture_wholesaler: C(['furniture'], 10, 'Furniture importer and wholesaler'),
+  furniture_accessory_store: C(['furniture'], 10, 'Furniture and decor'),
+  outdoor_furniture_store: C(['furniture'], 10, 'Outdoor furniture'),
+  lighting_fixtures_and_equipment: C(['furniture'], 8, 'Lighting'),
+
+  // Art & collectibles (public museums stay in Government & civic; the website decides for galleries)
+  art_gallery: C(['art', 'gov_civic'], 22, 'Art gallery'),
+  auction_house: C(['art'], 20, 'Auction house'),
+  antique_store: C(['art'], 16, 'Antiques and collectibles'),
+  art_restoration_service: C(['art'], 8, 'Art restoration and conservation'),
+  commissioned_artist: C(['art'], 8, 'Commissioned artist'),
+  artist_studio: C(['art'], 8, 'Artist studio'),
+  framing_store: C(['art'], 6, 'Art framing'),
+
+  // Wine & spirits: wine bars, wineries, distilleries and merchants (liquor stores only by name; see sector-rules.js)
+  winery: C(['wine'], 24, 'Winery and wines'),
+  distillery: C(['wine'], 24, 'Distillery and spirits'),
+  wine_bar: C(['wine'], 22, 'Wine bar'),
+  wine_wholesaler: C(['wine'], 14, 'Wine merchant and importer'),
+  beer_wine_spirits_store: C(['wine'], 10, 'Wine and spirits merchant'),
+  liquor_store: C(['wine'], 8, 'Wine and spirits merchant'),
+
+  // Hotels & resorts (no budget chains, motels, hostels or pubs; see sector-rules.js)
+  hotel: C(['hotels'], 22, 'Hotel'),
+  resort: C(['hotels'], 22, 'Resort'),
+  inn: C(['hotels'], 12, 'Inn and hotel'),
+  bed_and_breakfast: C(['hotels'], 10, 'Bed and breakfast'),
+  hotel_bar: C(['hotels'], 10, 'Hotel bar'),
+  lodging: C(['hotels'], 8, 'Accommodation'),
+  lodge: C(['hotels'], 8, 'Lodge and retreat'),
+  guest_house: C(['hotels'], 8, 'Guesthouse'),
+
+  // Private clubs & sport (not licensed gaming or community clubs; see sector-rules.js)
+  country_club: C(['clubs'], 24, 'Country club'),
+  golf_course: C(['clubs'], 22, 'Golf club'),
+  golf_club: C(['clubs'], 22, 'Golf club'),
+  professional_sport_team: C(['clubs'], 18, 'Professional sport club'),
+  social_club: C(['clubs'], 14, 'Members club'),
+  private_association: C(['clubs'], 12, 'Private members club'),
+  race_track: C(['clubs'], 12, 'Racing club and racecourse'),
+  professional_sport_league: C(['clubs'], 12, 'Professional sport club and league'),
+  stadium_arena: C(['clubs'], 10, 'Stadium and sport club'),
+  sport_or_recreation_club: C(['clubs'], 8, 'Sports club'),
+  equestrian_facility: C(['clubs'], 8, 'Equestrian club'),
+  tennis_court: C(['clubs'], 6, 'Tennis club'),
+
+  // Yachting
+  yacht_club: C(['yachting', 'clubs'], 24, 'Yacht club'),
+  boat_charter: C(['yachting'], 20, 'Yacht charter'),
+  marina: C(['yachting'], 18, 'Marina'),
+  boat_dealer: C(['yachting'], 14, 'Yacht and boat dealer'),
+  boat_and_ship_manufacturer: C(['yachting'], 14, 'Yacht builder'),
+  boat_tour: C(['yachting'], 8, 'Harbour cruise and yacht charter'),
+  boat_rental_and_training: C(['yachting'], 8, 'Sailing school and yacht charter'),
+  boat_service: C(['yachting'], 6, 'Yacht services'),
+
+  // Prestige automotive (prestige marques and classic cars only, by name; see sector-rules.js)
+  auto_dealer: C(['auto'], 16, 'Prestige car dealer'),
+  auto_restoration_service: C(['auto'], 14, 'Classic car restoration'),
+  motorsport_vehicle_dealer: C(['auto'], 14, 'Motorsport and performance cars'),
+  used_auto_dealer: C(['auto'], 12, 'Prestige and classic car dealer'),
+  motorcycle_dealer: C(['auto'], 12, 'Prestige motorcycle dealer'),
+  auto_company: C(['auto'], 12, 'Prestige car company'),
+  auto_manufacturer: C(['auto'], 12, 'Prestige car maker'),
+  car_auction: C(['auto'], 8, 'Classic car auction'),
 
   // Consumer tech
   audio_visual_equipment_store: C(['consumer_tech'], 16, 'Audio and AV equipment store'),
@@ -119,7 +189,6 @@ export const CATEGORY_MAP = {
   government_office: C(['gov_civic'], 16, 'Government office'),
   theatre_venue: C(['gov_civic'], 16, 'Theatre'),
   festival_venue: C(['gov_civic'], 16, 'Festival venue'),
-  art_gallery: C(['gov_civic'], 14, 'Art gallery'),
   library: C(['gov_civic'], 12, 'Library'),
   community_and_government: C(['gov_civic'], 10, 'Community and government'),
   theatrical_production: C(['gov_civic'], 10, 'Theatre company'),
@@ -128,7 +197,7 @@ export const CATEGORY_MAP = {
   civic_organization: C(['gov_civic'], 6, 'Civic and community organisation'),
 
   // Shops with no finer category: only the website can say what they sell.
-  shopping: C(['fashion', 'beauty', 'fragrance', 'luxury', 'outdoor', 'consumer_tech'], 3, 'Shop'),
+  shopping: C(['fashion', 'leather', 'beauty', 'fragrance', 'luxury', 'furniture', 'outdoor', 'consumer_tech'], 3, 'Shop'),
 };
 
 const humanize = (key) => {
@@ -195,13 +264,21 @@ export function placeToRecord(o) {
   const name = String(o.names?.primary || '').trim();
   if (!name) return null;
   const tax = o.taxonomy || {};
-  const mapped = mapCategory({
-    primary: tax.primary || o.categories?.primary || o.basic_category,
+  const primary = tax.primary || o.categories?.primary || o.basic_category;
+  let mapped = mapCategory({
+    primary,
     hierarchy: tax.hierarchy,
     alternates: tax.alternates || o.categories?.alternate,
     basic: o.basic_category,
   });
+  // A wine bar filed as a restaurant, a golf club filed as a bar: the name says what it is.
+  const named = !mapped && categoryFromName(name);
+  if (named) mapped = { ...mapCategory({ primary: named }), category: primary || named };
   if (!mapped) return null;
+  // Broad categories (liquor stores, car dealers, hotels, clubs) keep only the high-end names.
+  const verticals = mapped.verticals.filter((v) => placeAllowed(v, { name, category: mapped.category }));
+  verticals.push(...sectorsFromName(name, verticals));
+  if (!verticals.length) return null;
 
   let website = null;
   let host = null;
@@ -242,7 +319,7 @@ export function placeToRecord(o) {
     website,
     category: mapped.category,
     label: mapped.label,
-    verticals: mapped.verticals,
+    verticals,
     weight: Math.round(weight * 10) / 10,
     chain,
     locations: 1,

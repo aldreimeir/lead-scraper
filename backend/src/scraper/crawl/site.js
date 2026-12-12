@@ -6,6 +6,7 @@ import { rankEmails, isGoodPrimary, aliasDomainsOf, median } from '../score.js';
 import { mergePeople } from './people.js';
 import { parseAuAddresses, sydneyStatement, otherCityStatement, isSydneyLandline } from '../sydney.js';
 import { cleanCompanyName } from '../../utils/text.js';
+import { copyrightYear, oldBuilder, refreshSigns } from '../refresh.js';
 
 // Which internal pages are worth fetching, matched against a whole path segment or the
 // whole link text (so "/pages/ovaries-talk-about-them" is not mistaken for an About page).
@@ -52,6 +53,8 @@ const INTENTS = [
     text: /^(privacy|privacy policy|terms|terms and conditions|terms & conditions|terms of service|legal)$/,
   },
 ];
+// Test and local sites: never probed for https (nothing to learn, and nothing to slow tests down).
+const LOCAL_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$|\.(test|invalid|localhost)$/i;
 const STORE_PAGE_RE = /stockist|stores|boutique|locator|location|visit|find-?us|find-?a|where-?to|showroom|flagship/i;
 const SKIP_PATH = /\/(products?|collections?|cart|checkout|account|login|register|search|wishlist|tags?|category|categories|blogs?|journal|news|recipes?|events?)\/.+|\.(pdf|jpe?g|png|gif|webp|zip|mp4|mov|docx?)$/i;
 
@@ -311,6 +314,22 @@ export async function crawlSite(websiteUrl, {
     shopify.meta?.name, homePage.siteName, ld.names[0], homePage.title?.split(/\s[|–—:-]\s/)[0],
   ].filter((n) => n && n.length >= 2 && n.length <= 60);
 
+  // "Why now": signs the site, or the business behind it, is due for new branding (refresh.js).
+  // A site that stays on http is checked once over https before it counts as not secure.
+  let secure = finalUrl.startsWith('https:') ? true : null;
+  if (secure === null && !LOCAL_HOST_RE.test(new URL(finalUrl).hostname) && !sig.aborted) {
+    const probe = await fetchText(`https://${new URL(finalUrl).host}/`, { signal: sig, timeoutMs: 6000, maxBytes: 200_000 });
+    secure = Boolean(probe.ok && String(probe.url || '').startsWith('https:'));
+  }
+  const whyNow = refreshSigns({
+    secure,
+    viewport: homePage.viewport,
+    builder: oldBuilder(homePage),
+    copyrightYear: copyrightYear(`${homePage.footerText} ${homePage.text.slice(-3000)}`),
+    homeText: homePage.text,
+    allText: textAll,
+  });
+
   const pagePrices = pages.flatMap((p) => p.prices || []);
   const priceMedian = shopify.priceMedian ?? (pagePrices.length >= 6 ? median(pagePrices) : null);
   const description = shopify.meta?.description || homePage.description || ld.descriptions[0] || '';
@@ -343,6 +362,7 @@ export async function crawlSite(websiteUrl, {
     sydneyPhone: phones.some(isSydneyLandline),
     sydneyMentions: (textAll.match(/\bsydney\b/gi) || []).length,
     noSolicit,
+    whyNow,
     classifyText: [homePage.title, description, homePage.text.slice(0, 6000), ...keyPages.map((p) => p.text.slice(0, 3000))].join(' '),
     pagesFetched: pages.length,
     pageUrls: pages.map((p) => p.url),
