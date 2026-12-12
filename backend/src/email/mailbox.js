@@ -11,8 +11,9 @@ import { getState, setState } from '../settings.js';
 import { getAccount as getGmailAccount, sendRaw as gmailSendRaw } from './gmail.js';
 import { verifyImapLogin } from './imap.js';
 import { isLoopback } from './mailbox-hosts.js';
+import { connectFailure, CONNECT_TEXT } from './connect-errors.js';
 
-export { isLoopback };
+export { isLoopback, connectFailure };
 
 // Provider presets, as in the RawLeads email setup. hello@ is on Google Workspace, so Gmail is the one.
 export const PROVIDERS = {
@@ -20,13 +21,14 @@ export const PROVIDERS = {
 };
 
 export class MailError extends Error {
-  constructor(message, { code, responseCode, retryable = false, reconnect = false, dailyLimit = false } = {}) {
+  constructor(message, { code, responseCode, retryable = false, reconnect = false, dailyLimit = false, blocked = null } = {}) {
     super(message);
     this.code = code;
     this.responseCode = responseCode;
     this.retryable = retryable; // try again later (network, 4xx)
     this.reconnect = reconnect; // the app password stopped working: someone has to save a new one
     this.dailyLimit = dailyLimit; // Google's daily sending limit: hold until tomorrow
+    this.blocked = blocked; // the mail server couldn't be reached at all: 'timeout', 'refused', ...
   }
 }
 
@@ -139,6 +141,10 @@ export function mailErrorFrom(err) {
   if (/5\.4\.5|daily (user )?sending (quota|limit)|sending limit exceeded/i.test(raw)) {
     return new MailError('Google’s daily sending limit for this mailbox is reached. Sending resumes tomorrow.', { code, responseCode: rc, dailyLimit: true });
   }
+  const blocked = connectFailure(err);
+  if (blocked) {
+    return new MailError(`Couldn’t connect to the mail server: ${text}. This server may be blocking outgoing email ports.`, { code, retryable: true, blocked });
+  }
   if (['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'EDNS', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EPROTOCOL', 'ETLS'].includes(code) || (rc && rc >= 400 && rc < 500)) {
     return new MailError(`Couldn’t reach the mail server: ${text}`, { code, responseCode: rc, retryable: true });
   }
@@ -151,7 +157,8 @@ export async function verifySmtp(acct, pass) {
     await transport.verify();
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: mailErrorFrom(err).message };
+    const e = mailErrorFrom(err);
+    return { ok: false, error: e.message, blocked: e.blocked || null };
   } finally {
     transport.close();
   }
@@ -161,6 +168,36 @@ export async function verifySmtp(acct, pass) {
 export async function checkMailLogin(acct, pass) {
   const [smtp, imap] = await Promise.all([verifySmtp(acct, pass), verifyImapLogin(acct, pass)]);
   return { smtp, imap };
+}
+
+/**
+ * What to tell the person when the check failed. When the sending server couldn't be reached at
+ * all, says so (the password was never checked), uses the IMAP result to tell them whether the
+ * password itself is right, and points to "Sign in with Google", which sends over HTTPS.
+ */
+export function explainFailedCheck(check, acct, { railway = config.platform.railway } = {}) {
+  const { smtp, imap } = check;
+  if (smtp.ok || !smtp.blocked) return smtp.error;
+  const smtpAt = `${acct.smtp_host}, port ${acct.smtp_port}`;
+  const why = CONNECT_TEXT[smtp.blocked] || CONNECT_TEXT.timeout;
+  const parts = [];
+  if (imap.ok) {
+    parts.push('Your app password is right: Gmail accepted it for reading the inbox.');
+    parts.push(`But this server can’t connect to Gmail’s sending server (${smtpAt}): ${why}, so emails can’t go out this way.`);
+  } else if (imap.blocked) {
+    parts.push(`This server can’t connect to Gmail’s mail servers (${smtpAt}, and ${acct.imap_host}, port ${acct.imap_port}): ${why}. Google never saw the password.`);
+  } else {
+    parts.push(`This server can’t connect to Gmail’s sending server (${smtpAt}): ${why}, so emails can’t go out this way.`);
+  }
+  parts.push(railway
+    ? 'Railway blocks outgoing email ports on its Free, Trial and Hobby plans. Use “Sign in with Google” instead: it sends through the Gmail API over HTTPS, which Railway allows. Or upgrade Railway to the Pro plan and redeploy: Pro allows email ports.'
+    : `The network this app runs on is blocking outgoing email (SMTP) connections. Use “Sign in with Google” instead: it sends through the Gmail API over HTTPS. Or ask your host to allow outgoing connections to port ${acct.smtp_port}.`);
+  if (!imap.ok && !imap.blocked) {
+    parts.push(imap.authFailed
+      ? 'Separately, Google didn’t accept this app password for reading the inbox, so check it too.'
+      : `Reading the inbox failed too: ${imap.error}`);
+  }
+  return parts.join(' ');
 }
 
 export async function saveMailAccount(values, check) {

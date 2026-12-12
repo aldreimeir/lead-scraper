@@ -581,6 +581,67 @@ describe('Gmail app-password connection', () => {
     assert.ok(mailbox.mailErrorFrom({ code: 'ETIMEDOUT', message: 'Connection timeout' }).retryable);
     assert.ok(mailbox.mailErrorFrom({ responseCode: 421, response: '421 Try again later' }).retryable);
   });
+  it('tells a mail server that can’t be reached at all apart from a wrong password', () => {
+    // nodemailer's shapes: a connect timeout, a refused port, a silent server, a refused login.
+    const connectTimeout = Object.assign(new Error('Connection timeout'), { code: 'ETIMEDOUT', timeoutType: 'CONNECT_TIMEOUT', command: 'CONN' });
+    assert.equal(mailbox.connectFailure(connectTimeout), 'timeout');
+    assert.equal(mailbox.connectFailure({ code: 'ESOCKET', originalCode: 'ECONNREFUSED', message: 'connect ECONNREFUSED' }), 'refused');
+    assert.equal(mailbox.connectFailure({ code: 'ESOCKET', originalCode: 'ENETUNREACH' }), 'unreachable');
+    assert.equal(mailbox.connectFailure({ code: 'ETIMEDOUT', timeoutType: 'GREETING_TIMEOUT', message: 'Greeting never received' }), null);
+    assert.equal(mailbox.connectFailure({ code: 'EAUTH', responseCode: 535, response: '535 not accepted' }), null);
+    assert.equal(mailbox.connectFailure({ code: 'ESOCKET', originalCode: 'ECONNRESET' }), null);
+    // imapflow's shapes.
+    assert.equal(mailbox.connectFailure({ code: 'CONNECT_TIMEOUT', message: 'Failed to establish connection in required time' }), 'timeout');
+    assert.equal(mailbox.connectFailure({ authenticationFailed: true, responseText: 'Invalid credentials' }), null);
+
+    const e = mailbox.mailErrorFrom(connectTimeout);
+    assert.equal(e.blocked, 'timeout');
+    assert.ok(e.retryable);
+    assert.match(e.message, /blocking outgoing email ports/);
+  });
+  it('explains blocked email ports, and whether the app password itself is right', () => {
+    const acct = { smtp_host: 'smtp.gmail.com', smtp_port: 587, imap_host: 'imap.gmail.com', imap_port: 993 };
+    const blocked = { ok: false, error: 'Couldn’t connect to the mail server: Connection timeout.', blocked: 'timeout' };
+    // Railway, IMAP fine: the password is right, only sending is blocked.
+    let m = mailbox.explainFailedCheck({ smtp: blocked, imap: { ok: true } }, acct, { railway: true });
+    assert.match(m, /^Your app password is right: Gmail accepted it for reading the inbox\./);
+    assert.match(m, /smtp\.gmail\.com, port 587\): the connection timed out/);
+    assert.match(m, /Railway blocks outgoing email ports on its Free, Trial and Hobby plans/);
+    assert.match(m, /Sign in with Google/);
+    assert.match(m, /Pro plan/);
+    // Elsewhere, both servers unreachable: Google never saw the password.
+    m = mailbox.explainFailedCheck({ smtp: { ...blocked, blocked: 'refused' }, imap: { ok: false, blocked: 'refused', error: 'x' } }, acct, { railway: false });
+    assert.match(m, /can’t connect to Gmail’s mail servers \(smtp\.gmail\.com, port 587, and imap\.gmail\.com, port 993\): the connection was refused\. Google never saw the password\./);
+    assert.match(m, /blocking outgoing email \(SMTP\) connections\. Use “Sign in with Google” instead/);
+    assert.doesNotMatch(m, /Railway/);
+    // A wrong password shows up on the IMAP side.
+    m = mailbox.explainFailedCheck({ smtp: blocked, imap: { ok: false, authFailed: true, error: 'no' } }, acct, { railway: true });
+    assert.match(m, /Separately, Google didn’t accept this app password for reading the inbox/);
+    // Not a connection problem: Google's own answer, unchanged.
+    const auth = { ok: false, error: 'Google didn’t accept the app password.', blocked: null };
+    assert.equal(mailbox.explainFailedCheck({ smtp: auth, imap: { ok: false } }, acct, { railway: true }), auth.error);
+  });
+  it('checks whether the sending server can be reached at all, without sending anything', async () => {
+    const net = await import('node:net');
+    const { smtpReachability } = await import('../src/email/reachability.js');
+    let received = '';
+    const server = net.createServer((s) => { s.on('data', (d) => { received += d; }); s.end(); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const open = server.address().port;
+    const closed = await new Promise((r) => { const t = net.createServer().listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => r(p)); }); });
+    try {
+      const ok = await smtpReachability({ host: '127.0.0.1', ports: [closed, open], fresh: true });
+      assert.equal(ok.reachable, true);
+      assert.deepEqual(ok.ports.map((p) => p.ok), [false, true]);
+      const no = await smtpReachability({ host: '127.0.0.1', ports: [closed], fresh: true });
+      assert.equal(no.reachable, false);
+      assert.equal(no.reason, 'refused');
+      assert.equal(no.reasonText, 'the connection was refused');
+      assert.equal(received, '', 'nothing is sent');
+    } finally {
+      server.close();
+    }
+  });
   it('trusts "no reply yet" only when the inbox was read in the last 3 hours', () => {
     const now = new Date('2026-12-11T00:00:00Z');
     assert.equal(mailbox.inboxFresh({ lastSyncAt: null }, now), false);

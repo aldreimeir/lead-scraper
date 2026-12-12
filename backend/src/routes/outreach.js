@@ -8,11 +8,12 @@ import { query, one, tx } from '../db.js';
 import { decrypt } from '../crypto.js';
 import { getSettings, updateSettings, getState, setState } from '../settings.js';
 import {
-  getMailAccount, publicMailAccount, readMailForm, checkMailLogin, saveMailAccount, disconnectMailAccount, markMailAccount,
+  getMailAccount, publicMailAccount, readMailForm, checkMailLogin, explainFailedCheck, saveMailAccount, disconnectMailAccount, markMailAccount, PROVIDERS,
   getMailbox,
 } from '../email/mailbox.js';
 import { connectionStatus } from '../email/gmail.js';
 import { syncInbox } from '../email/inbox.js';
+import { smtpReachability } from '../email/reachability.js';
 import { renderStep, missingTagsFor, mergeData, asciiPunctuation, SAMPLE_LEAD, MERGE_TAGS } from '../email/compose.js';
 import { renderMergeTags } from '../utils/text.js';
 import { cleanBuilder, safeUrl, renderBuilderEmail, builderTemplates } from '../email/builder.js';
@@ -72,13 +73,32 @@ async function mailSetup() {
 
 r.get('/outreach/smtp', async (_req, res) => res.json(await mailSetup()));
 
+// A failed check, in plain words: a sending server that can't be reached at all (blocked email
+// ports) is told apart from a wrong password, and the IMAP result says whether the password is right.
+const failedCheck = (check, acct) => ({
+  message: explainFailedCheck(check, acct),
+  imap: check.imap,
+  smtp_blocked: Boolean(check.smtp.blocked),
+  password_ok: check.smtp.blocked ? check.imap.ok : null,
+  railway: config.platform.railway,
+});
+
+// Can this server reach Gmail's sending server at all? (Railway blocks email ports below Pro.)
+r.get('/outreach/smtp/reachability', async (req, res) => {
+  const acct = await getMailAccount();
+  const gmail = PROVIDERS.gmail.smtp_host;
+  const host = acct?.smtp_host || gmail;
+  const ports = host === gmail ? [587, 465] : [Number(acct.smtp_port) || 587];
+  res.json(await smtpReachability({ host, ports, fresh: req.query.fresh === '1' }));
+});
+
 // "Save Settings": checks the app password with Google first, so a typo is never saved.
 r.post('/outreach/smtp', async (req, res) => {
   const existing = await getMailAccount();
   const { values, error } = readMailForm(req.body || {}, existing);
   if (error) return res.status(400).json({ message: error });
   const check = await checkMailLogin(values, values.password);
-  if (!check.smtp.ok) return res.status(400).json({ message: check.smtp.error, imap: check.imap });
+  if (!check.smtp.ok) return res.status(400).json(failedCheck(check, values));
   await saveMailAccount(values, check);
   const fromName = req.body?.smtp_from_name ?? req.body?.from_name;
   if (fromName !== undefined) await updateSettings({ sender: { from_name: String(fromName || '') } });
@@ -110,7 +130,7 @@ r.post('/outreach/smtp/test', async (req, res) => {
     pass = decrypt(existing.password_enc);
   }
   const check = await checkMailLogin(acct, pass);
-  if (!check.smtp.ok) return res.status(400).json({ message: check.smtp.error, imap: check.imap });
+  if (!check.smtp.ok) return res.status(400).json(failedCheck(check, acct));
   const isSaved = Boolean(existing?.password_enc) && acct.username === existing.username && acct.smtp_host === existing.smtp_host
     && Number(acct.smtp_port) === Number(existing.smtp_port) && pass === decrypt(existing.password_enc);
   if (isSaved) {

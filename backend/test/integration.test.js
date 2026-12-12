@@ -400,6 +400,26 @@ test('Outreach → Settings: wrong address refused, a bad app password is never 
   assert.match(r.data.message, /didn’t accept the app password/);
   assert.equal(await mods.db.one('SELECT id FROM mail_account'), null, 'a password Google refuses is never saved');
 
+  // A host that blocks email ports (Railway below Pro): the right password, but nothing answers on
+  // the SMTP port. Said plainly, with the IMAP check confirming the password, and nothing saved.
+  const net = await import('node:net');
+  const closedPort = await new Promise((res) => { const t = net.createServer().listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => res(p)); }); });
+  r = await api('POST', '/api/outreach/smtp/test', { ...form, smtp_port: closedPort, smtp_user: 'hello@humanstudios.co', smtp_pass: APP_PASSWORD });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.smtp_blocked, true);
+  assert.equal(r.data.password_ok, true);
+  assert.match(r.data.message, /^Your app password is right/);
+  assert.match(r.data.message, new RegExp(`127\\.0\\.0\\.1, port ${closedPort}\\): the connection was refused`));
+  assert.match(r.data.message, /Sign in with Google/);
+  r = await api('POST', '/api/outreach/smtp', { ...form, smtp_port: closedPort, smtp_user: 'hello@humanstudios.co', smtp_pass: APP_PASSWORD });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.smtp_blocked, true);
+  assert.equal(await mods.db.one('SELECT id FROM mail_account'), null, 'nothing is saved when sending can’t work');
+  // A wrong password through a working port is still just a wrong password.
+  r = await api('POST', '/api/outreach/smtp/test', { ...form, smtp_user: 'hello@humanstudios.co', smtp_pass: 'wrong-password-x' });
+  assert.equal(r.data.smtp_blocked, false);
+  assert.equal(r.data.password_ok, null);
+
   r = await api('POST', '/api/outreach/smtp', { ...form, smtp_user: 'hello@humanstudios.co', smtp_pass: 'abcd efgh ijkl mnop' });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.match(r.data.message, /hello@humanstudios\.co is connected/);
@@ -426,6 +446,12 @@ test('Outreach → Settings: wrong address refused, a bad app password is never 
   const status = (await api('GET', '/api/sending/status')).data;
   assert.equal(status.connection, 'smtp');
   assert.equal(status.connected, true);
+
+  // The saved sending server answers, so Settings doesn't warn about blocked ports.
+  const reach = (await api('GET', '/api/outreach/smtp/reachability?fresh=1')).data;
+  assert.equal(reach.host, '127.0.0.1');
+  assert.equal(reach.reachable, true, JSON.stringify(reach));
+  assert.deepEqual(reach.ports.map((p) => p.port), [smtp.port]);
 });
 
 test('Outreach: starter templates, recipients marked ready or blocked with the reason', { skip }, async () => {

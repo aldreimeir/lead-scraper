@@ -211,7 +211,9 @@ from the `Dockerfile` in this repo, and `railway.json` already selects it.
 4. **Give it an address.** **Settings → Networking → Generate Domain** (`…up.railway.app`), or better, add a
    **custom domain** such as `outreach.humanstudios.co` (Railway shows the CNAME record to add). Unsubscribe
    links on your own domain look more trustworthy. Put the final https address in `PUBLIC_BASE_URL` and redeploy.
-5. **Sign in** at that address and open **Outreach → Settings** to connect Gmail (next section).
+5. **Sign in** at that address and open **Outreach → Settings** to connect Gmail (next section). On Railway's
+   Free, Trial or Hobby plan, use **Sign in with Google**: Railway blocks outgoing email ports (SMTP) below its
+   Pro plan, so an app password can't send from there.
 
 Keep **one replica**: the sender takes a database lock so two copies can't double-send, but there's no
 benefit to running more. On start the container runs `node src/migrate.js` (creates or updates the tables)
@@ -236,9 +238,17 @@ Edits made directly on `main` (for example on github.com) deploy straight away. 
 
 The same walkthrough is built into the app under **Outreach → Settings**. There are two ways to connect:
 
-- **Gmail with an app password** (recommended, the RawLeads way). About two minutes, no Google Cloud project.
-  The app sends through `smtp.gmail.com` and reads replies through `imap.gmail.com`.
-- **Sign in with Google (Gmail API).** For Workspaces where app passwords are switched off. About 10 minutes, once.
+- **Gmail with an app password** (the RawLeads way). About two minutes, no Google Cloud project.
+  The app sends through `smtp.gmail.com` and reads replies through `imap.gmail.com`. It needs a host that
+  allows outgoing email ports (SMTP 587).
+- **Sign in with Google (Gmail API).** About 10 minutes, once. Everything goes over HTTPS, so it works on any
+  host. Use it when app passwords are switched off for the Workspace, or when the host blocks email ports.
+
+> **On Railway's Free, Trial or Hobby plan, use Sign in with Google.** Railway blocks outgoing email ports
+> (SMTP) below its Pro plan, so an app password can't send from there, however correct it is: the check just
+> times out. Outreach → Settings checks for this when it opens, says so, and recommends Sign in with Google.
+> If a connection test can't reach `smtp.gmail.com`, it says that instead of blaming the password, and uses
+> the IMAP check to tell you whether the password itself is right. Railway's Pro plan allows email ports.
 
 Either way, the app only connects as hello@humanstudios.co. Any other address is refused.
 
@@ -270,6 +280,8 @@ IMAP at `imap.gmail.com:993`. Before saving, the app signs in to both. A passwor
 saved; if only IMAP fails, it saves and warns that replies can't be read yet. The app password is stored
 encrypted (with `ENCRYPTION_KEY`). **Test Connection** checks the details without sending anything.
 
+*Test says this server can't connect to Gmail's sending server?* The host is blocking email ports (Railway
+does below Pro). Nothing is wrong with the password; use **Sign in with Google** instead (2b).
 *No "App passwords" option?* A Workspace admin needs to allow 2-Step Verification
 ([Admin console → Security → 2-Step Verification](https://admin.google.com/ac/security/2sv)), or use
 **Sign in with Google** instead (2b).
@@ -399,7 +411,8 @@ npm test
 TEST_DATABASE_URL=postgres://postgres@localhost:5432/hs_test npm test
 ```
 
-They cover: both connect flows refusing a wrong account (and a bad app password never being saved); a plain
+They cover: both connect flows refusing a wrong account (and a bad app password never being saved); a
+sending server that can't be reached at all being reported as blocked email ports, not a wrong password; a plain
 single-part email from hello@; one email per tick with unsubscribe headers; Send to N leads queuing with the
 reasons leads were skipped; follow-ups threading with the real Message-ID and waiting for a fresh inbox;
 replies read over IMAP stopping follow-ups; bounces suppressing addresses; Builder emails being multipart and

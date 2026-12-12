@@ -24,6 +24,12 @@ export const config = {
   // Used for the Google OAuth redirect URI and one-click unsubscribe links.
   publicBaseUrl: trimSlash(process.env.PUBLIC_BASE_URL),
 
+  // Where the app is hosted. Railway sets these on every deployment; it blocks outgoing email
+  // ports (SMTP) on its Free, Trial and Hobby plans, which the email setup explains.
+  platform: {
+    railway: Boolean(process.env.RAILWAY_ENVIRONMENT_ID || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_SERVICE_ID),
+  },
+
   sender: {
     // The mailbox campaigns must be sent from. The connect flow refuses any other account.
     expectedEmail: (process.env.SENDER_EMAIL || 'hello@humanstudios.co').toLowerCase(),

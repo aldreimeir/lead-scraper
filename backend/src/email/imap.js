@@ -3,6 +3,7 @@
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { isLoopback } from './mailbox-hosts.js';
+import { connectFailure } from './connect-errors.js';
 
 let clientFactory = (options) => new ImapFlow(options);
 
@@ -46,7 +47,12 @@ export async function verifyImapLogin(acct, pass) {
     await client.connect();
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: imapErrorText(err) };
+    return {
+      ok: false,
+      error: imapErrorText(err),
+      blocked: connectFailure(err),
+      authFailed: Boolean(err?.authenticationFailed || /AUTHENTICATIONFAILED|Invalid credentials|authentication failed|LOGIN failed/i.test(String(err?.responseText || err?.response || err?.message || ''))),
+    };
   } finally {
     try { client.close?.(); } catch { /* already closed */ }
   }

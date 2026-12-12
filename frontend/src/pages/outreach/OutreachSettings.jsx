@@ -1,6 +1,7 @@
 // Outreach → Settings: RawLeads' "Email Setup" (provider guide + SMTP form) for hello@humanstudios.co.
 // An app password lets the app send through smtp.gmail.com and read replies through imap.gmail.com.
-// "Sign in with Google" (the Gmail API walkthrough) stays available for Workspaces that block app passwords.
+// "Sign in with Google" (the Gmail API walkthrough) stays available for Workspaces that block app passwords,
+// and for hosts that block email ports (Railway, below its Pro plan): the page checks that up front.
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, get } from '../../api.js';
@@ -50,30 +51,46 @@ export default function OutreachSettings({ smtp, setSmtp }) {
   const [err, setErr] = useState('');
   const [dns, setDns] = useState(null);
   const [checkingDns, setCheckingDns] = useState(false);
+  // Can this server reach Gmail's sending server at all? Railway blocks email ports below Pro.
+  const [reach, setReach] = useState(null);
+  const [checkingReach, setCheckingReach] = useState(false);
+  const [errBlocked, setErrBlocked] = useState(false);
 
   useEffect(() => { get('/gmail/dns').then(setDns).catch(() => setDns(null)); }, []);
+  useEffect(() => { get('/outreach/smtp/reachability').then(setReach).catch(() => setReach(null)); }, []);
+
+  async function recheckReach() {
+    setCheckingReach(true);
+    try { setReach(await get('/outreach/smtp/reachability?fresh=1')); } catch { /* keep the last result */ }
+    setCheckingReach(false);
+  }
+  function failed(ex, fallback) {
+    setErr(ex.message || fallback);
+    setErrBlocked(Boolean(ex.data?.smtp_blocked));
+    if (ex.data?.smtp_blocked) recheckReach();
+  }
 
   function selectProvider(id) {
-    setProvider(id); setMsg(''); setErr('');
+    setProvider(id); setMsg(''); setErr(''); setErrBlocked(false);
     if (id === 'gmail') setForm((f) => ({ ...f, smtp_host: guide.host, smtp_port: guide.port, smtp_secure: guide.secure }));
   }
   function upd(k, v) { setForm((f) => ({ ...f, [k]: v })); }
 
   async function save(e) {
-    e.preventDefault(); setSaving(true); setMsg(''); setErr('');
+    e.preventDefault(); setSaving(true); setMsg(''); setErr(''); setErrBlocked(false);
     try {
       const res = await api('/outreach/smtp', { method: 'POST', body: form });
       setSmtp(res); setMsg(res.message || '✓ Settings saved successfully!'); upd('smtp_pass', '');
-    } catch (ex) { setErr(ex.message || 'Save failed'); }
+    } catch (ex) { failed(ex, 'Save failed'); }
     setSaving(false);
   }
   async function testConn() {
-    setTesting(true); setMsg(''); setErr('');
+    setTesting(true); setMsg(''); setErr(''); setErrBlocked(false);
     try {
       const res = await api('/outreach/smtp/test', { method: 'POST', body: form });
       setMsg(res.message || '✓ Connection successful!');
       if (res.saved) setSmtp(await get('/outreach/smtp'));
-    } catch (ex) { setErr(ex.message || 'Connection failed — check your credentials and try again'); }
+    } catch (ex) { failed(ex, 'Connection failed — check your credentials and try again'); }
     setTesting(false);
   }
   async function disconnect() {
@@ -89,6 +106,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
 
   const viaApi = smtp?.active === 'gmail_api';
   const smtpBroken = smtp?.configured && smtp?.status === 'error';
+  const smtpBlocked = Boolean(reach && !reach.reachable);
 
   return (
     <div style={{ maxWidth: provider === 'google' ? 920 : 600 }}>
@@ -121,14 +139,29 @@ export default function OutreachSettings({ smtp, setSmtp }) {
         </div>
       )}
 
+      {/* This server can't reach Gmail's sending server: an app password can't work here */}
+      {smtpBlocked && !viaApi && (
+        <div role="status" style={{ background: 'rgba(224,123,63,.08)', border: '1px solid rgba(224,123,63,.4)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
+          <div style={{ fontWeight: 700, marginBottom: 4, color: '#e07b3f' }}>Email ports are blocked on this server</div>
+          Gmail’s sending server ({reach.host}) didn’t answer on port {reach.ports.map((p) => p.port).join(' or ')}: {reach.reasonText}.
+          {reach.railway ? ' Railway blocks these ports on its Free, Trial and Hobby plans,' : ' The network this app runs on blocks them,'} so an app password can’t send email from here, even the right one.
+          {' '}Use <b>Sign in with Google</b> instead: emails go out through the Gmail API over HTTPS, which isn’t blocked, and replies are read the same way.
+          {reach.railway && ' Or upgrade Railway to the Pro plan and redeploy; then app passwords work too.'}
+          <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+            {provider !== 'google' && <button type="button" className="btn-teal btn-sm" onClick={() => selectProvider('google')}>Set up Sign in with Google</button>}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={recheckReach} disabled={checkingReach}>{checkingReach ? 'Checking…' : 'Check again'}</button>
+          </div>
+        </div>
+      )}
+
       {/* Provider selector */}
       <div style={{ marginBottom: 24 }}>
         <label htmlFor="provider" style={{ ...lbl, letterSpacing: '.06em', display: 'block', marginBottom: 8 }}>SELECT YOUR EMAIL PROVIDER</label>
         <select id="provider" style={{ width: '100%', fontSize: 14 }} value={provider} onChange={(e) => selectProvider(e.target.value)}>
           <option value="" disabled>— Choose your email provider —</option>
           <optgroup label={`Google Workspace (${domain})`}>
-            <option value="gmail">Gmail — app password  ✓ Recommended</option>
-            <option value="google">Gmail — sign in with Google (Gmail API)</option>
+            <option value="gmail">{smtpBlocked ? 'Gmail — app password (blocked on this server)' : 'Gmail — app password  ✓ Recommended'}</option>
+            <option value="google">{smtpBlocked ? 'Gmail — sign in with Google (Gmail API)  ✓ Recommended' : 'Gmail — sign in with Google (Gmail API)'}</option>
           </optgroup>
         </select>
       </div>
@@ -136,7 +169,8 @@ export default function OutreachSettings({ smtp, setSmtp }) {
       {provider === 'google' ? (
         <>
           <div style={{ background: 'rgba(216,108,45,.06)', border: '1px solid rgba(216,108,45,.2)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
-            Use this if your Google Workspace doesn’t allow app passwords. It takes about 10 minutes: you create a small Google Cloud app once, then sign in as {email}.
+            Use this if your Google Workspace doesn’t allow app passwords, or if this server can’t reach Gmail’s email ports (Railway blocks them on its Free, Trial and Hobby plans).
+            It takes about 10 minutes: you create a small Google Cloud app once, then sign in as {email}.
             Emails then go out through the Gmail API instead of SMTP; everything else works the same.
           </div>
           <EmailSetup />
@@ -172,7 +206,16 @@ export default function OutreachSettings({ smtp, setSmtp }) {
 
           {/* Status banners */}
           {msg && <div style={{ background: 'rgba(216,108,45,.1)', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 8, padding: '10px 14px', marginBottom: 16, fontSize: 13 }}>{msg}</div>}
-          {err && <div className="err-bar" style={{ marginBottom: 16 }}>{err}</div>}
+          {err && (
+            <div className="err-bar" style={{ marginBottom: 16, lineHeight: 1.55 }}>
+              {err}
+              {errBlocked && (
+                <div style={{ marginTop: 10 }}>
+                  <button type="button" className="btn-teal btn-sm" onClick={() => selectProvider('google')}>Use Sign in with Google instead</button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* SMTP form */}
           <form onSubmit={save}>
