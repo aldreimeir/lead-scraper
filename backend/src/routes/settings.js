@@ -7,6 +7,8 @@ import { sourceStatus } from '../scraper/discovery.js';
 import { addSuppression } from '../email/suppress.js';
 import { senderStatus } from '../email/sender.js';
 import { getMailbox } from '../email/mailbox.js';
+import { reputationAlert, reputationSummary } from '../email/reputation.js';
+import { postmasterConnection } from '../email/postmaster.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 
 const r = Router();
@@ -20,6 +22,8 @@ function meta(req) {
     publicBaseUrl: base,
     publicBaseUrlSet: Boolean(config.publicBaseUrl),
     httpsOk: /^https:\/\//.test(base),
+    // One-click unsubscribe links need a public https address (PUBLIC_BASE_URL, or Railway's own).
+    unsubscribeLinks: /^https:\/\//.test(config.unsubscribeBaseUrl),
     sources: sourceStatus(),
     workersDisabled: config.workers.disabled,
     encryptionKeySet: Boolean(process.env.ENCRYPTION_KEY),
@@ -84,15 +88,20 @@ r.delete('/suppressions/:id', async (req, res) => {
 
 // Lightweight status for the sidebar (polled).
 r.get('/nav', async (_req, res) => {
-  const [sender, counts, activeJob] = await Promise.all([
+  const settings = await getSettings();
+  const [sender, counts, activeJob, alert] = await Promise.all([
     senderStatus(),
     one(`SELECT
-       (SELECT COUNT(*)::int FROM messages WHERE direction = 'in' AND kind IN ('reply', 'negative') AND NOT handled) AS replies,
+       (SELECT COUNT(*)::int FROM messages WHERE direction = 'in' AND kind IN ('reply', 'negative', 'complaint') AND NOT handled) AS replies,
        (SELECT COUNT(*)::int FROM scrape_jobs WHERE status IN ('running', 'queued')) AS jobs`),
     one(`SELECT id, status, qualified, target_count FROM scrape_jobs WHERE status IN ('running', 'queued')
          ORDER BY (status = 'running') DESC, created_at LIMIT 1`),
+    // The spam-rate warning pop-up (reputation.js), until it's dismissed.
+    reputationAlert(settings).catch((err) => { console.error('[reputation] alert failed:', err.message); return null; }),
   ]);
-  res.json({ sender, replies: counts.replies, jobs: counts.jobs, activeJob: activeJob || null });
+  res.json({
+    sender, replies: counts.replies, jobs: counts.jobs, activeJob: activeJob || null, reputationAlert: alert && !alert.dismissed ? alert : null,
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -101,7 +110,7 @@ r.get('/nav', async (_req, res) => {
 r.get('/dashboard', async (_req, res) => {
   const settings = await getSettings();
   const tz = settings.sending.timezone || 'Australia/Sydney';
-  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, mailbox] = await Promise.all([
+  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, mailbox, reputation, postmaster] = await Promise.all([
     one(`SELECT COUNT(*)::int AS total,
            COUNT(*) FILTER (WHERE email IS NOT NULL)::int AS with_email,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::int AS new_7d,
@@ -120,7 +129,7 @@ r.get('/dashboard', async (_req, res) => {
     one(`SELECT
            COUNT(*) FILTER (WHERE direction = 'out' AND kind IN ('campaign', 'direct') AND created_at > NOW() - INTERVAL '7 days')::int AS sent_7d,
            COUNT(*) FILTER (WHERE direction = 'out' AND kind IN ('campaign', 'direct') AND created_at > NOW() - INTERVAL '30 days')::int AS sent_30d,
-           COUNT(*) FILTER (WHERE direction = 'in' AND kind IN ('reply', 'negative') AND created_at > NOW() - INTERVAL '30 days')::int AS replies_30d,
+           COUNT(*) FILTER (WHERE direction = 'in' AND kind IN ('reply', 'negative', 'complaint') AND created_at > NOW() - INTERVAL '30 days')::int AS replies_30d,
            COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'reply' AND NOT handled)::int AS unhandled_replies,
            COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'bounce' AND created_at > NOW() - INTERVAL '30 days')::int AS bounces_30d,
            COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'unsubscribe' AND created_at > NOW() - INTERVAL '30 days')::int AS unsubscribes_30d
@@ -145,7 +154,7 @@ r.get('/dashboard', async (_req, res) => {
          FROM campaigns`),
     query(`SELECT m.id, m.kind, m.from_email, m.subject, m.snippet, m.created_at, l.company
            FROM messages m LEFT JOIN leads l ON l.id = m.lead_id
-           WHERE m.direction = 'in' AND m.kind IN ('reply', 'negative') ORDER BY m.created_at DESC LIMIT 6`),
+           WHERE m.direction = 'in' AND m.kind IN ('reply', 'negative', 'complaint') ORDER BY m.created_at DESC LIMIT 6`),
     // Last 14 Sydney days, oldest first, for the sparklines.
     query(`WITH days AS (
              SELECT generate_series(date_trunc('day', NOW() AT TIME ZONE $1) - INTERVAL '13 days', date_trunc('day', NOW() AT TIME ZONE $1), INTERVAL '1 day') AS d
@@ -157,7 +166,7 @@ r.get('/dashboard', async (_req, res) => {
            m AS (
              SELECT date_trunc('day', created_at AT TIME ZONE $1) AS d,
                COUNT(*) FILTER (WHERE direction = 'out' AND kind IN ('campaign', 'direct'))::int AS sent,
-               COUNT(*) FILTER (WHERE direction = 'in' AND kind IN ('reply', 'negative'))::int AS replies,
+               COUNT(*) FILTER (WHERE direction = 'in' AND kind IN ('reply', 'negative', 'complaint'))::int AS replies,
                COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'bounce')::int AS bounces,
                COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'unsubscribe')::int AS unsubs
              FROM messages WHERE created_at > NOW() - INTERVAL '15 days' GROUP BY 1
@@ -167,6 +176,8 @@ r.get('/dashboard', async (_req, res) => {
            FROM days LEFT JOIN l ON l.d = days.d LEFT JOIN m ON m.d = days.d ORDER BY days.d`, [tz]),
     senderStatus(),
     getMailbox(),
+    reputationSummary(settings),
+    postmasterConnection(),
   ]);
   const rate = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
   const series = (key) => daily.rows.map((d) => d[key]);
@@ -184,6 +195,7 @@ r.get('/dashboard', async (_req, res) => {
     campaignCounts,
     recentReplies: recentReplies.rows,
     sender,
+    reputation: { ...reputation, postmasterConnected: postmaster.connected },
     // hello@'s mailbox, however it's connected (app password or Google sign-in).
     gmail: {
       connected: Boolean(mailbox.kind) && mailbox.connected, kind: mailbox.kind, email: mailbox.email, status: mailbox.status,

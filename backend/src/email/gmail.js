@@ -67,7 +67,7 @@ export function authUrl({ clientId, redirectUri, state }) {
   return `${config.google.authUrl}?${params}`;
 }
 
-async function tokenRequest(params) {
+export async function tokenRequest(params) {
   const resp = await fetch(config.google.tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

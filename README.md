@@ -113,13 +113,46 @@ How it sends:
 
 ### The dashboard
 
-- An instrument panel in Human Studios' black, white and grey, with keycap navigation: **Overview, Find, Leads, Outreach** and
-  Settings (⚙). The Find key lights up while a search is running. There's a live console while leads are
+- An instrument panel in Human Studios' black, white and grey, with keycap navigation: **Overview, Find, Leads, Outreach,
+  Reputation** and Settings (⚙). The Find key lights up while a search is running, and the Reputation key shows a gold
+  light while careful mode is on. There's a live console while leads are
   being found, and 14-day sparklines on the overview. Dark is the default; switch to the light panel, or
   turn animations off, in the top bar or Settings → Display.
 - The typeface list starts with **Braun Linear**, so computers that have it installed show it. It is
   a private typeface made for Braun, so it isn't bundled; everywhere else the app uses Figtree, an
   open-licence typeface with similar proportions.
+
+### Reputation: Google's spam rate, with brakes before 0.1%
+
+Google wants the share of your email that Gmail users report as spam kept under 0.1%, and never at 0.3%. The
+**Reputation** page tracks it and slows or stops sending before it gets there.
+
+- **The chart:** Google Postmaster Tools' spam rate for humanstudios.co over the last 90 days, read every 6 hours, with
+  dashed lines at 0.05% (careful mode), 0.08% (sending pauses), 0.1% (Google's limit) and, once the numbers come
+  near it, 0.3%. The emails sent each day run underneath. Hover or use the arrow keys to read a day, or switch to
+  the table. Google leaves out days with too little Gmail traffic, so blank days are normal at low volume, and its
+  numbers arrive a day or two late.
+- **Early warning from replies:** replies like "this is spam" or "how did you get my email?" are recognised, listed on
+  the page and never emailed again. People who feel that way also press "Report spam", so these show up days before
+  Google's numbers do. If one wasn't really a complaint, **Not a complaint** puts it back.
+- **Google's checklist:** Postmaster Tools' own verdict on SPF, DKIM, DMARC, formatting, encryption, the spam rate and
+  unsubscribing.
+- **The pop-up:** when the spam rate reaches 0.05%, a reply calls an email spam, or opt-outs jump, a warning pops up on
+  any page saying what happened and what the app is doing about it. Dismissing it hides that warning until something
+  new happens (a new day from Google, a higher level, another complaint).
+
+**The brakes**
+
+| Sign | Careful mode | Sending pauses |
+|---|---|---|
+| Google's spam rate | 0.05% on any day in Google's last week | 0.08% on the newest day |
+| Replies calling the email spam (last 7 days) | 1 | 2 |
+| Opt-outs, "not interested" and complaint replies (last 7 days, after 20+ emails) | half the pause level (2.5%) | 5% (Settings → Sending) |
+
+While careful mode is on, the day's limit is halved, follow-ups wait, and first emails only go to leads that have
+their own personal line (when the first email uses `{{personal_line}}`). It lifts by itself once the signs are more
+than a week old. A pause waits for you to press Resume. The Overview, Outreach → History and Settings say which brake
+is on and why.
 
 ---
 
@@ -177,7 +210,9 @@ reputation clean.
   4 days; a second within a month stops emailing the address for good.
 - **Auto-pause:** sending stops, with the reason on the dashboard, if:
   - bounces reach 3% of the emails sent in the last 7 days (after 20+ emails);
-  - opt-outs and "not interested" replies reach 5% of them (at least 3);
+  - opt-outs, "not interested" replies and replies calling the email spam reach 5% of them (at least 3);
+  - Google Postmaster Tools says 0.08% or more of a day's email to Gmail users was reported as spam;
+  - a second reply calls the email spam or asks how you got the address;
   - humanstudios.co appears on the Spamhaus domain blocklist (checked once a day while there's something to
     send; see `SPAMHAUS_DQS_KEY` below);
   - the connection to Gmail breaks (for example, the app password was revoked).
@@ -188,12 +223,12 @@ reputation clean.
 **Unsubscribing** (also required by Australia's Spam Act)
 - Every email ends with an opt-out line ("just reply 'unsubscribe'"). It can be reworded but not turned off.
 - **`List-Unsubscribe` + `List-Unsubscribe-Post` headers (RFC 8058)** give Gmail's own "Unsubscribe"
-  button, so people unsubscribe instead of pressing "Report spam". They need `PUBLIC_BASE_URL` on https.
-  There's a toggle in Settings → Compliance if you ever want to test without them.
+  button, so people unsubscribe instead of pressing "Report spam". They're always on. The links use
+  `PUBLIC_BASE_URL` (https), or on Railway the address Railway gives the service when that's empty.
 
 **Your part.** Write to the right person, keep emails short and specific to them, and stop when they ask.
-Keep spam complaints under 0.1% in [Google Postmaster Tools](https://postmaster.google.com). Never let
-them reach 0.3%. Test with a personal Gmail account. A test to yourself in the same Workspace
+Keep spam complaints under 0.1% (the Reputation page tracks it once Google Postmaster Tools is connected, below).
+Never let them reach 0.3%. Test with a personal Gmail account. A test to yourself in the same Workspace
 doesn't show which tab or folder real recipients will see.
 
 ### Australian Spam Act 2003, built in
@@ -366,11 +401,24 @@ SPF, DKIM and DMARC should all say **PASS**, and a plain-text email should be in
 opinion, send a test to the address [mail-tester.com](https://www.mail-tester.com) gives you and aim for
 9/10 or better.
 
-### 4. Watch your reputation (optional, recommended)
+### 4. Connect Google Postmaster Tools (recommended)
 
-Add humanstudios.co to [Google Postmaster Tools](https://postmaster.google.com) (one TXT record) to see
-spam-complaint rate and domain reputation once you're sending regularly. Its dashboards stay empty until
-enough of your email goes to Gmail addresses, so an empty one doesn't mean all is well.
+The Reputation page reads humanstudios.co's spam rate from [Google Postmaster Tools](https://postmaster.google.com).
+It only reads: the app can't change anything there.
+
+1. Add humanstudios.co to Postmaster Tools (one TXT record).
+2. Set up **Sign in with Google** first (section 2b, steps 2 to 5). Postmaster Tools uses the same OAuth client and the
+   same redirect address, so there's nothing to add to the client. You don't have to send through it.
+3. In the same Google Cloud project, open **APIs & Services → Library**, find **Gmail Postmaster Tools API** and click
+   **Enable**.
+4. On the Reputation page, click **Connect Postmaster Tools** and sign in with the Google account that can see the
+   domain in Postmaster Tools. If you added the domain with a personal Gmail account, first add
+   hello@humanstudios.co as a user of the domain there.
+
+The app reads Google's numbers every 6 hours, or when you click Refresh. Google only reports days with enough email
+to Gmail addresses, so the chart can stay empty for a while; an empty chart doesn't mean all is well. The early
+warning from replies works from the first email. Google's API doesn't say whether it gives the spam rate as a
+fraction or a percentage, so the app works that out from the authentication rates that come with it.
 
 Outreach → Settings also checks the **Spamhaus domain blocklist** and pauses sending if humanstudios.co is ever
 listed. Spamhaus refuses lookups that come through big public DNS providers, which cloud hosts often use; the
@@ -439,7 +487,8 @@ npm test
 - **Unit tests** (no database needed): the readiness check, Sydney sending hours, NSW public holidays and the
   Christmas break, warm-up (and its restart after a break), the 100-a-day ceiling and gradual increases,
   spacing, follow-up timing, reply sorting (bounces, out-of-office, unsubscribe, "not interested"), naming
-  Human Studios, the Reply-To domain, the same-wording warning, the SPF/DKIM hold, Spamhaus answers, the
+  Human Studios, the Reply-To domain, the same-wording warning, the SPF/DKIM hold, Spamhaus answers, replies calling
+  the email spam, the spam-rate levels and careful mode's half limit, reading Postmaster Tools' numbers and errors, the
   plain-text MIME, Sydney location checks, email extraction and ranking, lead scoring, tokens and encryption.
 - **End-to-end tests** against a fake Google (OAuth, Gmail send, history and inbox) and a local SMTP and IMAP
   server standing in for smtp.gmail.com and imap.gmail.com. They run when `TEST_DATABASE_URL` points at a
@@ -457,7 +506,10 @@ replies read over IMAP stopping follow-ups; bounces suppressing addresses; Build
 escaped; cancelling; one-click unsubscribe; holding (not failing) when Gmail's daily limit is hit; the
 reputation guards (no-solicit locked on, the 100 ceiling, Reply-To on the domain, blocking an email that
 doesn't name Human Studios, the SPF/DKIM hold, the blocklist pause, two soft bounces stopping an address, the
-opt-out pause and its reset on resume, and moving existing installs to the 3% bounce limit); and the
+opt-out pause and its reset on resume, and moving existing installs to the 3% bounce limit); Google Postmaster
+Tools (connecting, reading its numbers in either unit, careful mode halving the limit and sending only emails with a
+personal line, the pause at 0.08%, replies calling the email spam and "Not a complaint", two of them pausing
+sending, the pop-up and dismissing it, and disconnecting); and the
 Sydney business directory being built from a stand-in for Overture's bucket (only the Sydney part downloaded),
 then a search crawling its places and the next search skipping the ones just checked.
 
@@ -471,7 +523,7 @@ then a search crawling its places and the next search skipping the ones just che
 | `AUTH_USER` / `AUTH_PASSWORD` | yes | Dashboard login (password 10+ characters in production) |
 | `SESSION_SECRET` | yes | Signs logins and unsubscribe links. Keep it stable |
 | `ENCRYPTION_KEY` | yes | Encrypts the app password and Gmail connection at rest |
-| `PUBLIC_BASE_URL` | yes for sending | Public https address: unsubscribe links (and the Sign in with Google redirect) |
+| `PUBLIC_BASE_URL` | yes for sending | Public https address: unsubscribe links (and the Sign in with Google redirect). On Railway, unsubscribe links fall back to the address Railway gives the service |
 | `SENDER_EMAIL` | no | Mailbox to send from. Default `hello@humanstudios.co` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | Only for Sign in with Google: the OAuth client (or paste it in the app) |
 | `GOOGLE_MAPS_API_KEY` | no | Google Places (New) lead source |
@@ -485,6 +537,7 @@ then a search crawling its places and the next search skipping the ones just che
 | `DIRECTORY_DISABLED` | no | `true` switches the Sydney business directory off |
 | `DIRECTORY_REFRESH_DAYS` | no | How often to check for a new Overture release. Default 7 |
 | `SENDER_TICK_MS` / `INBOX_SYNC_MS` | no | Sender and inbox-check intervals |
+| `POSTMASTER_SYNC_MS` | no | How often Google Postmaster Tools is read. Default 6 hours (Google updates once a day) |
 | `DISABLE_WORKERS` | no | `true` turns off the background loops (read-only copy) |
 
 ## Deliberate differences from the reference

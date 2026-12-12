@@ -1,5 +1,5 @@
-// A small in-process stand-in for Google's OAuth token endpoint and the Gmail API,
-// so the connect → send → reply → bounce flow can be tested without a real mailbox.
+// A small in-process stand-in for Google's OAuth token endpoint, the Gmail API and the Postmaster
+// Tools API, so the connect → send → reply → bounce flow can be tested without a real mailbox.
 import http from 'node:http';
 
 function parseRaw(raw) {
@@ -26,7 +26,12 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
     failNextSend: null, // { status, reason, message }
     accounts: { 'at-good': 'hello@humanstudios.co', 'at-refreshed': 'hello@humanstudios.co', 'at-wrong': 'someone.else@gmail.com' },
     nextId: 1,
+    // Postmaster Tools: the domains the signed-in account can see, its daily numbers
+    // ([{ metric: 'spam', date: 'YYYY-MM-DD', value }]) and its compliance verdicts.
+    postmaster: { domains: ['humanstudios.co'], stats: [], compliance: null, disabled: false, queries: [] },
   };
+  const idToken = (email) => `e30.${Buffer.from(JSON.stringify({ email, email_verified: true })).toString('base64url')}.sig`;
+  const POSTMASTER = 'https://www.googleapis.com/auth/postmaster.traffic.readonly';
 
   const json = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -58,6 +63,8 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
         const code = p.get('code');
         if (code === 'wrong-account') return json(res, 200, { access_token: 'at-wrong', refresh_token: 'rt-wrong', expires_in: 3599, scope: 'https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly' });
         if (code === 'no-send-scope') return json(res, 200, { access_token: 'at-good', refresh_token: 'rt-good', expires_in: 3599, scope: 'https://www.googleapis.com/auth/gmail.readonly' });
+        if (code === 'pm-code') return json(res, 200, { access_token: 'at-pm', refresh_token: 'rt-pm', expires_in: 3599, scope: `openid ${POSTMASTER} https://www.googleapis.com/auth/userinfo.email`, id_token: idToken('hello@humanstudios.co') });
+        if (code === 'pm-no-scope') return json(res, 200, { access_token: 'at-pm', refresh_token: 'rt-pm', expires_in: 3599, scope: 'openid https://www.googleapis.com/auth/userinfo.email', id_token: idToken('hello@humanstudios.co') });
         if (code !== 'good-code') return json(res, 400, { error: 'invalid_grant', error_description: 'Bad Request' });
         return json(res, 200, { access_token: 'at-good', refresh_token: 'rt-good', expires_in: 3599, scope: 'https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly' });
       }
@@ -70,6 +77,25 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
     if (url.pathname === '/revoke') {
       state.revoked.push(url.searchParams.get('token'));
       return json(res, 200, {});
+    }
+
+    const pm = url.pathname.match(/^\/v2\/domains\/([^/:]+)(\/domainStats:query|\/complianceStatus)$/);
+    if (pm) {
+      const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
+      if (!['at-pm', 'at-refreshed'].includes(token)) return json(res, 401, { error: { code: 401, status: 'UNAUTHENTICATED', message: 'Invalid Credentials' } });
+      if (state.postmaster.disabled) {
+        return json(res, 403, { error: { code: 403, status: 'PERMISSION_DENIED', message: 'Gmail Postmaster Tools API has not been used in project 1 before or it is disabled.', details: [{ reason: 'SERVICE_DISABLED' }] } });
+      }
+      const domain = decodeURIComponent(pm[1]);
+      if (!state.postmaster.domains.includes(domain)) return json(res, 403, { error: { code: 403, status: 'PERMISSION_DENIED', message: 'The caller does not have permission' } });
+      if (pm[2] === '/complianceStatus') return json(res, 200, state.postmaster.compliance || {});
+      const q = JSON.parse(body || '{}');
+      state.postmaster.queries.push(q);
+      const names = (q.metricDefinitions || []).map((d) => d.name);
+      const part = (s) => { const [year, month, day] = s.split('-').map(Number); return { year, month, day }; };
+      const domainStats = state.postmaster.stats.filter((s) => names.includes(s.metric))
+        .map((s) => ({ name: `domains/${domain}/domainStats/x`, metric: s.metric, date: part(s.date), value: { doubleValue: s.value } }));
+      return json(res, 200, { domainStats });
     }
 
     const m = url.pathname.match(/^\/gmail\/v1\/users\/me\/(.*)$/);

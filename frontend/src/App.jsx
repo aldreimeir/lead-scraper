@@ -9,6 +9,7 @@ import FindLeads from './pages/FindLeads.jsx';
 import Leads from './pages/Leads.jsx';
 import Outreach from './pages/Outreach.jsx';
 import Settings from './pages/Settings.jsx';
+import Reputation from './pages/Reputation.jsx';
 import { OptionsCtx } from './options.js';
 
 /** Redirect that keeps the query string (Google's sign-in sends ?gmail=… back to the old address). */
@@ -45,6 +46,7 @@ export default function App() {
           <Route path="find" element={<FindLeads />} />
           <Route path="leads" element={<Leads />} />
           <Route path="outreach/:view?" element={<Outreach />} />
+          <Route path="reputation" element={<Reputation />} />
           {/* Old addresses: campaigns and replies now live in Outreach (RawLeads' layout). */}
           <Route path="campaigns/*" element={<Navigate to="/outreach/history" replace />} />
           <Route path="replies" element={<Navigate to="/outreach/history?status=replied" replace />} />

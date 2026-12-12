@@ -1,7 +1,7 @@
 // Outreach → Settings → “Sign in with Google”: step-by-step walkthrough to connect hello@humanstudios.co (Google Workspace)
 // through the Gmail API, check the domain's DNS, and send a test.
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { del, get, post, put } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
@@ -322,6 +322,7 @@ export default function EmailSetup() {
           <Step n={8} title="Watch your domain reputation" optional open={openStep === 8} onToggle={() => toggle(8)}>
             <Instructions items={[
               <>Add {status.expectedDomain} to {ext('https://postmaster.google.com', 'Google Postmaster Tools')} (it asks you to add one TXT record).</>,
+              <>Then connect it on the <Link to="/reputation" className="link">Reputation</Link> page, which charts Google’s spam rate and slows or pauses sending before it gets near 0.1%.</>,
               <>Keep the spam-complaint rate under 0.1%. It must never reach 0.3%. Short, relevant, personal emails to the right person keep it near zero.</>,
               <>Start slowly. The warm-up in Settings → Sending begins at 10 emails a day and grows by a few each sending day.</>,
             ]} />

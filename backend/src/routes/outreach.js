@@ -160,7 +160,7 @@ r.get('/outreach/meta', async (_req, res) => {
     sender: { name: sender.name, email: sender.email, first_name: settings.sender.first_name || '' },
     signature: settings.sender.signature || '',
     opt_out: settings.compliance.include_opt_out !== false ? settings.compliance.opt_out_text || '' : '',
-    unsubscribe_link: Boolean(unsubscribeUrl(config.publicBaseUrl, 'x@example.com', null)),
+    unsubscribe_link: Boolean(unsubscribeUrl(config.unsubscribeBaseUrl, 'x@example.com', null)),
     merge_tags: MERGE_TAGS,
     sample_lead: SAMPLE_LEAD,
     sectors: Object.entries(VERTICALS).map(([key, v]) => ({ key, label: v.label })),
@@ -386,7 +386,7 @@ r.post('/outreach/preview', async (req, res) => {
   const [settings, mailbox] = await Promise.all([getSettings(), getMailbox()]);
   const sender = senderIdentity(settings, mailbox);
   const campaign = { format: 'plain', quote_previous: true }; // a builder step brings its own HTML; follow-ups stay plain
-  const unsub = unsubscribeUrl(config.publicBaseUrl, lead.email || 'example@example.com', null);
+  const unsub = unsubscribeUrl(config.unsubscribeBaseUrl, lead.email || 'example@example.com', null);
   let previous = null;
   if (stepOrder === 2) {
     const first = renderStep({ step: steps[0], lead, campaign, settings, sender, unsubscribeUrl: unsub });
@@ -533,6 +533,12 @@ r.post('/outreach/send', async (req, res) => {
   const warnings = issues.filter((i) => i.level === 'warn').map((i) => i.message);
   const sameWording = sameWordingWarning(`${steps[0].subject}\n${stepText(steps[0])}`, take);
   if (sameWording) warnings.push(sameWording);
+  if (status.careful?.on && !status.paused) {
+    // Careful mode (Reputation page): only first emails that carry the lead's personal line go out.
+    const usesLine = /\{\{\s*personal_line\b/i.test(`${steps[0].subject}\n${stepText(steps[0])}`);
+    const can = usesLine ? take.filter((l) => String(l.personal_line || '').trim()).length : 0;
+    warnings.unshift(`Careful mode is on (see Reputation), so for now only emails with the lead’s own personal line go out: ${can} of these ${take.length} can go now, and the rest wait until it lifts.`);
+  }
   if (status.authHold) warnings.unshift(`Sending is on hold: ${status.authHold.reason}`);
   if (status.dayOff) warnings.unshift(`No emails go out today: ${status.dayOff}.`);
   if (status.paused) warnings.unshift('Sending is paused, so nothing goes out until you resume it (History).');

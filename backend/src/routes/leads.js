@@ -12,6 +12,7 @@ import { getSettings } from '../settings.js';
 import { getMailbox } from '../email/mailbox.js';
 import { composeAndSend } from '../email/sender.js';
 import { domainAuth, blocklistGuard } from '../email/guards.js';
+import { googleSpamGuard, complaintReplyGuard } from '../email/reputation.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 
 const r = Router();
@@ -232,7 +233,9 @@ r.post('/leads/:id/send', async (req, res) => {
   }
   const auth = await domainAuth({ settings });
   if (auth.hold) return res.status(400).json({ message: auth.hold.reason });
-  if (await blocklistGuard()) return res.status(400).json({ message: (await getSettings({ fresh: true })).sending.auto_paused_reason });
+  if (await blocklistGuard() || await googleSpamGuard() || await complaintReplyGuard()) {
+    return res.status(400).json({ message: (await getSettings({ fresh: true })).sending.auto_paused_reason });
+  }
   const mailbox = await getMailbox();
   if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first (Outreach → Settings).' });
   const subject = String(req.body?.subject || '').trim();

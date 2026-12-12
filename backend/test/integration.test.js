@@ -59,6 +59,7 @@ before(async () => {
     GMAIL_API_BASE: mock.base,
     GOOGLE_TOKEN_URL: `${mock.base}/token`,
     GOOGLE_REVOKE_URL: `${mock.base}/revoke`,
+    POSTMASTER_API_BASE: mock.base,
     GOOGLE_CLIENT_ID: '',
     GOOGLE_CLIENT_SECRET: '',
   });
@@ -796,6 +797,168 @@ test('settings saved before the 3% bounce limit move to it once', { skip }, asyn
 
 after(async () => {
   await smtp?.close();
+});
+
+test('reputation: Postmaster Tools, careful mode, the 0.08% pause, complaint replies and the pop-up', { skip }, async () => {
+  const { setState, getSettings } = mods.settings;
+  const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  // A clean slate: nothing left in the queue from earlier tests, and the signs counted from now.
+  await mods.db.query(`UPDATE campaign_leads SET status = 'cancelled' WHERE status IN ('pending', 'in_progress')`);
+  await setState('sender:guard_reset_at', new Date(Date.now() - 1000).toISOString());
+  await api('POST', '/api/sending/resume');
+  await passingDnsChecks();
+  await api('POST', '/api/gmail/client', { client_id: mock.state.clientId, client_secret: mock.state.clientSecret });
+
+  // Not connected yet: the page still has 90 days to draw, and the brakes' thresholds.
+  let rep = (await api('GET', '/api/reputation')).data;
+  assert.equal(rep.postmaster.connected, false);
+  assert.equal(rep.postmaster.clientConfigured, true);
+  assert.equal(rep.series.length, 90);
+  assert.deepEqual(rep.thresholds, { careful: 0.0005, pause: 0.0008, limit: 0.001, never: 0.003 });
+  assert.equal(rep.latest, null);
+
+  // Connecting asks Google only for read-only Postmaster Tools access, through the same callback as Gmail.
+  const connect = async (code) => {
+    const c = await api('POST', '/api/reputation/postmaster/connect');
+    assert.equal(c.status, 200, JSON.stringify(c.data));
+    const url = new URL(c.data.url);
+    assert.match(url.searchParams.get('scope'), /postmaster\.traffic\.readonly/);
+    assert.doesNotMatch(url.searchParams.get('scope'), /gmail/);
+    assert.equal(url.searchParams.get('redirect_uri'), 'https://outreach.example.test/api/gmail/oauth/callback');
+    const cb = await api('GET', `/api/gmail/oauth/callback?${new URLSearchParams({ state: url.searchParams.get('state'), code })}`);
+    assert.equal(cb.status, 302);
+    return new URL(cb.headers.get('location'), 'https://x');
+  };
+  let loc = await connect('pm-no-scope');
+  assert.equal(loc.pathname, '/reputation');
+  assert.equal(loc.searchParams.get('postmaster'), 'error');
+  mock.state.postmaster.stats = [
+    { metric: 'spam', date: day(4), value: 0.0001 }, { metric: 'spf', date: day(4), value: 1 }, { metric: 'dkim', date: day(4), value: 1 }, { metric: 'dmarc', date: day(4), value: 0.98 },
+    { metric: 'spam', date: day(3), value: 0.0002 }, { metric: 'spf', date: day(3), value: 1 }, { metric: 'dkim', date: day(3), value: 1 },
+  ];
+  mock.state.postmaster.compliance = { complianceData: { rowData: [
+    { requirement: 'SPF', status: { status: 'COMPLIANT' } }, { requirement: 'DMARC_POLICY', status: { status: 'NEEDS_WORK' } },
+  ] } };
+  loc = await connect('pm-code');
+  assert.equal(loc.searchParams.get('postmaster'), 'connected', loc.toString());
+  assert.equal(loc.searchParams.get('email'), 'hello@humanstudios.co');
+  rep = (await api('GET', '/api/reputation')).data;
+  assert.equal(rep.postmaster.connected, true);
+  assert.equal(rep.postmaster.email, 'hello@humanstudios.co');
+  assert.equal(rep.latest.date, day(3));
+  assert.equal(rep.latest.spam, 0.0002);
+  assert.equal(rep.latest.level, 'ok');
+  assert.equal(rep.series.find((d) => d.date === day(4)).dmarc, 0.98);
+  assert.equal(rep.postmaster.sync.compliance.rows[1].status, 'NEEDS_WORK');
+  assert.ok(!rep.careful.reasons.some((x) => x.key === 'google'));
+  const account = await mods.db.one(`SELECT value FROM settings WHERE key = 'state:postmaster_account'`);
+  assert.ok(!JSON.stringify(account.value).includes('rt-pm'), 'the refresh token is encrypted at rest');
+
+  // Google sends percentages: the authentication rates (near 100) give it away, so 0.06 means 0.06%.
+  // That's over the careful level: sending slows down but doesn't pause, and the pop-up appears.
+  mock.state.postmaster.stats = [
+    { metric: 'spam', date: day(4), value: 0.01 }, { metric: 'spf', date: day(4), value: 100 },
+    { metric: 'spam', date: day(3), value: 0.02 }, { metric: 'spf', date: day(3), value: 100 },
+    { metric: 'spam', date: day(2), value: 0.06 }, { metric: 'spf', date: day(2), value: 100 }, { metric: 'dkim', date: day(2), value: 99.5 },
+  ];
+  rep = (await api('POST', '/api/reputation/postmaster/sync')).data;
+  assert.equal(rep.postmaster.sync.scale, 'percent');
+  assert.equal(rep.latest.date, day(2));
+  assert.ok(Math.abs(rep.latest.spam - 0.0006) < 1e-12);
+  assert.equal(rep.latest.level, 'watch');
+  assert.equal(rep.careful.on, true);
+  assert.ok(rep.careful.reasons.some((x) => x.key === 'google'));
+  assert.equal((await getSettings({ fresh: true })).sending.paused, false, '0.06% slows sending down but doesn’t pause it');
+  let nav = (await api('GET', '/api/nav')).data;
+  assert.equal(nav.reputationAlert.key, `google:watch:${day(2)}`);
+  assert.equal(nav.reputationAlert.title, 'Spam rate is rising');
+  assert.match(nav.reputationAlert.message, /0\.06% of the email Gmail users got from humanstudios\.co/);
+  assert.equal(nav.sender.careful.on, true);
+  await api('POST', '/api/reputation/alert/dismiss', { key: nav.reputationAlert.key });
+  nav = (await api('GET', '/api/nav')).data;
+  assert.equal(nav.reputationAlert, null, 'dismissed until something changes');
+
+  // Careful mode: half the usual daily limit, and first emails only where the email carries the lead's personal line.
+  let status = (await api('GET', '/api/sending/status')).data;
+  assert.equal(status.dailyCapReason, 'careful');
+  assert.equal(status.dailyCap, Math.floor(status.usualDailyCap / 2));
+  const lead = async (company, domain, personal) => {
+    const r = await api('POST', '/api/leads', { company, email: `hello@${domain}`, website: `https://${domain}`, vertical: 'fashion' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [domain]);
+    if (personal) assert.equal((await api('PATCH', `/api/leads/${r.data.lead.id}`, { personal_line: personal })).status, 200);
+    return r.data.lead.id;
+  };
+  const personalLead = await lead('Careful Atelier', 'carefulatelier.com.au', 'Loved the linen edit in your latest lookbook.');
+  const plainLead = await lead('Careful Label', 'carefullabel.com.au', null);
+  const PERSONAL = {
+    ...PLAIN,
+    body: 'Hi {{first_name|there}},\n\n{{personal_line|I have been following your recent work.}}\n\nI run Human Studios, a creative studio here in Sydney, and had an idea for {{business}} I would love to show you over a coffee.\n\nWould next week suit?\n\n{{sender_first_name|Alex}}',
+    follow_up: { enabled: false },
+  };
+  let r = await api('POST', '/api/outreach/send', { ...PERSONAL, lead_ids: [personalLead, plainLead] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.ok(r.data.warnings.some((w) => /^Careful mode is on.*1 of these 2 can go now/.test(w)), JSON.stringify(r.data.warnings));
+  const sentBefore = smtp.state.sent.length;
+  assert.equal(await tick(), 'sent');
+  assert.deepEqual(smtp.state.sent.at(-1).envelope.to, ['hello@carefulatelier.com.au']);
+  assert.equal(await tick(), 'idle', 'the email without a personal line waits');
+  assert.equal(smtp.state.sent.length, sentBefore + 1);
+  status = (await api('GET', '/api/sending/status')).data;
+  assert.equal(status.careful.heldFirstEmails, 1);
+
+  // 0.09% on a newer day: sending pauses before it reaches 0.1%, once for that day's number.
+  mock.state.postmaster.stats.push({ metric: 'spam', date: day(1), value: 0.09 }, { metric: 'spf', date: day(1), value: 100 });
+  rep = (await api('POST', '/api/reputation/postmaster/sync')).data;
+  let settings = await getSettings({ fresh: true });
+  assert.equal(settings.sending.paused, true);
+  assert.match(settings.sending.auto_paused_reason, /^Paused automatically: Google Postmaster Tools says 0\.09% of the email Gmail users got from humanstudios\.co/);
+  nav = (await api('GET', '/api/nav')).data;
+  assert.equal(nav.reputationAlert.level, 'near');
+  assert.equal(nav.reputationAlert.title, 'Spam rate is close to 0.1%');
+  assert.match(nav.reputationAlert.message, /sending is paused/);
+  await api('POST', '/api/sending/resume');
+  assert.notEqual(await tick(), 'spam_rate_pause', 'resuming sticks for the same day’s number');
+  assert.equal((await getSettings({ fresh: true })).sending.paused, false);
+
+  // A reply calling the email spam: never emailed again, careful mode, and listed on the page.
+  imap.receive({ from: 'Careful Atelier <hello@carefulatelier.com.au>', subject: 'Re: A thought for Careful Atelier', text: 'How did you get my email address? I never signed up for this.' });
+  const res = await mods.inbox.syncInbox();
+  assert.deepEqual(res.counts, { complaint: 1 });
+  assert.equal((await mods.db.one(`SELECT reason FROM suppressions WHERE email = 'hello@carefulatelier.com.au'`)).reason, 'complained');
+  assert.equal((await mods.db.one('SELECT status FROM leads WHERE id = $1', [personalLead])).status, 'unsubscribed');
+  rep = (await api('GET', '/api/reputation')).data;
+  assert.equal(rep.complaints.length, 1);
+  assert.equal(rep.signals.complaints, 1);
+  assert.ok(rep.careful.reasons.some((x) => x.key === 'complaints'));
+  // Not really a complaint: it goes back to being an ordinary reply, and the address comes off the list.
+  rep = (await api('POST', `/api/reputation/complaints/${rep.complaints[0].id}/not-complaint`)).data;
+  assert.equal(rep.complaints.length, 0);
+  assert.equal(await mods.db.one(`SELECT 1 AS x FROM suppressions WHERE email = 'hello@carefulatelier.com.au'`), null);
+  assert.equal((await mods.db.one('SELECT status FROM leads WHERE id = $1', [personalLead])).status, 'replied');
+
+  // Two people calling it spam in a week: sending pauses.
+  await mods.db.query(`INSERT INTO messages (direction, kind, from_email, to_email, subject, snippet) VALUES
+    ('in', 'complaint', 'a@complain.test', 'hello@humanstudios.co', 'Re: x', 'this is spam'),
+    ('in', 'complaint', 'b@complain.test', 'hello@humanstudios.co', 'Re: x', 'stop spamming me')`);
+  assert.equal(await tick(), 'complaint_reply_pause');
+  settings = await getSettings({ fresh: true });
+  assert.match(settings.sending.auto_paused_reason, /^Paused automatically: 2 people replied this week calling the email spam/);
+  // A one-off email to a lead is held by the same pause.
+  r = await api('POST', `/api/leads/${plainLead}/send`, { subject: 'Hello', body_text: 'Hi, a quick note from Human Studios.' });
+  assert.equal(r.status, 400);
+
+  // Disconnecting revokes Google's permission.
+  rep = (await api('POST', '/api/reputation/postmaster/disconnect')).data;
+  assert.equal(rep.postmaster.connected, false);
+  assert.ok(mock.state.revoked.includes('rt-pm'));
+
+  await mods.db.query(`DELETE FROM messages WHERE kind = 'complaint'`);
+  await mods.db.query('DELETE FROM postmaster_stats');
+  await setState('reputation:google_pause_date', null);
+  await setState('reputation:alert_dismissed', null);
+  await mods.db.query(`UPDATE campaign_leads SET status = 'cancelled' WHERE status IN ('pending', 'in_progress')`);
+  await api('POST', '/api/sending/resume');
 });
 
 test('Sydney business directory: built from the open map data, fresh places for every search', { skip }, async () => {

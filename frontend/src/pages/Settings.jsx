@@ -46,6 +46,7 @@ function MonthDay({ label, value, onChange }) {
 function limitReason(s) {
   if (s.dailyCapReason === 'warmup') return `Warm-up day ${s.warmupDay}${s.warmupRestarted ? ' (restarted after a break)' : ''}`;
   if (s.dailyCapReason === 'ramp') return `Rising gradually (busiest recent day: ${s.recentPeak})`;
+  if (s.dailyCapReason === 'careful') return `Careful mode: half the usual ${s.usualDailyCap} (see Reputation)`;
   return `Daily limit (${s.configuredDailyCap})`;
 }
 
@@ -199,6 +200,7 @@ function SendingSettings({ settings, onSaved }) {
               'Emails with unfilled merge tags, placeholders, fake “Re:” subjects, link shorteners or no mention of Human Studios are blocked.',
               'Nothing goes out until SPF and DKIM pass for humanstudios.co.',
               'Sending pauses itself if Gmail access breaks, bounces or opt-outs climb, or humanstudios.co appears on the Spamhaus blocklist.',
+              'Google’s spam rate is kept under 0.1%: careful mode from 0.05% or a reply calling the email spam, and a pause at 0.08% or a second such reply (Reputation).',
               'An address that bounces twice in a month (mailbox full) isn’t emailed again.',
               'Volume rises gradually, never tops 100 a day, and warms up again after 2 weeks off.',
               'No emails on NSW public holidays or over the Christmas break.',
@@ -274,12 +276,13 @@ function ComplianceSettings({ settings, meta, onSaved }) {
             <Textarea rows={2} value={form.opt_out_text} onChange={(e) => set({ opt_out_text: e.target.value })} />
           </Field>
           <Toggle
-            checked={form.list_unsubscribe_header}
-            onChange={(v) => set({ list_unsubscribe_header: v })}
-            label="One-click unsubscribe header (recommended)"
-            hint="Lets Gmail and Outlook show an “Unsubscribe” button, so people who aren’t interested click that instead of “Report spam”. Spam reports are what damage a domain."
+            checked
+            disabled
+            onChange={() => {}}
+            label="One-click unsubscribe header"
+            hint="Always on: Gmail and Outlook show an “Unsubscribe” button, so people who aren’t interested click that instead of “Report spam”. Spam reports are what damage a domain."
           />
-          {form.list_unsubscribe_header && !meta.httpsOk && <Callout tone="warn">Set PUBLIC_BASE_URL to the app’s https address so the one-click link works. Until then only the email-based unsubscribe is included.</Callout>}
+          {!meta.unsubscribeLinks && <Callout tone="warn">Set PUBLIC_BASE_URL to the app’s https address so the one-click link works. Until then only the email-based unsubscribe is included.</Callout>}
           <Toggle checked disabled onChange={() => {}} label="Respect “no unsolicited email” notices" hint="Always on: leads whose website says not to send unsolicited commercial email are never emailed. A published notice like that means there’s no consent under the Spam Act." />
         </div>
       </Card>
@@ -399,8 +402,8 @@ function SourceSettings({ settings, meta, onSaved }) {
   );
 }
 
-const REASON = { unsubscribed: 'Unsubscribed', bounced: 'Bounced', soft_bounced: 'Bounced twice (mailbox full)', not_interested: 'Not interested', manual: 'Added by you', invalid_domain: 'Domain can’t receive mail' };
-const REASON_TONE = { unsubscribed: 'queue', bounced: 'err', soft_bounced: 'err', not_interested: 'warn', manual: 'idle', invalid_domain: 'err' };
+const REASON = { unsubscribed: 'Unsubscribed', bounced: 'Bounced', soft_bounced: 'Bounced twice (mailbox full)', not_interested: 'Not interested', complained: 'Called the email spam', manual: 'Added by you', invalid_domain: 'Domain can’t receive mail' };
+const REASON_TONE = { unsubscribed: 'queue', bounced: 'err', soft_bounced: 'err', not_interested: 'warn', complained: 'err', manual: 'idle', invalid_domain: 'err' };
 
 function Suppressions() {
   const [search, setSearch] = useState('');

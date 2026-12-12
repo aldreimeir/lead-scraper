@@ -2,8 +2,9 @@
 // sending when carrying on would hurt hello@humanstudios.co's standing with Gmail and Outlook.
 //  - Domain authentication: on hold until SPF and DKIM pass. Google requires senders to authenticate,
 //    and mail without it goes to spam. The hold lifts by itself once the records are fixed.
-//  - Bounces and opt-outs: sending pauses when either climbs. Opt-outs and "not interested" replies
-//    stand in for spam reports, which Gmail never shows to senders.
+//  - Bounces and opt-outs: sending pauses when either climbs. Opt-outs, "not interested" replies and
+//    replies calling the email spam stand in for spam reports, which Gmail never shows to senders one
+//    by one. (The spam-rate brakes built on them and on Google Postmaster Tools are in reputation.js.)
 //  - Blocklist: sending pauses if the domain is on the Spamhaus domain blocklist.
 import { config } from '../config.js';
 import { one } from '../db.js';
@@ -25,13 +26,13 @@ export function rateTrips({ sent, events, limit, minEvents = 1 }) {
 
 // After an automatic pause the cause has been looked at, so once sending resumes the rates count
 // from the pause: last week's bounces don't pause it again straight away.
-async function countFrom(now) {
+export async function countFrom(now) {
   const reset = await getState('sender:guard_reset_at');
   const weekAgo = new Date(now.getTime() - WEEK_MS);
   return reset && new Date(reset) > weekAgo ? new Date(reset) : weekAgo;
 }
 
-async function autoPause(reason) {
+export async function autoPause(reason) {
   await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
   await setState('sender:guard_reset_at', new Date().toISOString());
   console.warn(`[sender] ${reason}`);
@@ -57,7 +58,8 @@ export async function complaintGuard(settings, now = new Date()) {
   const from = await countFrom(now);
   const row = await one(
     `SELECT (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS} AND created_at > $1) AS sent,
-            (SELECT COUNT(*) FROM suppressions WHERE reason IN ('unsubscribed', 'not_interested') AND created_at > $1) AS opt_outs`,
+            (SELECT COUNT(*) FROM suppressions WHERE reason IN ('unsubscribed', 'not_interested') AND created_at > $1)
+              + (SELECT COUNT(*) FROM messages WHERE direction = 'in' AND kind = 'complaint' AND created_at > $1) AS opt_outs`,
     [from],
   );
   const sent = Number(row.sent);

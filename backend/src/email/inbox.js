@@ -105,7 +105,7 @@ export async function processMessage(msg, ownEmail) {
   if (!cl && !lead) return null; // ordinary mail: not ours to read or store
 
   const own = ownReplyText(body);
-  const snippet = (['reply', 'negative', 'unsubscribe'].includes(result.kind) ? own : (msg.snippet || body)).replace(/\s+/g, ' ').slice(0, 400);
+  const snippet = (['reply', 'negative', 'unsubscribe', 'complaint'].includes(result.kind) ? own : (msg.snippet || body)).replace(/\s+/g, ' ').slice(0, 400);
   const recipient = (cl?.email || lead?.email || '').toLowerCase();
 
   await tx(async (db) => {
@@ -148,6 +148,22 @@ export async function processMessage(msg, ownEmail) {
       // Out of office: give them a few more days before the next follow-up.
       if (cl && cl.status === 'in_progress') {
         await db.query(`UPDATE campaign_leads SET next_send_at = GREATEST(next_send_at, NOW() + INTERVAL '4 days') WHERE id = $1`, [cl.id]);
+      }
+    } else if (result.kind === 'complaint') {
+      // "This is spam", "how did you get my email": never emailed again (like an opt-out), every
+      // sequence to them stops, and the complaint brakes count it (email/reputation.js).
+      if (lead) {
+        await db.query(`UPDATE leads SET status = 'unsubscribed', replied_at = COALESCE(replied_at, NOW()), updated_at = NOW() WHERE id = $1`, [lead.id]);
+      }
+      for (const address of new Set([recipient, String(fromEmail || '').toLowerCase()].filter((a) => a.includes('@')))) {
+        // eslint-disable-next-line no-await-in-loop
+        await db.query(
+          `UPDATE campaign_leads SET status = 'unsubscribed', error = 'Complained in a reply'
+           WHERE LOWER(email) = $1 AND status IN ('pending', 'in_progress', 'failed')`,
+          [address],
+        );
+        // eslint-disable-next-line no-await-in-loop
+        await addSuppression({ email: address, reason: 'complained', source: 'reply' }, db);
       }
     } else if (['reply', 'negative', 'unsubscribe'].includes(result.kind)) {
       if (lead) {

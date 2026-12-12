@@ -1,6 +1,7 @@
 // The sending loop. One email at a time, inside Sydney business hours (not on NSW public holidays or
 // over the Christmas break), under daily/hourly caps with a warm-up ramp, spaced out naturally, and
-// re-checked against suppressions and the reputation guards (guards.js) at send time.
+// re-checked against suppressions and the reputation guards (guards.js) and spam-rate brakes
+// (reputation.js) at send time.
 import { config } from '../config.js';
 import { pool, query, one, tx } from '../db.js';
 import {
@@ -17,6 +18,7 @@ import {
 import {
   bounceGuard, complaintGuard, domainAuth, blocklistGuard,
 } from './guards.js';
+import { carefulMode, googleSpamGuard, complaintReplyGuard } from './reputation.js';
 import { unsubscribeUrl } from './unsubscribe.js';
 import { isSuppressed, addSuppression } from './suppress.js';
 import { domainAcceptsMail } from './verify.js';
@@ -36,7 +38,7 @@ function todayStart(tz, now = new Date()) {
 export async function sendStats(settings, now = new Date()) {
   const tz = settings.sending.timezone;
   const start = todayStart(tz, now);
-  const [row, days] = await Promise.all([
+  const [row, days, careful] = await Promise.all([
     one(
       `SELECT
          COUNT(*) FILTER (WHERE created_at >= $1) AS sent_today,
@@ -50,6 +52,7 @@ export async function sendStats(settings, now = new Date()) {
        GROUP BY 1`,
       [start, tz],
     ),
+    carefulMode(settings, now),
   ]);
   const history = sendingHistory(days.rows, zonedParts(now, tz).dateKey);
   return {
@@ -61,8 +64,15 @@ export async function sendStats(settings, now = new Date()) {
     warmupRestarted: history.restarted,
     lastSentDate: history.lastSentDate,
     todayStart: start,
+    // Careful mode (reputation.js): half the day's limit, follow-ups wait, personal first emails only.
+    careful: { on: careful.on, reasons: careful.reasons },
   };
 }
+
+// In careful mode only first emails that carry the lead's own personal line go out.
+const PERSONAL_FIRST_EMAIL = `cl.next_step = 1 AND COALESCE(TRIM(l.personal_line), '') <> ''
+  AND EXISTS (SELECT 1 FROM campaign_steps s WHERE s.campaign_id = cl.campaign_id AND s.step_order = 1
+    AND STRPOS(LOWER(s.subject || ' ' || s.body_text || ' ' || s.body_html), 'personal_line') > 0)`;
 
 export async function senderStatus() {
   const settings = await getSettings({ fresh: true });
@@ -75,7 +85,15 @@ export async function senderStatus() {
   const configured = Math.min(DAILY_CEILING, Number(s.daily_cap) || 0);
   const warmCap = s.warmup_enabled ? Number(s.warmup_start_cap) + Number(s.warmup_increment) * stats.warmDays : Infinity;
   const ramp = rampLimit(s, stats.recentPeak);
-  const capReason = cap >= configured ? 'limit' : (warmCap <= ramp ? 'warmup' : 'ramp');
+  const usual = effectiveDailyCap(s, { ...stats, careful: null });
+  const capReason = cap < usual ? 'careful' : (usual >= configured ? 'limit' : (warmCap <= ramp ? 'warmup' : 'ramp'));
+  // In careful mode: how many due emails are waiting for it to lift.
+  const held = stats.careful.on ? await one(
+    `SELECT COUNT(*) FILTER (WHERE cl.next_step > 1)::int AS follow_ups,
+            COUNT(*) FILTER (WHERE NOT (${PERSONAL_FIRST_EMAIL}) AND cl.next_step = 1)::int AS first_emails
+     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
+     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()`,
+  ) : null;
   const [auth, blocklist] = await Promise.all([getState('sender:domain_auth'), getState('sender:blocklist')]);
   const due = await one(
     `SELECT COUNT(*) AS n FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
@@ -96,6 +114,7 @@ export async function senderStatus() {
     dayOff: win.dayOff,
     sentToday: stats.sentToday,
     dailyCap: cap,
+    usualDailyCap: usual,
     configuredDailyCap: configured,
     dailyCapReason: capReason,
     recentPeak: stats.recentPeak,
@@ -111,6 +130,9 @@ export async function senderStatus() {
     authHold: auth?.domain === config.sender.domain ? auth.hold || null : null,
     blocklist: blocklist?.domain === config.sender.domain
       ? { status: blocklist.status, detail: blocklist.detail, checkedAt: blocklist.checkedAt, via: blocklist.via } : null,
+    careful: stats.careful.on
+      ? { on: true, reasons: stats.careful.reasons, heldFollowUps: held.follow_ups, heldFirstEmails: held.first_emails }
+      : { on: false, reasons: [] },
   };
 }
 
@@ -135,7 +157,7 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
   const box = mailbox || await getMailbox();
   const sender = senderIdentity(settings, box);
   const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html' || step.builder)
-    ? unsubscribeUrl(config.publicBaseUrl, to, campaignLeadId) : null;
+    ? unsubscribeUrl(config.unsubscribeBaseUrl, to, campaignLeadId) : null;
   const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
   const lint = lintEmail({
     subject: rendered.subject,
@@ -201,11 +223,12 @@ async function handleSendError(item, err, settings, mailbox) {
   await setItem(item.id, { status: 'failed', attempts, error: err.message });
 }
 
-async function pickNext(settings, stats, { holdFollowUps = false } = {}) {
+async function pickNext(settings, stats, { holdFollowUps = false, careful = false } = {}) {
   const { rows } = await query(
     `SELECT cl.*, c.name AS campaign_name, c.format, c.stop_on_reply, c.quote_previous, c.branding, c.daily_limit
-     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
+     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
      WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()
+       ${careful ? `AND ${PERSONAL_FIRST_EMAIL}` : ''}
      ORDER BY (cl.next_step > 1) DESC, cl.next_send_at ASC, cl.id ASC
      LIMIT 200`,
   );
@@ -341,8 +364,12 @@ export async function senderTick({ now = new Date() } = {}) {
     if (stats.sentLastHour >= settings.sending.hourly_cap) return 'hourly_cap';
     if (await bounceGuard(settings, now)) return 'bounce_pause';
     if (await complaintGuard(settings, now)) return 'complaint_pause';
+    if (await complaintReplyGuard(now)) return 'complaint_reply_pause';
+    if (await googleSpamGuard(now)) return 'spam_rate_pause';
 
-    const item = await pickNext(settings, stats, { holdFollowUps: !inboxFresh(mailbox, now) });
+    // Careful mode: follow-ups wait, and first emails go only where the email carries a personal line.
+    const careful = Boolean(stats.careful?.on);
+    const item = await pickNext(settings, stats, { holdFollowUps: careful || !inboxFresh(mailbox, now), careful });
     if (!item) return 'idle';
     // DNS checks, only when an email is about to go (each is cached for hours).
     if ((await domainAuth({ settings, now })).hold) return 'auth_hold';

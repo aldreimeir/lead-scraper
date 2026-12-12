@@ -38,10 +38,13 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   dark panel and black on the light one, and red, green, gold and blue are kept for status. Don't bring back
   RawLeads' orange. Don't commit the Braun Linear font files: the font is licensed to Braun only and this
   repository is public.
-  Nav: Overview, Find, Leads, Outreach, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow RawLeads'
-  Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
+  Nav: Overview, Find, Leads, Outreach, Reputation, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
+  RawLeads' Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
+  `pages/Reputation.jsx` charts Google Postmaster Tools' spam rate (`src/email/postmaster.js` reads it, with the same
+  Google OAuth client as Gmail) and shows the brakes from `src/email/reputation.js`; `components/ReputationAlert.jsx`
+  is the warning pop-up on every other page.
 - Tests: `backend/test/unit.test.js` (no database) and `backend/test/integration.test.js` (fakes Google's
-  OAuth and Gmail APIs, plus a local SMTP and IMAP server from `test/helpers/mockMail.js`).
+  OAuth, Gmail and Postmaster Tools APIs, plus a local SMTP and IMAP server from `test/helpers/mockMail.js`).
 
 ## Things to keep true
 
@@ -58,6 +61,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   a day never sends more than 100, or much more than the busiest recent day; the warm-up restarts after 2 weeks
   off; NSW public holidays and the Christmas break are days off; two soft bounces stop an address; and the
   Reply-To stays on humanstudios.co.
+- Keep the spam rate under Google's 0.1% (`src/email/reputation.js`): careful mode (half the day's limit, follow-ups
+  wait, only first emails with the lead's own personal line) from Google's spam rate at 0.05% or one reply calling
+  an email spam; sending pauses at 0.08% or a second such reply; replies calling an email spam stop that address;
+  and Gmail's one-click Unsubscribe headers are always on.
 - Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

@@ -4,6 +4,7 @@ import { useApi } from '../hooks.js';
 import { useOptions } from '../options.js';
 import { PageHeader, senderSummary } from '../components/Layout.jsx';
 import JobConsole from '../components/JobConsole.jsx';
+import { dayLabel, fmtRate } from '../components/SpamRateChart.jsx';
 import {
   Button, Card, Empty, ErrorNote, Led, Loading, Progress, Stat, Status, StatusBadge, useAction,
 } from '../components/ui.jsx';
@@ -52,6 +53,7 @@ function SetupChecklist({ dash, settings, dns }) {
 
 /** The warm-up readout: which ramp sets today's limit. */
 function warmupText(s) {
+  if (s.dailyCapReason === 'careful') return `Careful mode · cap ${s.dailyCap} (usually ${s.usualDailyCap})`;
   if (s.dailyCapReason === 'ramp') return `Rising gradually · cap ${s.dailyCap}`;
   if (!s.warmupEnabled) return 'Off';
   return `Day ${s.warmupDay}${s.warmupRestarted ? ' (restarted)' : ''} · cap ${s.dailyCap}`;
@@ -79,6 +81,9 @@ function SendingCard({ sender, onChange }) {
       {!sender.paused && sender.authHold && (
         <p className="mt-2 text-[12.5px] leading-relaxed text-caution">{sender.authHold.reason} <Link to="/outreach/settings" className="link">Open Outreach → Settings</Link></p>
       )}
+      {!sender.paused && sender.careful?.on && (
+        <p className="mt-2 text-[12.5px] leading-relaxed text-caution">Careful mode: half the usual emails, follow-ups wait, and only personal first emails go out. <Link to="/reputation" className="link">Why</Link></p>
+      )}
       {sender.dayOff && <p className="sub mt-2">No emails today: {sender.dayOff}.</p>}
       {!sender.connected && <p className="sub mt-2">Connect hello@humanstudios.co to start sending. <Link to="/outreach/settings" className="link">Connect Gmail →</Link></p>}
       <div className="mt-5">
@@ -98,6 +103,32 @@ function SendingCard({ sender, onChange }) {
         <Link to="/outreach/history" className="link">Queue &amp; history →</Link>
         <Link to="/settings/sending" className="link">Sending settings →</Link>
       </div>
+    </Card>
+  );
+}
+
+const SPAM_TONE = { ok: 'done', watch: 'warn', near: 'err', over: 'err', critical: 'err', none: 'idle' };
+const SPAM_LABEL = { ok: 'Healthy', watch: 'Rising', near: 'Close to 0.1%', over: 'Over 0.1%', critical: 'Over 0.3%', none: 'No number yet' };
+
+/** Google's spam rate for the domain (Postmaster Tools) and whether careful mode is on. */
+function ReputationCard({ rep }) {
+  if (!rep) return null;
+  const latest = rep.latest;
+  const level = latest?.level || 'none';
+  return (
+    <Card eyebrow="Reputation" title="Gmail spam rate" actions={<Link to="/reputation" className="kbtn">Open</Link>}>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <div className="stat-n cream">{latest ? fmtRate(latest.spam) : '–'}</div>
+          <div className="sub mt-2">
+            {latest ? `Google’s latest day: ${dayLabel(latest.date)}` : rep.postmasterConnected ? 'No number from Google yet' : 'Postmaster Tools isn’t connected'}
+          </div>
+        </div>
+        <Status tone={SPAM_TONE[level]}>{SPAM_LABEL[level]}</Status>
+      </div>
+      {rep.careful.on && <p className="mt-3 text-[12.5px] leading-relaxed text-caution">Careful mode: {rep.careful.reasons[0]?.text}</p>}
+      <p className="sub mt-3">Keep it under 0.1%. Sending slows down at 0.05% and pauses at 0.08%.</p>
+      {!rep.postmasterConnected && <Link to="/reputation" className="link mt-2 inline-block text-[12.5px]">Connect Postmaster Tools →</Link>}
     </Card>
   );
 }
@@ -207,6 +238,7 @@ export default function Dashboard() {
         <div className="min-w-0 space-y-6">
           <ReadyCard dash={dash} />
           <SendingCard sender={dash.sender} onChange={async () => { await reload({ quiet: true }); refreshNav?.(); }} />
+          <ReputationCard rep={dash.reputation} />
           <Card eyebrow="Your leads" title="By sector">
             {dash.leads.byVertical.length ? (
               <ul className="space-y-3.5">

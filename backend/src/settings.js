@@ -121,6 +121,8 @@ function badRequest(message) {
 function enforceRules(s) {
   s.compliance.include_opt_out = true;
   s.compliance.skip_no_solicit = true;
+  // Gmail's own Unsubscribe button turns would-be spam reports into unsubscribes. Always on.
+  s.compliance.list_unsubscribe_header = true;
   for (const [path, [lo, hi]] of Object.entries(LIMITS)) {
     const [section, key] = path.split('.');
     const v = Number(s[section]?.[key]);
@@ -145,6 +147,8 @@ function clampPatch(section, patch) {
     if ('include_opt_out' in out) out.include_opt_out = true;
     // A published "no unsolicited email" notice means no consent: those leads are never emailed.
     if ('skip_no_solicit' in out) out.skip_no_solicit = true;
+    // One-click unsubscribe keeps spam reports down: people unsubscribe instead of reporting.
+    if ('list_unsubscribe_header' in out) out.list_unsubscribe_header = true;
     if ('opt_out_text' in out) {
       const t = String(out.opt_out_text || '').trim().slice(0, 300);
       out.opt_out_text = /unsubscribe|opt[ -]?out|remove|stop/i.test(t) ? t : DEFAULT_SETTINGS.compliance.opt_out_text;

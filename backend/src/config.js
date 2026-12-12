@@ -23,6 +23,10 @@ export const config = {
   // Public URL of this deployment, e.g. https://outreach.humanstudios.co
   // Used for the Google OAuth redirect URI and one-click unsubscribe links.
   publicBaseUrl: trimSlash(process.env.PUBLIC_BASE_URL),
+  // Unsubscribe links fall back to the address Railway gives the service, so every email keeps Gmail's
+  // one-click Unsubscribe button (people who can unsubscribe don't press "Report spam").
+  unsubscribeBaseUrl: trimSlash(process.env.PUBLIC_BASE_URL)
+    || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${trimSlash(process.env.RAILWAY_PUBLIC_DOMAIN.replace(/^https?:\/\//, ''))}` : ''),
 
   // Where the app is hosted. Railway sets these on every deployment; it blocks outgoing email
   // ports (SMTP) on its Free, Trial and Hobby plans, which the email setup explains.
@@ -44,6 +48,7 @@ export const config = {
     tokenUrl: process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token',
     authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
     revokeUrl: process.env.GOOGLE_REVOKE_URL || 'https://oauth2.googleapis.com/revoke',
+    postmasterBase: trimSlash(process.env.POSTMASTER_API_BASE) || 'https://gmailpostmastertools.googleapis.com',
     placesApiKey: process.env.GOOGLE_MAPS_API_KEY || process.env.GOOGLE_PLACES_API_KEY || '',
     placesBase: trimSlash(process.env.PLACES_API_BASE) || 'https://places.googleapis.com',
   },
@@ -81,6 +86,7 @@ export const config = {
     disabled: process.env.DISABLE_WORKERS === 'true',
     senderTickMs: num(process.env.SENDER_TICK_MS, 20000),
     inboxSyncMs: num(process.env.INBOX_SYNC_MS, 180000),
+    postmasterSyncMs: num(process.env.POSTMASTER_SYNC_MS, 6 * 3600 * 1000), // Google updates once a day
   },
 };
 

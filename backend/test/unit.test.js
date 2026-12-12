@@ -25,6 +25,8 @@ const unsub = await import('../src/email/unsubscribe.js');
 const { DEFAULT_SETTINGS, onSenderDomain, validMonthDay } = await import('../src/settings.js');
 const dnsCheck = await import('../src/email/dns.js');
 const guards = await import('../src/email/guards.js');
+const reputation = await import('../src/email/reputation.js');
+const postmaster = await import('../src/email/postmaster.js');
 const placesMap = await import('../src/scraper/places-map.js');
 const overture = await import('../src/scraper/sources/overture.js');
 const cacheRules = await import('../src/scraper/cache-rules.js');
@@ -993,5 +995,93 @@ describe('lead finder queue and repeat searches', () => {
     const q = buildOverpassQuery([['shop', 'clothes']], sydney.GREATER_SYDNEY_BBOX);
     assert.match(q, /nwr\["shop"="clothes"\]\["name"\]\[~"\^\(website\|contact:website\|url\)\$"~"\."\]\(-34\.12,150\.6,-33\.55,151\.35\);/);
     assert.match(q, /out center tags 3000;/);
+  });
+});
+
+describe('spam-rate brakes and Google Postmaster Tools', () => {
+  const kind = (text) => classifyIncoming({ from: 'Sarah <sarah@brand.com>', subject: 'Re: A thought for Brand', text }).kind;
+
+  it('spots replies that call the email spam', () => {
+    for (const text of [
+      'This is spam.',
+      'How did you get my email address?',
+      'Who gave you my details?',
+      'I never signed up for this.',
+      'Stop spamming us please.',
+      'I have reported this as spam.',
+      'We will report you to the ACMA.',
+      'This is unsolicited marketing and breaches the Spam Act.',
+    ]) assert.equal(kind(text), 'complaint', text);
+  });
+
+  it('leaves ordinary mentions of spam folders alone', () => {
+    assert.equal(kind('Found this in my spam folder, but yes, let’s talk next week.'), 'reply');
+    assert.equal(kind('Not spam at all, I’m just busy. Call me Monday?'), 'reply');
+    assert.equal(kind('Please unsubscribe me.'), 'unsubscribe');
+    assert.equal(kind('Thanks, but we’re not interested.'), 'negative');
+  });
+
+  it('reads the levels: careful at 0.05%, pause at 0.08%, Google’s lines at 0.1% and 0.3%', () => {
+    assert.equal(reputation.spamLevel(null), 'none');
+    assert.equal(reputation.spamLevel(0.0004), 'ok');
+    assert.equal(reputation.spamLevel(0.0005), 'watch');
+    assert.equal(reputation.spamLevel(0.0008), 'near');
+    assert.equal(reputation.spamLevel(0.001), 'over');
+    assert.equal(reputation.spamLevel(0.003), 'critical');
+    assert.equal(reputation.formatRate(0.0008), '0.08%');
+    assert.equal(reputation.formatRate(0.001), '0.1%');
+    assert.equal(reputation.formatRate(0.025), '2.5%');
+    assert.equal(reputation.formatRate(0.05), '5%');
+    assert.equal(reputation.formatRate(0), '0%');
+  });
+
+  it('acts on Google’s last week of numbers only, and finds the worst day in it', () => {
+    const now = new Date('2026-12-12T00:00:00Z');
+    const rows = [
+      { date: '2026-11-20', spam: 0.002 }, // too old to count
+      { date: '2026-12-05', spam: 0.0006 },
+      { date: '2026-12-09', spam: null },
+      { date: '2026-12-10', spam: 0.0001 },
+    ];
+    const g = reputation.googleSignal(rows, now);
+    assert.equal(g.current.date, '2026-12-10');
+    assert.equal(g.worst.date, '2026-12-05');
+    assert.equal(g.careful, true);
+    assert.equal(g.level, 'ok');
+    const stale = reputation.googleSignal([{ date: '2026-11-20', spam: 0.002 }], now);
+    assert.equal(stale.current, null);
+    assert.equal(stale.careful, false);
+    assert.equal(stale.latest.date, '2026-11-20');
+  });
+
+  it('halves the day’s limit in careful mode', () => {
+    const s = { ...DEFAULT_SETTINGS.sending, warmup_enabled: false, daily_cap: 40 };
+    assert.equal(policy.effectiveDailyCap(s, { warmDays: 30, recentPeak: 40 }), 40);
+    assert.equal(policy.effectiveDailyCap(s, { warmDays: 30, recentPeak: 40, careful: { on: true } }), 20);
+    assert.equal(policy.effectiveDailyCap({ ...s, daily_cap: 1 }, { warmDays: 30, recentPeak: 40, careful: { on: true } }), 1, 'never below one');
+  });
+
+  it('reads Google’s rates as fractions or percentages', () => {
+    const fraction = postmaster.normaliseRates([{ date: '2026-12-10', spam: 0.0006, spf: 1, dkim: 0.99 }]);
+    assert.equal(fraction.scale, 'fraction');
+    assert.equal(fraction.rows[0].spam, 0.0006);
+    const percent = postmaster.normaliseRates([{ date: '2026-12-10', spam: 0.06, spf: 100, dkim: 99 }]);
+    assert.equal(percent.scale, 'percent');
+    assert.ok(Math.abs(percent.rows[0].spam - 0.0006) < 1e-12);
+    assert.equal(percent.rows[0].date, '2026-12-10');
+    assert.equal(postmaster.numberValue({ intValue: '3' }), 3);
+    assert.equal(postmaster.numberValue({ doubleValue: 0.5 }), 0.5);
+    assert.equal(postmaster.numberValue(null), null);
+  });
+
+  it('turns Google’s errors into ones the owner can act on', () => {
+    assert.equal(postmaster.readPostmasterError(401, {}).kind, 'reconnect');
+    assert.equal(postmaster.readPostmasterError(403, { error: { status: 'PERMISSION_DENIED', message: 'Gmail Postmaster Tools API has not been used in project 123 before or it is disabled.' } }).kind, 'api_disabled');
+    const noAccess = postmaster.readPostmasterError(403, { error: { status: 'PERMISSION_DENIED', message: 'The caller does not have permission' } }, 'humanstudios.co');
+    assert.equal(noAccess.kind, 'no_access');
+    assert.match(noAccess.message, /humanstudios\.co/);
+    assert.equal(postmaster.readPostmasterError(429, {}).kind, 'rate_limited');
+    assert.equal(postmaster.emailFromIdToken(`e30.${Buffer.from(JSON.stringify({ email: 'Hello@HumanStudios.co' })).toString('base64url')}.x`), 'hello@humanstudios.co');
+    assert.equal(postmaster.emailFromIdToken('nonsense'), null);
   });
 });

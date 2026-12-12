@@ -13,6 +13,7 @@ import campaignRoutes from './routes/campaigns.js';
 import gmailRoutes, { gmailPublic } from './routes/gmail.js';
 import settingsRoutes from './routes/settings.js';
 import outreachRoutes from './routes/outreach.js';
+import reputationRoutes from './routes/reputation.js';
 import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email/unsubscribe.js';
 import { getSettings } from './settings.js';
 import { getMailbox } from './email/mailbox.js';
@@ -20,6 +21,8 @@ import { startJobRunner, stopJobRunner } from './jobs/runner.js';
 import { warmDirectory } from './scraper/directory.js';
 import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
+import { startPostmasterSync, stopPostmasterSync } from './email/postmaster.js';
+import { googleSpamGuard } from './email/reputation.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distDir = process.env.FRONTEND_DIST || path.resolve(here, '../../frontend/dist');
@@ -90,6 +93,7 @@ export function createApp() {
   app.use('/api', gmailRoutes);
   app.use('/api', settingsRoutes);
   app.use('/api', outreachRoutes);
+  app.use('/api', reputationRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
 
   // ---- Frontend (built React app) with SPA fallback
@@ -135,7 +139,7 @@ function checkConfig() {
   if (!config.auth.password) warnings.push('AUTH_PASSWORD is not set: nobody can log in.');
   if (!process.env.SESSION_SECRET) warnings.push('SESSION_SECRET is not set: sessions and links reset on every restart.');
   if (!process.env.ENCRYPTION_KEY) warnings.push('ENCRYPTION_KEY is not set: the Gmail connection will be lost on restart.');
-  if (!config.publicBaseUrl) warnings.push('PUBLIC_BASE_URL is not set: one-click unsubscribe links are disabled until it is.');
+  if (!config.unsubscribeBaseUrl) warnings.push('PUBLIC_BASE_URL is not set: one-click unsubscribe links are disabled until it is.');
   for (const w of warnings) console.warn(`[config] ${w}`);
 }
 
@@ -156,6 +160,8 @@ if (isMain) {
       warmDirectory();
       startSender();
       startInboxSync();
+      // Google's spam rate for the domain, a few times a day; a high number pauses sending straight away.
+      startPostmasterSync({ afterSync: () => googleSpamGuard() });
     }
   });
   const shutdown = () => {
@@ -163,6 +169,7 @@ if (isMain) {
     stopJobRunner();
     stopSender();
     stopInboxSync();
+    stopPostmasterSync();
     server.close(() => pool.end().finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 10000).unref();
   };

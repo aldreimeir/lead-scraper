@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS messages (
   lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL,
   step_order INTEGER,
   direction TEXT NOT NULL DEFAULT 'out', -- out | in
-  kind TEXT NOT NULL DEFAULT 'campaign', -- campaign | direct | test | reply | negative | unsubscribe | bounce | soft_bounce | auto_reply
+  kind TEXT NOT NULL DEFAULT 'campaign', -- campaign | direct | test | reply | negative | unsubscribe | complaint | bounce | soft_bounce | auto_reply
   to_email TEXT,
   from_email TEXT,
   subject TEXT,
@@ -301,3 +301,18 @@ BEGIN
     INSERT INTO settings (key, value) VALUES ('state:migration:directory_source', 'true'::jsonb);
   END IF;
 END $$;
+
+-- Google Postmaster Tools: Gmail's own daily numbers for the sending domain, read with the owner's
+-- permission. Rates are fractions (0.001 = 0.1%); a day Google has no numbers for has no row.
+CREATE TABLE IF NOT EXISTS postmaster_stats (
+  domain TEXT NOT NULL,
+  date DATE NOT NULL,
+  spam_rate DOUBLE PRECISION,
+  spf_rate DOUBLE PRECISION,
+  dkim_rate DOUBLE PRECISION,
+  dmarc_rate DOUBLE PRECISION,
+  delivery_error_rate DOUBLE PRECISION,
+  fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (domain, date)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_in_kind ON messages(kind, created_at) WHERE direction = 'in';

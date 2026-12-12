@@ -197,9 +197,10 @@ export function sendingHistory(days, todayKey) {
 }
 
 /**
- * Today's limit. history: { warmDays, recentPeak } from sendingHistory (a bare number is read as
- * warmDays with no recent-volume limit). Returns the smallest of: the daily limit (never above 100),
- * the warm-up ramp, about 20% above the busiest recent day, and the campaign's own limit.
+ * Today's limit. history: { warmDays, recentPeak, careful } from sendingHistory and careful mode (a bare
+ * number is read as warmDays with no recent-volume limit). Returns the smallest of: the daily limit
+ * (never above 100), the warm-up ramp, about 20% above the busiest recent day, and the campaign's own
+ * limit; halved while careful mode is on.
  */
 export function effectiveDailyCap(s, history = {}, campaignLimit = null) {
   const h = typeof history === 'number' ? { warmDays: history, recentPeak: null } : (history || {});
@@ -209,6 +210,8 @@ export function effectiveDailyCap(s, history = {}, campaignLimit = null) {
   if (s.warmup_enabled) cap = Math.min(cap, start + step * Math.max(0, Number(h.warmDays) || 0));
   if (h.recentPeak != null) cap = Math.min(cap, rampLimit(s, h.recentPeak));
   if (campaignLimit) cap = Math.min(cap, campaignLimit);
+  // Careful mode (reputation.js): half the usual number while the spam-rate signs are up.
+  if (h.careful?.on && cap > 0) cap = Math.max(1, Math.floor(cap / 2));
   return Math.max(0, Math.floor(cap));
 }
 

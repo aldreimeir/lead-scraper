@@ -13,9 +13,44 @@ import { refreshDomainAuth, blocklistStatus } from '../email/guards.js';
 import { buildMime, makeMessageId } from '../email/mime.js';
 import { senderStatus, senderIdentity } from '../email/sender.js';
 import { syncInbox } from '../email/inbox.js';
+import { completePostmasterConnection, syncPostmaster } from '../email/postmaster.js';
+import { sleep } from '../utils/pool.js';
 
 const OAUTH_COOKIE = 'hs_oauth';
-const redirectUriFor = (req) => `${publicBaseUrl(req)}/api/gmail/oauth/callback`;
+export const redirectUriFor = (req) => `${publicBaseUrl(req)}/api/gmail/oauth/callback`;
+
+/**
+ * Starts a Google sign-in: a short-lived cookie plus a signed state that names what it's for
+ * ('gmail' connects hello@, 'postmaster' reads Postmaster Tools). Both come back to the same callback,
+ * so Google Cloud needs only the one redirect URI.
+ */
+export function startGoogleSignIn(req, res, purpose = 'gmail') {
+  const nonce = randomId(18);
+  res.cookie(OAUTH_COOKIE, nonce, {
+    httpOnly: true, sameSite: 'lax', secure: config.isProd, maxAge: 15 * 60 * 1000, path: '/api/gmail',
+  });
+  return { state: makeToken({ n: nonce, p: purpose }, 'gmail_oauth', 15 * 60), redirectUri: redirectUriFor(req) };
+}
+
+/** Postmaster Tools sign-in: back to the Reputation page with the outcome. */
+async function postmasterCallback(req, res) {
+  const back = (params) => res.redirect(`/reputation?${new URLSearchParams(params)}`);
+  if (req.query.error) {
+    const msg = req.query.error === 'access_denied'
+      ? 'Google sign-in was cancelled, or this Google account isn’t allowed to use the app (it has to be a humanstudios.co account while the consent screen is “Internal”).'
+      : `Google returned: ${req.query.error}`;
+    return back({ postmaster: 'error', message: msg });
+  }
+  try {
+    const tokens = await exchangeCode(String(req.query.code || ''), redirectUriFor(req));
+    const account = await completePostmasterConnection(tokens);
+    // Fetch Google's numbers straight away (without keeping the browser waiting long).
+    await Promise.race([syncPostmaster(), sleep(8000)]);
+    return back({ postmaster: 'connected', email: account.email || '' });
+  } catch (err) {
+    return back({ postmaster: 'error', message: err.message });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Public: Google redirects the browser here after consent. Protected by a signed
@@ -31,6 +66,7 @@ gmailPublic.get('/gmail/oauth/callback', async (req, res) => {
   if (!state?.n || !nonce || state.n !== nonce) {
     return back({ gmail: 'error', message: 'The sign-in link expired or was opened in another browser. Click “Connect Gmail” again.' });
   }
+  if (state.p === 'postmaster') return postmasterCallback(req, res);
   if (req.query.error) {
     const msg = req.query.error === 'access_denied'
       ? 'Google sign-in was cancelled, or this Google account isn’t allowed to use the app (check the consent screen is set to “Internal”).'
@@ -99,12 +135,8 @@ r.delete('/gmail/client', async (_req, res) => {
 r.post('/gmail/connect', async (req, res) => {
   const client = await getOAuthClient();
   if (!client) return res.status(400).json({ message: 'Add the OAuth Client ID and secret first (step 5).' });
-  const nonce = randomId(18);
-  res.cookie(OAUTH_COOKIE, nonce, {
-    httpOnly: true, sameSite: 'lax', secure: config.isProd, maxAge: 15 * 60 * 1000, path: '/api/gmail',
-  });
-  const state = makeToken({ n: nonce }, 'gmail_oauth', 15 * 60);
-  res.json({ url: authUrl({ clientId: client.clientId, redirectUri: redirectUriFor(req), state }) });
+  const { state, redirectUri } = startGoogleSignIn(req, res, 'gmail');
+  res.json({ url: authUrl({ clientId: client.clientId, redirectUri, state }) });
 });
 
 r.post('/gmail/disconnect', async (_req, res) => {

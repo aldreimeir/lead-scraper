@@ -32,6 +32,7 @@ function senderLine(s) {
   if (s.dayOff) return `No emails today: ${s.dayOff}${s.nextWindowOpen ? `; next ${fmtWhen(s.nextWindowOpen)}` : ''}`;
   if (!s.windowOpen) return `Outside sending hours${s.nextWindowOpen ? `; next ${fmtWhen(s.nextWindowOpen)}` : ''}`;
   if (s.sentToday >= s.dailyCap) return 'Today’s limit reached; continues tomorrow';
+  if (s.careful?.on) return 'Careful mode: half the usual emails, follow-ups wait, personal first emails only (see Reputation)';
   if (s.dueNow > 0) return 'Sending';
   return 'Ready';
 }

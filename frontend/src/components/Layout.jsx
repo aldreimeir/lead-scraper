@@ -3,7 +3,8 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { get, post } from '../api.js';
 import { usePoll } from '../hooks.js';
 import { cx, ThemeSwitch } from './ui.jsx';
-import { IconChart, IconSearch, IconUsers, IconSend, IconSettings, IconLogout } from './Icons.jsx';
+import { IconChart, IconSearch, IconUsers, IconSend, IconShield, IconSettings, IconLogout } from './Icons.jsx';
+import ReputationAlert from './ReputationAlert.jsx';
 
 // The instrument's key row: word keys on desktop, icons on small screens, settings is always a gear.
 const NAV = [
@@ -11,6 +12,7 @@ const NAV = [
   { to: '/find', label: 'Find', icon: IconSearch, badge: 'job' },
   { to: '/leads', label: 'Leads', icon: IconUsers },
   { to: '/outreach', label: 'Outreach', icon: IconSend }, // RawLeads' paper plane
+  { to: '/reputation', label: 'Reputation', icon: IconShield, badge: 'reputation' },
   { to: '/settings', label: 'Settings', icon: IconSettings, settings: true },
 ];
 
@@ -24,6 +26,7 @@ export function senderSummary(s) {
   if (s.dayOff) return { tone: 'idle', text: 'No sending today' };
   if (!s.windowOpen) return { tone: 'idle', text: 'Outside sending hours' };
   if (s.sentToday >= s.dailyCap) return { tone: 'idle', text: 'Daily limit reached' };
+  if (s.careful?.on) return { tone: 'warn', text: 'Careful mode' };
   if (s.dueNow > 0) return { tone: 'run', text: 'Sending' };
   return { tone: 'done', text: 'Ready to send' };
 }
@@ -68,6 +71,7 @@ export default function Layout({ user, onLogout }) {
                   <span className="lbl">{item.label}</span>
                   <span className="ico"><item.icon /></span>
                   {item.badge === 'job' && nav?.activeJob && <span className="key-led" aria-label="Search running" />}
+                  {item.badge === 'reputation' && nav?.sender?.careful?.on && <span className="key-led warn" aria-label="Careful mode is on" />}
                 </NavLink>
               );
             })}
@@ -84,6 +88,7 @@ export default function Layout({ user, onLogout }) {
           <main className="main tab-view" key={location.pathname.split('/')[1]}>
             <Outlet context={{ nav, refreshNav: refresh, scrollToId }} />
           </main>
+          <ReputationAlert alert={nav?.reputationAlert} onDone={refresh} />
         </div>
       </div>
     </div>
