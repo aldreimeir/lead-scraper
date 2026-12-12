@@ -28,7 +28,7 @@ export default function ReputationAlert({ alert, onDone }) {
       open
       onClose={dismiss}
       title={alert.title}
-      subtitle="Spam-rate warning for hello@humanstudios.co"
+      subtitle={alert.sender ? `Spam-rate warning for ${alert.sender}` : 'Spam-rate warning'}
       footer={(
         <>
           <Button onClick={dismiss}>Dismiss</Button>

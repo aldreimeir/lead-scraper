@@ -207,7 +207,7 @@ export async function reputationAlert(settings, now = new Date(), state = null) 
     };
   }
   if (!alert) return null;
-  return { ...alert, careful: s.on, paused, dismissed: (await getState(DISMISSED_KEY)) === alert.key };
+  return { ...alert, sender: config.sender.expectedEmail, careful: s.on, paused, dismissed: (await getState(DISMISSED_KEY)) === alert.key };
 }
 
 /** The Overview's spam-rate card. */
