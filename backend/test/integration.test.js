@@ -78,6 +78,9 @@ before(async () => {
   // The sender checks humanstudios.co's real DNS (SPF, DKIM, Spamhaus) before sending. Start from a
   // recent passing check so the tests don't depend on the live records; the guard test sets others.
   await passingDnsChecks();
+  // The nightly search is on by default, and starts whenever the job runner starts between 1:30am and 7am
+  // Sydney time. It's off for these tests, so they don't depend on the time they run; its own test turns it on.
+  await mods.settings.updateSettings({ nightly: { enabled: false } });
   const app = createApp();
   server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   base = `http://127.0.0.1:${server.address().port}`;
@@ -1254,6 +1257,7 @@ test('a nightly search runs on the server every night with the latest search’s
   await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
   await db.query('DELETE FROM scrape_jobs'); // leads keep their place; earlier tests' searches would muddle "the latest"
   await db.query(`DELETE FROM settings WHERE key IN ('nightly', 'state:nightly')`);
+  await mods.settings.getSettings({ fresh: true }); // back to the defaults: on
   const held = { waiting: [] };
   held.server = http.createServer((_req, res) => { held.waiting.push(res); });
   await new Promise((resolve) => { held.server.listen(0, '127.0.0.1', resolve); });
@@ -1302,7 +1306,7 @@ test('a nightly search runs on the server every night with the latest search’s
     assert.deepEqual(tonight.seed_urls, []);
     assert.deepEqual(tonight.sources, ['osm']);
     assert.equal(tonight.parent_id, null);
-    assert.match(tonight.log[0].msg, /^Nightly search, with the same settings as your search from \w{3} \d+ \w{3}, \d+:\d\d[ap]m\. It stops at 7:00am/);
+    assert.match(tonight.log[0].msg, /^Nightly search, with the same settings as your search from \w{3} \d+ \w{3}, \d+:\d\d[ap]m but no limit on the number of leads: it keeps going until 7:00am/);
 
     // 4. Once a night, however often it's checked, and by however many servers at once.
     const later = await Promise.all([1, 2, 3].map(() => runner.fireNightly({ now: new Date('2026-12-13T18:00:00Z'), start: false })));
@@ -1357,12 +1361,35 @@ test('a nightly search runs on the server every night with the latest search’s
     assert.ok(Date.now() - t0 < 15000, 'it stopped at the end of the night');
     const stopped = await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [running.id]);
     assert.match(stopped.stage, /^Stopped at \d+:\d\d[ap]m — 0 new leads \(end of the night\)$/);
+    assert.ok(stopped.log.some((l) => /— as many leads as it can find until \d+:\d\d[ap]m$/.test(l.msg)), 'its number of leads doesn’t stop it');
     assert.ok(stopped.log.some((l) => /^Stopped at \d+:\d\d[ap]m, the end of the night\. Tomorrow night’s search carries on/.test(l.msg)), JSON.stringify(stopped.log));
     assert.ok(held.waiting.length > 0, 'it was waiting on a website when the night ended');
+
+    // 8. Nightly searches used to stop at their number of leads. One that did tonight starts again,
+    //    once, after the update that lets them keep going until the end of the night.
+    const { migrateSettings, getState, setState } = mods.settings;
+    const rerunMigration = async () => {
+      await setState('settings_migrations', (await getState('settings_migrations', [])).filter((id) => id !== '2026-12-nightly-until-end'));
+      await migrateSettings();
+    };
+    const early = await db.one(
+      `INSERT INTO scrape_jobs (verticals, target_count, qualified, status, origin, deadline_at)
+       VALUES ('{fashion}', 50, 10, 'done', 'nightly', NOW() + INTERVAL '4 hours') RETURNING id`,
+    );
+    await setState('nightly', { key: 'tonight', job_id: early.id });
+    await rerunMigration();
+    assert.equal((await getState('nightly', null))?.key, 'tonight', 'it ran out of places: nothing more to find tonight');
+    await db.query('UPDATE scrape_jobs SET qualified = 50 WHERE id = $1', [early.id]);
+    await rerunMigration();
+    assert.equal(await getState('nightly', null), null, 'it stopped at its 50 leads: tonight’s search starts again');
+    await setState('nightly', { key: 'tonight', job_id: early.id });
+    await migrateSettings();
+    assert.equal((await getState('nightly', null))?.key, 'tonight', 'only once');
   } finally {
     for (const res of held.waiting.splice(0)) res.destroy();
     held.server.closeAllConnections?.();
     await new Promise((resolve) => { held.server.close(() => resolve()); });
     await db.query(`DELETE FROM settings WHERE key IN ('nightly', 'state:nightly')`);
+    await mods.settings.updateSettings({ nightly: { enabled: false } });
   }
 });

@@ -3,7 +3,7 @@ import { post } from '../api.js';
 import { useApi } from '../hooks.js';
 import { useOptions } from '../options.js';
 import { PageHeader, senderSummary } from '../components/Layout.jsx';
-import JobConsole from '../components/JobConsole.jsx';
+import JobConsole, { jobProgress, leadsAfter } from '../components/JobConsole.jsx';
 import { dayLabel, fmtRate } from '../components/SpamRateChart.jsx';
 import {
   Button, Card, Empty, ErrorNote, Led, Loading, Progress, Stat, Status, StatusBadge, useAction,
@@ -223,8 +223,8 @@ export default function Dashboard() {
                     </div>
                     <Status tone={JOB_TONE[j.status]}>{jobLabel(j)}</Status>
                     <div className="min-w-0">
-                      <div className="j-date mb-1.5"><span className="num text-cream-100">{j.qualified}</span> / {j.target_count} leads · {n(j.crawled)} sites</div>
-                      <Progress value={j.qualified} max={j.target_count} tone={j.status === 'running' ? undefined : 'neutral'} />
+                      <div className="j-date mb-1.5"><span className="num text-cream-100">{j.qualified}</span> {leadsAfter(j)} · {n(j.crawled)} sites</div>
+                      <Progress value={jobProgress(j)} tone={j.status === 'running' ? undefined : 'neutral'} />
                     </div>
                   </Link>
                 ))}

@@ -234,8 +234,8 @@ export async function fireNightly({ now = new Date(), start = true } = {}) {
     if (state?.key === w.key) return null; // tonight's search has been started
     const src = (await db.query(LATEST_MANUAL_SEARCH)).rows[0];
     if (!src) return null; // no search to copy yet
-    const msg = `Nightly search, with the same settings as your search from ${whenLabel(src.created_at, timeZone)}. `
-      + `It stops at ${clockLabel(w.endAt, timeZone)} if it hasn’t finished by then.`;
+    const msg = `Nightly search, with the same settings as your search from ${whenLabel(src.created_at, timeZone)} but no limit on `
+      + `the number of leads: it keeps going until ${clockLabel(w.endAt, timeZone)}, or until every place it can reach has been checked.`;
     const { rows } = await db.query(INSERT_JOB, jobParams(nightlyFields(src), {
       origin: 'nightly', deadlineAt: w.endAt, log: [{ t: now.toISOString(), level: 'info', msg }],
     }));

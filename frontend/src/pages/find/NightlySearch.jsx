@@ -16,7 +16,6 @@ const live = (job) => job && (job.status === 'running' || job.status === 'queued
 function Copied({ copies, options }) {
   const details = [
     copies.areas?.length ? copies.areas.map((a) => labelFor(options, 'areas', a)).join(', ') : 'All of Greater Sydney',
-    `${n(copies.target_count)} leads`,
     QUALITY_NAME[copies.min_score] || `score ${copies.min_score} +`,
     copies.lead_types?.length ? copies.lead_types.map((t) => labelFor(options, 'leadTypes', t)).join(', ') : null,
     copies.refresh_only ? 'only brands due for a refresh' : null,
@@ -29,7 +28,7 @@ function Copied({ copies, options }) {
       <div className="text-[13.5px] font-semibold text-cream-100">{copies.verticals.map((v) => labelFor(options, 'verticals', v)).join(' · ')}</div>
       <p className="sub mt-0.5">{details.join(' · ')}</p>
       <p className="fhint">
-        From your search of {fmtWhen(copies.created_at)}. Start a new search to change what it looks for.
+        From your search of {fmtWhen(copies.created_at)}, but with no limit on the number of leads. Start a new search to change what it looks for.
         {copies.seed_count > 0 ? ' Websites you added by hand aren’t checked again.' : ''}
       </p>
     </>
@@ -107,7 +106,7 @@ export default function NightlySearch({ options, onOpen, onLive }) {
               <p className="sub mt-0.5">{last.stage || LAST_LABEL[last.status] || last.status}</p>
             </div>
           )}
-          <p className="fhint">It stops when it reaches the number of leads, when every place it can reach has been checked, or at the end time. Changing the times doesn’t move a search that’s already running.</p>
+          <p className="fhint">It keeps finding leads until the end time, or until every place it can reach has been checked. Changing the times doesn’t move a search that’s already running.</p>
         </div>
       )}
     </Card>

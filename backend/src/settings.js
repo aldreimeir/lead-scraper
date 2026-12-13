@@ -264,6 +264,20 @@ const SETTINGS_MIGRATIONS = [
        WHERE key = 'sending' AND value ? 'bounce_pause_rate' AND (value->>'bounce_pause_rate')::numeric = 0.05`,
     ),
   },
+  {
+    // Nightly searches used to stop at their number of leads; now they keep going until the end of the
+    // night. If tonight's stopped at its number of leads and the night isn't over, it starts again.
+    id: '2026-12-nightly-until-end',
+    run: async () => {
+      const last = (await query(
+        `SELECT status, qualified, target_count, deadline_at FROM scrape_jobs WHERE origin = 'nightly'
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      )).rows[0];
+      if (last?.status === 'done' && last.qualified >= last.target_count && new Date(last.deadline_at) > new Date()) {
+        await query(`DELETE FROM settings WHERE key = 'state:nightly'`);
+      }
+    },
+  },
 ];
 
 export async function migrateSettings() {

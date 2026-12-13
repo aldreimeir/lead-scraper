@@ -95,6 +95,27 @@ export function jobTimeoutMs(target) {
   return Math.max(config.scraper.jobTimeoutMs, Math.round((15 + target * 0.06) * 60000));
 }
 
+const MAX_DIRECTORY_PLACES = 15000;
+
+/**
+ * How far a search goes: the number of leads that stops it (`target`), how long it may run
+ * (`timeoutMs`, from `now`) and how many directory places it draws from. A search with an end time
+ * (`deadline_at`: the nightly search) isn't held to a number of leads: it keeps going until then, or
+ * until every place it can reach has been checked. A search carried on after a restart keeps the
+ * searching time it had already used (`active_ms`).
+ */
+export function searchPlan(job, now = Date.now()) {
+  const deadline = job.deadline_at ? new Date(job.deadline_at).getTime() : null;
+  if (deadline) return { target: Infinity, deadline, timeoutMs: Math.max(0, deadline - now), directoryLimit: MAX_DIRECTORY_PLACES };
+  const target = Math.max(1, Math.min(1000, job.target_count || 50));
+  return {
+    target,
+    deadline: null,
+    timeoutMs: Math.max(60000, jobTimeoutMs(target) - (Number(job.active_ms) || 0)),
+    directoryLimit: Math.min(MAX_DIRECTORY_PLACES, Math.max(1500, target * 25)),
+  };
+}
+
 function candidatePriority(c, base) {
   let p = Number.isFinite(c.priority) ? c.priority : base;
   if (c.maps?.priceLevel === 'PRICE_LEVEL_VERY_EXPENSIVE') p += 12;
@@ -163,16 +184,15 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort(); // the server began stopping before the search got going
-  const target = Math.max(1, Math.min(1000, job.target_count || 50));
-  const limitMs = jobTimeoutMs(target);
-  // A search carried on after a restart keeps the searching time it had already used.
-  const usedMs = Number(job.active_ms) || 0;
-  // A nightly search runs until the end of the night (deadline_at) instead of the limit for one search.
-  const deadline = job.deadline_at ? new Date(job.deadline_at).getTime() : null;
-  const deadlineAt = deadline && clockLabel(deadline, settings.sending?.timezone || DEFAULT_TZ);
   const runStart = Date.now();
+  // A nightly search runs until the end of the night (deadline_at), with no limit on its leads.
+  const plan = searchPlan(job, runStart);
+  const { target, deadline } = plan;
+  const deadlineAt = deadline && clockLabel(deadline, settings.sending?.timezone || DEFAULT_TZ);
+  const limitMs = jobTimeoutMs(Math.max(1, Math.min(1000, job.target_count || 50)));
+  const usedMs = Number(job.active_ms) || 0;
   let timedOut = false;
-  const timeout = setTimeout(() => { timedOut = true; abort(); }, deadline ? Math.max(0, deadline - runStart) : Math.max(60000, limitMs - usedMs));
+  const timeout = setTimeout(() => { timedOut = true; abort(); }, plan.timeoutMs);
   const sig = controller.signal;
 
   const stats = {
@@ -229,7 +249,8 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
     dirty = true;
   };
 
-  if (resumed) note('warn', `${resumed.message} Carrying on from where it stopped: ${stats.qualified} of ${target} leads found so far.`);
+  const soFar = deadline ? `${stats.qualified} lead${stats.qualified === 1 ? '' : 's'}` : `${stats.qualified} of ${target} leads`;
+  if (resumed) note('warn', `${resumed.message} Carrying on from where it stopped: ${soFar} found so far.`);
 
   // Progress is saved every ~1.5s, renewing the lease (heartbeat_at). Only while this server still
   // holds the search: if another one has taken it over, this one stops quietly.
@@ -335,9 +356,10 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
     onSkipped: (skipped) => {
       for (const [k, v] of Object.entries(skipped)) directorySkipped[k] = (directorySkipped[k] || 0) + v;
     },
-    limit: Math.min(15000, Math.max(1500, target * 25)),
+    limit: plan.directoryLimit,
   });
-  if (!resumed) note('info', `Searching ${verticals.length} sector${verticals.length > 1 ? 's' : ''} with ${sources.join(', ') || 'no sources'} — target ${target} leads`);
+  const goal = deadline ? `as many leads as it can find until ${deadlineAt}` : `target ${target} leads`;
+  if (!resumed) note('info', `Searching ${verticals.length} sector${verticals.length > 1 ? 's' : ''} with ${sources.join(', ') || 'no sources'} — ${goal}`);
   if (!tasks.length) note('warn', 'No discovery sources are available. Add an API key or enable OpenStreetMap/editorial sources.');
 
   let inserting = 0;

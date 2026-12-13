@@ -1428,6 +1428,21 @@ describe('the nightly search', async () => {
     assert.deepEqual(nightly.nightlyFields({ ...src, sources: ['manual'] }).sources, [], 'only hand-added websites: the recommended sources');
   });
 
+  it('keeps going until the end of the night, whatever the number of leads', async () => {
+    const { searchPlan } = await import('../src/scraper/pipeline.js');
+    const now = Date.parse('2026-12-13T15:00:00Z'); // 2am in Sydney
+    const nightly = searchPlan({ target_count: 50, deadline_at: '2026-12-13T20:00:00.000Z' }, now);
+    assert.equal(nightly.target, Infinity, 'no number of leads stops it');
+    assert.equal(nightly.timeoutMs, 5 * 3600000, 'it runs until 7am');
+    assert.equal(nightly.directoryLimit, 15000, 'and draws on as many directory places as any search can');
+    assert.equal(searchPlan({ target_count: 50, deadline_at: '2026-12-13T14:00:00.000Z' }, now).timeoutMs, 0, 'a night already over stops at once');
+    // Other searches stop at their number of leads, within their time limit.
+    assert.deepEqual(searchPlan({ target_count: 500 }, now), { target: 500, deadline: null, timeoutMs: 45 * 60000, directoryLimit: 12500 });
+    const resumed = searchPlan({ target_count: 20, active_ms: '600000' }, now);
+    assert.equal(resumed.timeoutMs, 15 * 60000, 'a search carried on after a restart keeps the time it had used');
+    assert.equal(resumed.directoryLimit, 1500);
+  });
+
   it('is on by default, from 1:30am to 7:00am', () => {
     assert.deepEqual(DEFAULT_SETTINGS.nightly, { enabled: true, start: '01:30', end: '07:00' });
   });

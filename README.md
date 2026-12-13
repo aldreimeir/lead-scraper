@@ -102,8 +102,9 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 - **Searches every night.** Between 1:30am and 7am Sydney time the server runs your most recent search again,
   with the same settings, so new leads are waiting in the morning and your computer can be off. It copies the
   latest search started from the Find page (a **Run again** counts), except the websites you added by hand,
-  which aren't checked again every night. It stops when it reaches the number of leads, when every place it can
-  reach has been checked, or at 7am, and it starts once a night however often the server restarts. If the
+  which aren't checked again every night. The number of leads in that search doesn't stop it: it keeps finding
+  leads until 7am, or until every place it can reach has been checked, and it starts once a night however often
+  the server restarts. Its bar on the Find page shows how much of the night it has used. If the
   server comes up late in the night, it starts then; if another search is still running at 7am, that night's
   is skipped. The **Nightly search** card on the Find page switches it on or off (it's on), changes the times,
   and shows the search it repeats and how the last one went; nightly searches are tagged **Nightly** in the

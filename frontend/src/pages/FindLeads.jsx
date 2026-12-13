@@ -4,7 +4,7 @@ import { del, patch, post } from '../api.js';
 import { useApi, useLocalStorage, usePoll } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import { PageHeader } from '../components/Layout.jsx';
-import JobConsole, { elapsedSeconds, fmtElapsed } from '../components/JobConsole.jsx';
+import JobConsole, { elapsedSeconds, fmtElapsed, jobProgress, leadsAfter } from '../components/JobConsole.jsx';
 import NightlySearch from './find/NightlySearch.jsx';
 import {
   Badge, Button, Callout, Card, Chip, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, MiniStat, Progress, Range, Segmented, Select,
@@ -359,8 +359,8 @@ function JobRow({ job, options, onChanged, expanded, onToggle }) {
           {job.origin === 'nightly' && <Badge title={job.deadline_at ? `Stops at ${fmtClock(job.deadline_at)}` : undefined}>Nightly</Badge>}
         </div>
         <div className="min-w-0">
-          <div className="flex items-baseline gap-1.5"><span className="j-leads">{n(job.qualified)}</span><span className="j-date">/ {n(job.target_count)} leads</span></div>
-          <Progress value={job.qualified} max={job.target_count} tone={job.status === 'failed' ? 'bad' : running ? undefined : 'neutral'} className="mt-2" />
+          <div className="flex items-baseline gap-1.5"><span className="j-leads">{n(job.qualified)}</span><span className="j-date">{leadsAfter(job)}</span></div>
+          <Progress value={jobProgress(job)} tone={job.status === 'failed' ? 'bad' : running ? undefined : 'neutral'} className="mt-2" />
         </div>
         <div className="j-date"><span className="num text-cream-100">{n(job.crawled)}</span> sites<br />{secs ? fmtElapsed(secs) : '—'}</div>
         <div className="j-date" title={fmtDate(job.created_at)}>{timeAgo(job.created_at)}</div>

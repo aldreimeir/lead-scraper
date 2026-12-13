@@ -9,6 +9,25 @@ export function elapsedSeconds(job, now = Date.now()) {
   return Math.max(0, Math.round((end - start) / 1000));
 }
 
+/**
+ * How far a search has got, out of 100. Most searches stop at a number of leads. One with an end time
+ * (the nightly search) has no number of leads to reach, so its bar shows how much of its night it has used.
+ */
+export function jobProgress(job, now = Date.now()) {
+  if (!job.deadline_at) return job.target_count ? Math.min(100, (job.qualified / job.target_count) * 100) : 0;
+  const start = job.started_at ? new Date(job.started_at).getTime() : null;
+  const end = new Date(job.deadline_at).getTime();
+  if (!start || !(end > start)) return 0;
+  const at = job.finished_at ? new Date(job.finished_at).getTime() : now;
+  return Math.min(100, Math.max(0, ((at - start) / (end - start)) * 100));
+}
+
+/** The words after a search's lead count: "/ 50 leads", or only "leads" for a search with no number to reach. */
+export function leadsAfter(job) {
+  if (job.deadline_at) return Number(job.qualified) === 1 ? 'lead' : 'leads';
+  return `/ ${n(job.target_count)} leads`;
+}
+
 export function fmtElapsed(s) {
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -27,11 +46,11 @@ export default function JobConsole({ job, options, actions }) {
   const paused = job.status === 'queued' && Boolean(job.paused_reason);
   const queued = job.status === 'queued' && !paused;
   const secs = elapsedSeconds(job, now);
-  const pct = job.target_count ? Math.min(100, (job.qualified / job.target_count) * 100) : 0;
+  const pct = jobProgress(job, now);
   const perMin = secs > 20 ? Math.round((job.crawled / secs) * 60) : null;
   const sectors = (job.verticals || []).map((v) => labelFor(options, 'verticals', v)).join(' · ');
   const area = job.areas?.length ? job.areas.map((a) => labelFor(options, 'areas', a)).join(', ') : 'Greater Sydney';
-  // The nightly search stops at the end of the night.
+  // The nightly search has no number of leads to reach: it keeps going until the end of the night.
   const nightly = job.origin === 'nightly';
   const until = job.deadline_at ? `until ${fmtClock(job.deadline_at)} · ` : '';
   return (
@@ -53,7 +72,7 @@ export default function JobConsole({ job, options, actions }) {
         </div>
         <div className="con-bot">
           <span className="con-rot min-w-0 truncate">{job.stage || (queued ? 'Waiting' : 'Starting…')}</span>
-          <span className="shrink-0"><b>{n(job.qualified)}</b> / {n(job.target_count)} leads</span>
+          <span className="shrink-0"><b>{n(job.qualified)}</b> {leadsAfter(job)}{job.deadline_at ? ' so far' : ''}</span>
         </div>
         <div className="con-stats">
           <span><b>{n(job.discovered)}</b>found</span>
