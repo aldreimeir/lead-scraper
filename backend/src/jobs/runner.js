@@ -1,14 +1,17 @@
-// Runs scrape jobs one at a time in the background and fires scheduled (daily/weekly) re-runs.
-// A search survives restarts: see lease.js. A stopping server hands its search back, and the next
-// server process (or this one, after a crash) carries it on from where it stopped.
+// Runs scrape jobs one at a time in the background, fires scheduled (daily/weekly) re-runs and starts
+// the nightly search (nightly.js). A search survives restarts: see lease.js. A stopping server hands its
+// search back, and the next server process (or this one, after a crash) carries it on from where it stopped.
 import { query, one, tx } from '../db.js';
+import { getSettings } from '../settings.js';
 import { runScrapeJob } from '../scraper/pipeline.js';
 import { sleep } from '../utils/pool.js';
 import { memoryLimitMb } from '../utils/memory.js';
 import { WORKER_ID, LEASE_STALE_SECONDS, MAX_CRASHES, describeInterruption } from './lease.js';
+import { DEFAULT_TZ, nightlyWindow, nightlyFields, clockLabel, whenLabel } from './nightly.js';
 
 const SCHEDULE_MS = { daily: 86400000, weekly: 7 * 86400000 };
 const CLAIM_LOCK = 72_402; // pg advisory lock: two servers never claim at the same moment
+const NIGHTLY_LOCK = 72_403; // ... and never start the same night's search twice
 // A search started before searches carried on by themselves has no lease. Its old server is gone
 // once this one has been up a few minutes (Railway stops it as soon as the new one is healthy).
 const LEGACY_AFTER_SECONDS = 180;
@@ -87,6 +90,7 @@ export async function pump() {
   let job;
   try {
     await closeAbandonedCancels();
+    await closeExpired();
     job = await claimNext();
   } catch (err) {
     console.error('[jobs] could not read the queue:', err.message);
@@ -129,29 +133,37 @@ export async function pump() {
   }
 }
 
-export async function enqueueJob(fields) {
-  const job = await one(
-    `INSERT INTO scrape_jobs (verticals, lead_types, areas, keywords, seed_urls, sources, target_count, min_score,
-       require_email, strict_hq, schedule, next_run_at, parent_id, refresh_only, status, stage)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'queued', 'Waiting to start')
-     RETURNING *`,
-    [
-      fields.verticals || [], fields.lead_types || [], fields.areas || [], fields.keywords || null,
-      fields.seed_urls || [], fields.sources || [], fields.target_count || 50, fields.min_score ?? 40,
-      fields.require_email !== false, Boolean(fields.strict_hq), fields.schedule || null,
-      fields.schedule ? new Date(Date.now() + SCHEDULE_MS[fields.schedule]) : null, fields.parent_id || null,
-      Boolean(fields.refresh_only),
-    ],
-  );
+const INSERT_JOB = `INSERT INTO scrape_jobs (verticals, lead_types, areas, keywords, seed_urls, sources, target_count, min_score,
+    require_email, strict_hq, schedule, next_run_at, parent_id, refresh_only, origin, deadline_at, log, status, stage)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, 'queued', 'Waiting to start')
+  RETURNING *`;
+
+// Who started a search (origin), when a nightly one stops (deadlineAt) and its first notes (log) are
+// set here and never copied from the fields, which are often another search's row.
+function jobParams(fields, { origin = 'manual', deadlineAt = null, log = [] } = {}) {
+  return [
+    fields.verticals || [], fields.lead_types || [], fields.areas || [], fields.keywords || null,
+    fields.seed_urls || [], fields.sources || [], fields.target_count || 50, fields.min_score ?? 40,
+    fields.require_email !== false, Boolean(fields.strict_hq), fields.schedule || null,
+    fields.schedule ? new Date(Date.now() + SCHEDULE_MS[fields.schedule]) : null, fields.parent_id || null,
+    Boolean(fields.refresh_only), origin, deadlineAt, JSON.stringify(log),
+  ];
+}
+
+/** Queues a search. `origin` is 'manual' (started from the Find page) unless given. */
+export async function enqueueJob(fields, opts = {}) {
+  const job = await one(INSERT_JOB, jobParams(fields, opts));
   setImmediate(pump);
   return job;
 }
 
-// A queued (or handed-back) search, or one whose server has gone, stops straight away.
-const STOPS_NOW = `(status = 'queued' OR (status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < NOW() - make_interval(secs => $2))))`;
+// A queued (or handed-back) search, or one whose server has gone, stops straight away. `$p` is the
+// query parameter holding LEASE_STALE_SECONDS.
+const stopsNow = (p) => `(status = 'queued' OR (status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < NOW() - make_interval(secs => $${p}))))`;
 
 export async function cancelJob(id) {
   // A search a live server is running stops at its next progress update, on whichever server runs it.
+  const STOPS_NOW = stopsNow(2);
   const job = await one(
     `UPDATE scrape_jobs SET cancel_requested = TRUE,
        status = CASE WHEN ${STOPS_NOW} THEN 'cancelled' ELSE status END,
@@ -161,6 +173,83 @@ export async function cancelJob(id) {
     [id, LEASE_STALE_SECONDS],
   );
   if (running?.id === Number(id)) running.controller.abort();
+  return job;
+}
+
+const timeZoneOf = (settings) => settings.sending?.timezone || DEFAULT_TZ;
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+/**
+ * A nightly search still waiting when its night ends (another search ran until then, or the server
+ * was down) isn't started, and one handed back by a restarting server, or left by a server that has
+ * gone, isn't carried on: it ends here, keeping the leads it found.
+ */
+export async function closeExpired() {
+  const { rows } = await query(
+    `SELECT id, worker_id, qualified, deadline_at FROM scrape_jobs WHERE deadline_at <= NOW() AND ${stopsNow(1)}`,
+    [LEASE_STALE_SECONDS],
+  );
+  if (!rows.length) return;
+  const timeZone = timeZoneOf(await getSettings());
+  for (const j of rows) {
+    const at = clockLabel(j.deadline_at, timeZone);
+    const started = Boolean(j.worker_id); // a server had taken it on
+    const msg = started
+      ? `Stopped at ${at}, the end of the night. Tomorrow night’s search carries on with the places not checked yet.`
+      : `The night ended at ${at} before this search could start.`;
+    const stage = started ? `Stopped at ${at} — ${plural(j.qualified, 'new lead')} (end of the night)` : `Didn’t start before ${at}, the end of the night`;
+    // eslint-disable-next-line no-await-in-loop
+    await query(
+      `UPDATE scrape_jobs SET status = $3, stage = $4, finished_at = NOW(), heartbeat_at = NULL, paused_reason = NULL,
+         log = log || $5::jsonb
+       WHERE id = $1 AND deadline_at <= NOW() AND ${stopsNow(2)}`,
+      [j.id, LEASE_STALE_SECONDS, started ? 'done' : 'cancelled', stage, JSON.stringify([{ t: new Date().toISOString(), level: 'warn', msg }])],
+    );
+    console.log(`[jobs] nightly search #${j.id}: ${msg}`);
+  }
+}
+
+// The search a nightly search copies: the most recent one started by hand from the Find page (a
+// "Run again" counts), not a nightly search or a daily/weekly re-run.
+export const LATEST_MANUAL_SEARCH = `SELECT * FROM scrape_jobs WHERE origin = 'manual' AND parent_id IS NULL
+  ORDER BY created_at DESC, id DESC LIMIT 1`;
+
+/**
+ * Starts the night's search once its window opens (settings.nightly): a copy of the most recent search
+ * started by hand, which stops at the end of the window. Once a night, however many servers check
+ * (two run for a moment during a deploy) and however often. A server that comes up late in the window
+ * starts it then; a night the server is down all through is skipped. Returns the new search, or null.
+ */
+export async function fireNightly({ now = new Date(), start = true } = {}) {
+  const settings = await getSettings();
+  const nightly = settings.nightly;
+  if (!nightly?.enabled) return null;
+  const timeZone = timeZoneOf(settings);
+  const w = nightlyWindow(now, { start: nightly.start, end: nightly.end, timeZone });
+  if (!w?.open) return null;
+  const job = await tx(async (db) => {
+    const lock = await db.query('SELECT pg_try_advisory_xact_lock($1) AS ok', [NIGHTLY_LOCK]);
+    if (!lock.rows[0].ok) return null; // another server is starting it right now
+    const state = (await db.query(`SELECT value FROM settings WHERE key = 'state:nightly'`)).rows[0]?.value;
+    if (state?.key === w.key) return null; // tonight's search has been started
+    const src = (await db.query(LATEST_MANUAL_SEARCH)).rows[0];
+    if (!src) return null; // no search to copy yet
+    const msg = `Nightly search, with the same settings as your search from ${whenLabel(src.created_at, timeZone)}. `
+      + `It stops at ${clockLabel(w.endAt, timeZone)} if it hasn’t finished by then.`;
+    const { rows } = await db.query(INSERT_JOB, jobParams(nightlyFields(src), {
+      origin: 'nightly', deadlineAt: w.endAt, log: [{ t: now.toISOString(), level: 'info', msg }],
+    }));
+    await db.query(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('state:nightly', $1::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify({ key: w.key, job_id: rows[0].id, copied_from: src.id })],
+    );
+    return rows[0];
+  });
+  if (job) {
+    console.log(`[jobs] nightly search #${job.id} queued, until ${clockLabel(w.endAt, timeZone)}`);
+    if (start) setImmediate(pump);
+  }
   return job;
 }
 
@@ -177,12 +266,19 @@ async function fireSchedules() {
       await query('UPDATE scrape_jobs SET next_run_at = $2 WHERE id = $1', [t.id, new Date(Date.now() + SCHEDULE_MS[t.schedule])]);
       if (active) continue;
       // eslint-disable-next-line no-await-in-loop
-      await enqueueJob({ ...t, schedule: null, parent_id: t.id });
+      await enqueueJob({ ...t, schedule: null, parent_id: t.id }, { origin: 'schedule' });
       console.log(`[jobs] scheduled re-run of scrape #${t.id} queued`);
     }
   } catch (err) {
     console.error('[jobs] schedule check failed:', err.message);
   }
+}
+
+// Every minute: daily/weekly re-runs, the nightly search, and nightly searches whose night has ended.
+async function scheduleTick() {
+  await closeExpired().catch((err) => console.error('[jobs] nightly end check failed:', err.message));
+  await fireSchedules();
+  await fireNightly().catch((err) => console.error('[jobs] nightly search check failed:', err.message));
 }
 
 export async function startJobRunner() {
@@ -192,11 +288,11 @@ export async function startJobRunner() {
   clearInterval(timer);
   clearInterval(scheduleTimer);
   timer = setInterval(pump, 5000);
-  scheduleTimer = setInterval(fireSchedules, 60000);
+  scheduleTimer = setInterval(scheduleTick, 60000);
   timer.unref();
   scheduleTimer.unref();
   setImmediate(pump);
-  setImmediate(fireSchedules);
+  setImmediate(scheduleTick);
 }
 
 /**

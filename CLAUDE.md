@@ -31,6 +31,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `MAP_VERSION` in `places-map.js` when the mapping changes, so the directory rebuilds once after the deploy.
   `refresh.js` reads the "why now" signs (a brand due for new branding) from the pages the crawler already fetched;
   the Find page's "Only brands due for a refresh" switch (`refresh_only` on a search) keeps only leads with a sign.
+  The nightly search (`src/jobs/nightly.js`, started by `fireNightly` in `src/jobs/runner.js`, times in the `nightly`
+  settings) copies the latest search started by hand (`origin = 'manual'`, without its hand-added websites) once a
+  night and stops at its `deadline_at`. A search's `origin`, `deadline_at` and first log lines are set by
+  `enqueueJob`'s options, never copied from another search's row.
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').

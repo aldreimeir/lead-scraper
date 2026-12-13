@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { labelFor } from '../options.js';
-import { n } from '../format.js';
+import { fmtClock, n } from '../format.js';
 
 export function elapsedSeconds(job, now = Date.now()) {
   const start = job.started_at ? new Date(job.started_at).getTime() : null;
@@ -31,14 +31,17 @@ export default function JobConsole({ job, options, actions }) {
   const perMin = secs > 20 ? Math.round((job.crawled / secs) * 60) : null;
   const sectors = (job.verticals || []).map((v) => labelFor(options, 'verticals', v)).join(' · ');
   const area = job.areas?.length ? job.areas.map((a) => labelFor(options, 'areas', a)).join(', ') : 'Greater Sydney';
+  // The nightly search stops at the end of the night.
+  const nightly = job.origin === 'nightly';
+  const until = job.deadline_at ? `until ${fmtClock(job.deadline_at)} · ` : '';
   return (
     <div className="console" role="status" aria-live="polite">
       <div className="con-glow" />
       <div className="con-scan" />
       <div className="con-in">
         <div className="con-top">
-          <span className="con-tag"><i />{paused ? 'Paused' : queued ? 'Queued' : 'Searching'} · {area}</span>
-          <span className="con-meta">{paused ? 'Carries on by itself in a moment' : queued ? 'Starts when the current search ends' : `${fmtElapsed(secs)}${perMin ? ` · ${perMin} sites/min` : ''}`}</span>
+          <span className="con-tag"><i />{paused ? 'Paused' : queued ? 'Queued' : nightly ? 'Nightly search' : 'Searching'} · {area}</span>
+          <span className="con-meta">{paused ? 'Carries on by itself in a moment' : queued ? 'Starts when the current search ends' : `${until}${fmtElapsed(secs)}${perMin ? ` · ${perMin} sites/min` : ''}`}</span>
         </div>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="con-title min-w-0">{sectors || 'Lead search'}</div>

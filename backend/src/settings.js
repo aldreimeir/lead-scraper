@@ -52,6 +52,13 @@ export const DEFAULT_SETTINGS = {
     respect_robots: false,
     blocked_domains: [],
   },
+  // The nightly search (src/jobs/nightly.js): between these times (the sending time zone, Sydney) the
+  // server runs the most recent search started by hand again, and stops it at the end time.
+  nightly: {
+    enabled: true,
+    start: '01:30',
+    end: '07:00',
+  },
 };
 
 let cache = null;
@@ -95,6 +102,7 @@ const LIMITS = {
 };
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const CLOCK_RE = /^([01]\d|2[0-3]):[0-5]\d$/; // 'HH:MM', 24-hour
 const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 /** Is this address on the sending domain (humanstudios.co or one of its subdomains)? */
@@ -130,6 +138,9 @@ function enforceRules(s) {
   }
   if (s.sender.reply_to && !onSenderDomain(s.sender.reply_to)) s.sender.reply_to = '';
   for (const k of ['quiet_start', 'quiet_end']) if (!validMonthDay(s.sending[k])) s.sending[k] = DEFAULT_SETTINGS.sending[k];
+  s.nightly.enabled = Boolean(s.nightly.enabled);
+  for (const k of ['start', 'end']) if (!CLOCK_RE.test(String(s.nightly[k]))) s.nightly[k] = DEFAULT_SETTINGS.nightly[k];
+  if (s.nightly.start === s.nightly.end) Object.assign(s.nightly, { start: DEFAULT_SETTINGS.nightly.start, end: DEFAULT_SETTINGS.nightly.end });
   return s;
 }
 
@@ -176,9 +187,16 @@ function clampPatch(section, patch) {
       .map((d) => String(d).toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '').trim())
       .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)).slice(0, 2000);
   }
+  if (section === 'nightly') {
+    for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.nightly)) delete out[k];
+    if ('enabled' in out) out.enabled = Boolean(out.enabled);
+    for (const t of ['start', 'end']) {
+      if (t in out && !CLOCK_RE.test(String(out[t]))) throw badRequest('Enter the nightly search times as hours and minutes, like 01:30.');
+    }
+  }
   if (section === 'sending') {
     for (const t of ['start_time', 'end_time']) {
-      if (t in out && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(out[t]))) delete out[t];
+      if (t in out && !CLOCK_RE.test(String(out[t]))) delete out[t];
     }
     for (const t of ['quiet_start', 'quiet_end']) {
       if (t in out && !validMonthDay(out[t])) delete out[t];
@@ -204,6 +222,9 @@ export async function updateSettings(patch) {
       if (next.max_delay_sec < next.min_delay_sec) next.max_delay_sec = next.min_delay_sec;
       if (!next.days?.length) next.days = DEFAULT_SETTINGS.sending.days;
       if (next.end_time <= next.start_time) next.end_time = DEFAULT_SETTINGS.sending.end_time;
+    }
+    if (section === 'nightly' && next.start === next.end) {
+      throw badRequest('The nightly search needs an end time that’s different from its start time.');
     }
     // eslint-disable-next-line no-await-in-loop
     await query(

@@ -332,3 +332,10 @@ ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS paused_reason TEXT; -- shutdown
 ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS active_ms BIGINT NOT NULL DEFAULT 0; -- searching time so far
 ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS resumes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS crashes INTEGER NOT NULL DEFAULT 0;
+
+-- The nightly search (src/jobs/nightly.js): who started a search ('manual' from the Find page,
+-- 'schedule' for a daily/weekly re-run, 'nightly' for the night's search) and, for a nightly one, the
+-- time it stops (the end of the night).
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_scrape_jobs_origin ON scrape_jobs(origin, created_at);

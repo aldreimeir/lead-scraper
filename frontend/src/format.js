@@ -30,6 +30,28 @@ export function timeUntil(d) {
   return `in ${Math.round(s / 86400)} d`;
 }
 
+/** "7:00am", Sydney time. */
+export function fmtClock(d) {
+  const date = new Date(d);
+  if (Number.isNaN(date.getTime())) return '—';
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-AU', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true })
+    .formatToParts(date).map((x) => [x.type, x.value]));
+  return `${p.hour}:${p.minute}${String(p.dayPeriod || '').toLowerCase().replace(/[^a-z]/g, '')}`;
+}
+
+/** "Mon 14 Dec, 1:30am", Sydney time. */
+export function fmtWhen(d) {
+  const date = new Date(d);
+  if (Number.isNaN(date.getTime())) return '—';
+  return `${date.toLocaleDateString('en-AU', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')}, ${fmtClock(date)}`;
+}
+
+/** "01:30" as the server stores it -> "1:30am". */
+export function clockText(hhmm) {
+  const [h, m] = String(hhmm || '0:0').split(':').map(Number);
+  return `${h % 12 || 12}:${String(m || 0).padStart(2, '0')}${h < 12 ? 'am' : 'pm'}`;
+}
+
 export const n = (v) => (v == null ? '—' : Number(v).toLocaleString('en-AU'));
 export const pct = (v) => (v == null ? '—' : `${Number(v).toLocaleString('en-AU', { maximumFractionDigits: 1 })}%`);
 export const plural = (count, one, many = `${one}s`) => `${n(count)} ${count === 1 ? one : many}`;

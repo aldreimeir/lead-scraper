@@ -14,6 +14,7 @@ import { placesConfigured } from './sources/places.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { sleep } from '../utils/pool.js';
 import { isMemoryTight, rssMb } from '../utils/memory.js';
+import { DEFAULT_TZ, clockLabel } from '../jobs/nightly.js';
 
 export const REJECT_LABELS = {
   no_website: 'No website',
@@ -166,9 +167,12 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
   const limitMs = jobTimeoutMs(target);
   // A search carried on after a restart keeps the searching time it had already used.
   const usedMs = Number(job.active_ms) || 0;
+  // A nightly search runs until the end of the night (deadline_at) instead of the limit for one search.
+  const deadline = job.deadline_at ? new Date(job.deadline_at).getTime() : null;
+  const deadlineAt = deadline && clockLabel(deadline, settings.sending?.timezone || DEFAULT_TZ);
   const runStart = Date.now();
   let timedOut = false;
-  const timeout = setTimeout(() => { timedOut = true; abort(); }, Math.max(60000, limitMs - usedMs));
+  const timeout = setTimeout(() => { timedOut = true; abort(); }, deadline ? Math.max(0, deadline - runStart) : Math.max(60000, limitMs - usedMs));
   const sig = controller.signal;
 
   const stats = {
@@ -532,10 +536,12 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
     return { status: 'paused', ...stats };
   }
   if (cancelled) finalStatus = 'cancelled';
+  else if (timedOut && deadline) note('warn', `Stopped at ${deadlineAt}, the end of the night. Tomorrow night’s search carries on with the places not checked yet.`);
   else if (timedOut) note('warn', `Stopped at the ${Math.round(limitMs / 60000)}-minute limit for one search. Run it again to carry on from here.`);
   const reached = stats.qualified >= target;
   let summary;
   if (reached) summary = `Done — found ${stats.qualified} new Sydney leads`;
+  else if (timedOut && deadline) summary = `Stopped at ${deadlineAt} — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (end of the night)`;
   else if (timedOut) summary = `Stopped — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (time limit)`;
   else summary = `Finished — ${stats.qualified} new lead${stats.qualified === 1 ? '' : 's'} (no more places to check)`;
   if (finalStatus === 'done' && !reached && !timedOut) {

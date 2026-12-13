@@ -5,12 +5,13 @@ import { useApi, useLocalStorage, usePoll } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import { PageHeader } from '../components/Layout.jsx';
 import JobConsole, { elapsedSeconds, fmtElapsed } from '../components/JobConsole.jsx';
+import NightlySearch from './find/NightlySearch.jsx';
 import {
   Badge, Button, Callout, Card, Chip, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, MiniStat, Progress, Range, Segmented, Select,
   Status, Textarea, Toggle, cx, useAction,
 } from '../components/ui.jsx';
 import { IconChevron, IconRefresh, IconSearch, IconStop, IconUsers } from '../components/Icons.jsx';
-import { ROLE_LABEL, fmtDate, n, timeAgo } from '../format.js';
+import { ROLE_LABEL, fmtClock, fmtDate, n, timeAgo } from '../format.js';
 
 const QUALITY = [
   ['0', 'Any'],
@@ -355,6 +356,7 @@ function JobRow({ job, options, onChanged, expanded, onToggle }) {
           <Status tone={JOB_TONE[job.status] || 'idle'}>{jobLabel(job)}</Status>
           {job.schedule && <Badge tone="signal">Repeats {job.schedule}</Badge>}
           {job.parent_id && !job.schedule && <Badge>Scheduled run</Badge>}
+          {job.origin === 'nightly' && <Badge title={job.deadline_at ? `Stops at ${fmtClock(job.deadline_at)}` : undefined}>Nightly</Badge>}
         </div>
         <div className="min-w-0">
           <div className="flex items-baseline gap-1.5"><span className="j-leads">{n(job.qualified)}</span><span className="j-date">/ {n(job.target_count)} leads</span></div>
@@ -385,7 +387,7 @@ function JobRow({ job, options, onChanged, expanded, onToggle }) {
           {job.stage && !running && <p className="sub mb-1">{job.stage}</p>}
           {job.error && <p className="ferr mb-3">{job.error}</p>}
           <div className="mb-5 flex flex-wrap items-center gap-3">
-            {!running && !job.parent_id && (
+            {!running && !job.parent_id && job.origin !== 'nightly' && (
               <label className="flex items-center gap-2 text-[12px] text-cream-500">
                 <span className="flabel !mb-0">Repeat</span>
                 <Select
@@ -462,7 +464,12 @@ export default function FindLeads() {
             }}
           />
         </div>
-        <div className="min-w-0 xl:col-span-2">
+        <div className="min-w-0 space-y-6 xl:col-span-2">
+          <NightlySearch
+            options={options}
+            onOpen={(id) => { setExpanded(id); scrollToId?.('searches'); }}
+            onLive={(id) => { if (!jobs.some((j) => j.id === id)) refresh(); }}
+          />
           <HowItWorks />
         </div>
       </div>

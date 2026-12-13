@@ -219,7 +219,7 @@ export default function Dashboard() {
                   <Link key={j.id} to="/find" className="jrow !grid !py-3.5 no-underline hover:bg-[rgba(var(--accent-rgb),.03)]" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,.8fr) minmax(0,1fr)' }}>
                     <div className="j-ind min-w-0">
                       <span className="jname truncate !normal-case">{j.verticals.map(vLabel).join(' · ')}</span>
-                      <span className="jloc">{timeAgo(j.created_at)}{j.schedule ? ` · repeats ${j.schedule}` : ''}</span>
+                      <span className="jloc">{timeAgo(j.created_at)}{j.schedule ? ` · repeats ${j.schedule}` : ''}{j.origin === 'nightly' ? ' · nightly' : ''}</span>
                     </div>
                     <Status tone={JOB_TONE[j.status]}>{jobLabel(j)}</Status>
                     <div className="min-w-0">

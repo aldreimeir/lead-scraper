@@ -1357,3 +1357,78 @@ describe('searches carry on after a restart', async () => {
     assert.equal(isMemoryTight({ rss: 4000 * mb, limit: 0 }), false, 'no known limit, no slowing down');
   });
 });
+
+describe('the nightly search', async () => {
+  const nightly = await import('../src/jobs/nightly.js');
+  const sydney = { start: '01:30', end: '07:00', timeZone: 'Australia/Sydney' };
+  const at = (iso, o = sydney) => nightly.nightlyWindow(new Date(iso), o);
+  const hours = (w) => (w.endAt - w.startAt) / 3600000;
+
+  it('opens at 1:30am and closes at 7am Sydney time, one window a night', () => {
+    const before = at('2026-12-13T13:08:00Z'); // Mon 14 Dec, 12:08am in Sydney
+    assert.equal(before.open, false);
+    assert.equal(before.key, '2026-12-14');
+    assert.equal(before.startAt.toISOString(), '2026-12-13T14:30:00.000Z'); // 1:30am AEDT
+    assert.equal(before.endAt.toISOString(), '2026-12-13T20:00:00.000Z'); // 7:00am AEDT
+    const opening = at('2026-12-13T14:30:00Z');
+    assert.equal(opening.open, true);
+    assert.equal(opening.key, '2026-12-14');
+    assert.equal(at('2026-12-13T19:59:59Z').open, true);
+    const closed = at('2026-12-13T20:00:00Z');
+    assert.equal(closed.open, false, '7:00am is the end');
+    assert.equal(closed.key, '2026-12-15', 'the next window is the following night');
+    assert.equal(closed.startAt.toISOString(), '2026-12-14T14:30:00.000Z');
+  });
+
+  it('follows daylight saving', () => {
+    // Clocks go forward at 2am on Sunday 4 October 2026: 1:30am AEST to 7:00am AEDT is 4.5 hours.
+    const spring = at('2026-10-03T16:00:00Z');
+    assert.equal(spring.open, true);
+    assert.equal(spring.startAt.toISOString(), '2026-10-03T15:30:00.000Z');
+    assert.equal(spring.endAt.toISOString(), '2026-10-03T20:00:00.000Z');
+    assert.equal(hours(spring), 4.5);
+    // Clocks go back at 3am on Sunday 5 April 2026: that night is 6.5 hours.
+    const autumn = at('2026-04-04T15:00:00Z');
+    assert.equal(autumn.endAt.toISOString(), '2026-04-04T21:00:00.000Z');
+    assert.equal(hours(autumn), 6.5);
+  });
+
+  it('handles a window that runs past midnight', () => {
+    const late = { start: '22:00', end: '06:00', timeZone: 'Australia/Sydney' };
+    const evening = at('2026-12-14T12:00:00Z', late); // 11pm Mon
+    const small = at('2026-12-14T16:00:00Z', late); // 3am Tue
+    assert.equal(evening.open, true);
+    assert.equal(small.open, true);
+    assert.equal(evening.key, '2026-12-14');
+    assert.equal(small.key, '2026-12-14', 'the same night, so one search');
+    assert.equal(hours(evening), 8);
+    const midday = at('2026-12-15T01:00:00Z', late); // 12pm Tue
+    assert.equal(midday.open, false);
+    assert.equal(midday.key, '2026-12-15');
+  });
+
+  it('writes times the way people say them', () => {
+    assert.equal(nightly.clockLabel(new Date('2026-12-13T20:00:00Z')), '7:00am');
+    assert.equal(nightly.clockLabel(new Date('2026-12-14T01:05:00Z')), '12:05pm');
+    assert.equal(nightly.whenLabel(new Date('2026-12-13T10:15:00Z')), 'Sun 13 Dec, 9:15pm');
+    assert.deepEqual(['01:30', '07:00', '00:00', '12:00', '23:30'].map(nightly.clockText), ['1:30am', '7:00am', '12:00am', '12:00pm', '11:30pm']);
+  });
+
+  it('copies every setting of the search it repeats except websites added by hand', () => {
+    const src = {
+      id: 7, verticals: ['fashion', 'beauty'], lead_types: ['brand'], areas: ['eastern'], keywords: 'bridal', target_count: 500,
+      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, schedule: 'daily', parent_id: 3,
+      seed_urls: ['https://a.example'], sources: ['manual', 'osm', 'overture'], log: [{ msg: 'old' }], status: 'done', origin: 'manual',
+    };
+    assert.deepEqual(nightly.nightlyFields(src), {
+      verticals: ['fashion', 'beauty'], lead_types: ['brand'], areas: ['eastern'], keywords: 'bridal', target_count: 500,
+      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, sources: ['osm', 'overture'],
+      seed_urls: [], schedule: null, parent_id: null,
+    });
+    assert.deepEqual(nightly.nightlyFields({ ...src, sources: ['manual'] }).sources, [], 'only hand-added websites: the recommended sources');
+  });
+
+  it('is on by default, from 1:30am to 7:00am', () => {
+    assert.deepEqual(DEFAULT_SETTINGS.nightly, { enabled: true, start: '01:30', end: '07:00' });
+  });
+});
