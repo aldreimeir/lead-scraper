@@ -35,7 +35,7 @@ r.post('/scrape/directory/refresh', async (_req, res) => {
   res.status(202).json({ directory: await directoryStatus() });
 });
 
-const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, refresh_only, status, stage,
+const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, refresh_only, status, stage, paused_reason, resumes,
   discovered, crawled, qualified, emails_found, rejected, duplicates, source_stats, reject_stats, error, schedule, next_run_at, last_run_at, parent_id,
   created_at, started_at, finished_at`;
 
@@ -84,13 +84,15 @@ r.get('/scrape-jobs/:id', async (req, res) => {
     ),
     query(`SELECT COALESCE(email_role, 'none') AS role, COUNT(*)::int AS n FROM leads WHERE scrape_job_id = $1 GROUP BY 1`, [job.id]),
   ]);
-  res.json({ job, leads, roles: Object.fromEntries(roles.map((r) => [r.role, r.n])) });
+  const { worker_id: _worker, ...shown } = job; // which server process runs it: internal
+  res.json({ job: shown, leads, roles: Object.fromEntries(roles.map((r) => [r.role, r.n])) });
 });
 
 r.post('/scrape-jobs/:id/cancel', async (req, res) => {
   const job = await cancelJob(Number(req.params.id));
   if (!job) return res.status(404).json({ message: 'Not found' });
-  res.json({ job });
+  const { worker_id: _worker, ...shown } = job;
+  res.json({ job: shown });
 });
 
 r.post('/scrape-jobs/:id/rerun', async (req, res) => {

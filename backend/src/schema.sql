@@ -321,3 +321,14 @@ CREATE TABLE IF NOT EXISTS postmaster_stats (
   PRIMARY KEY (domain, date)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_in_kind ON messages(kind, created_at) WHERE direction = 'in';
+
+-- Searches survive restarts (src/jobs/lease.js). The server process running a search renews a lease
+-- on it every couple of seconds; a search whose lease runs out, or that a stopping server handed back
+-- ('queued' with a paused_reason), is taken over by the next server process and carries on.
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS worker_id TEXT;
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ;
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS worker_rss_mb INTEGER; -- the server's last memory reading
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS paused_reason TEXT; -- shutdown | crash, while handed back
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS active_ms BIGINT NOT NULL DEFAULT 0; -- searching time so far
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS resumes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS crashes INTEGER NOT NULL DEFAULT 0;

@@ -43,6 +43,8 @@ const DEFAULT_FORM = {
 
 const JOB_TONE = { running: 'run', queued: 'queue', done: 'done', failed: 'err', cancelled: 'warn' };
 const JOB_LABEL = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Stopped' };
+// A search handed back while the server restarts shows as paused until the next server carries it on.
+const jobLabel = (j) => (j.status === 'queued' && j.paused_reason ? 'Paused' : JOB_LABEL[j.status] || j.status);
 
 function toggleIn(list, key) {
   return list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
@@ -350,7 +352,7 @@ function JobRow({ job, options, onChanged, expanded, onToggle }) {
           </span>
         </button>
         <div className="flex min-w-0 flex-col items-start gap-1.5">
-          <Status tone={JOB_TONE[job.status] || 'idle'}>{JOB_LABEL[job.status] || job.status}</Status>
+          <Status tone={JOB_TONE[job.status] || 'idle'}>{jobLabel(job)}</Status>
           {job.schedule && <Badge tone="signal">Repeats {job.schedule}</Badge>}
           {job.parent_id && !job.schedule && <Badge>Scheduled run</Badge>}
         </div>

@@ -91,6 +91,14 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   at most 8 pages per site. Sources are queried in parallel, and the crawl stops early on a site once a good
   contact is found. Big searches get more time (45 minutes for 500). Progress, a live log, each source's
   numbers and the reasons sites were skipped are shown as it runs.
+- **Carries on after a restart.** A new version going live, Railway restarting the server, a crash or the
+  server running out of memory no longer stops a search. A stopping server hands its search over (it shows as
+  **Paused** for a moment), and the next one carries it on from where it stopped: the leads already found stay,
+  sites already checked aren't fetched again, and the time limit counts only searching time. If the server
+  vanishes without handing over (killed, or out of memory), its search is picked up about 45 seconds later.
+  The search log says what happened ("The app was updated to a new version…", "The server ran out of
+  memory…"). A search that takes the server down three times in a row is stopped, with its leads kept. When
+  memory gets tight, a search checks fewer websites at once instead.
 - **Polite.** A site that answers "too many requests" is paused (honouring its Retry-After) and asked
   once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
 - **Spam Act aware.** Sites that say they don't want unsolicited email are always skipped (this can't be
@@ -312,7 +320,8 @@ from the `Dockerfile` in this repo, and `railway.json` already selects it.
 
 Keep **one replica**: the sender takes a database lock so two copies can't double-send, but there's no
 benefit to running more. On start the container runs `node src/migrate.js` (creates or updates the tables)
-and then the app. `/healthz` is the health check.
+and then the app. `/healthz` is the health check. `railway.json` gives a stopping server 30 seconds
+(`drainingSeconds`) to hand its search over and finish an email it's sending.
 
 ### How changes go live
 
@@ -323,7 +332,8 @@ Every change deploys itself. Nothing needs merging or redeploying by hand.
 3. If everything passes, `main` moves to that commit automatically. If anything fails, `main` stays as it is,
    and the live site keeps running the previous version.
 4. Railway sees the change to `main` and redeploys. A new version only takes over once its health check passes,
-   so a version that fails to start never replaces the running one.
+   so a version that fails to start never replaces the running one. A search running at the time carries on
+   in the new version.
 
 Edits made directly on `main` (for example on github.com) deploy straight away. The tests still run on them.
 

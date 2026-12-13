@@ -64,6 +64,11 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.
 - Outreach queues, it never blasts: every email goes through the paced sender (Sydney hours, warm-up, caps).
+- Searches survive restarts (every push to `main` restarts the server): the server running a search renews a
+  lease on it (`src/jobs/lease.js`); on SIGTERM it hands the search back ('queued' with a `paused_reason`), and a
+  search whose lease runs out is taken over by the next server, which carries it on with its counts and leads
+  (`runScrapeJob(job, { resumed })`). Never mark running searches as failed at startup again, and keep
+  `drainingSeconds` in `railway.json` (a number) so a stopping server has time to hand over.
 - Keep TLS certificate checks on for SMTP and IMAP (RawLeads turns them off; don't copy that).
 - Keep the Spam Act safeguards: an opt-out in every email, honoured at once, no emailing sites that ask
   not to be contacted (this can't be switched off), and every email naming Human Studios.

@@ -134,7 +134,8 @@ r.get('/dashboard', async (_req, res) => {
            COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'bounce' AND created_at > NOW() - INTERVAL '30 days')::int AS bounces_30d,
            COUNT(*) FILTER (WHERE direction = 'in' AND kind = 'unsubscribe' AND created_at > NOW() - INTERVAL '30 days')::int AS unsubscribes_30d
          FROM messages`),
-    query(`SELECT id, status, stage, verticals, discovered, crawled, qualified, target_count, created_at, started_at, finished_at, schedule
+    query(`SELECT id, status, stage, paused_reason, verticals, areas, discovered, crawled, qualified, emails_found, duplicates, target_count,
+             created_at, started_at, finished_at, schedule
            FROM scrape_jobs ORDER BY created_at DESC LIMIT 5`),
     one(`SELECT COUNT(*) FILTER (WHERE status = 'running')::int AS running,
            COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,

@@ -13,6 +13,8 @@ import { fmtDate, n, pct, timeAgo, timeUntil } from '../format.js';
 
 const JOB_TONE = { running: 'run', queued: 'queue', done: 'done', failed: 'err', cancelled: 'warn' };
 const JOB_LABEL = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Stopped' };
+// A search handed back while the server restarts shows as paused until the next server carries it on.
+const jobLabel = (j) => (j.status === 'queued' && j.paused_reason ? 'Paused' : JOB_LABEL[j.status] || j.status);
 const CAMPAIGN_TONE = { active: 'run', paused: 'warn', draft: 'idle', completed: 'done' };
 
 function SetupChecklist({ dash, settings, dns }) {
@@ -219,7 +221,7 @@ export default function Dashboard() {
                       <span className="jname truncate !normal-case">{j.verticals.map(vLabel).join(' · ')}</span>
                       <span className="jloc">{timeAgo(j.created_at)}{j.schedule ? ` · repeats ${j.schedule}` : ''}</span>
                     </div>
-                    <Status tone={JOB_TONE[j.status]}>{JOB_LABEL[j.status] || j.status}</Status>
+                    <Status tone={JOB_TONE[j.status]}>{jobLabel(j)}</Status>
                     <div className="min-w-0">
                       <div className="j-date mb-1.5"><span className="num text-cream-100">{j.qualified}</span> / {j.target_count} leads · {n(j.crawled)} sites</div>
                       <Progress value={j.qualified} max={j.target_count} tone={j.status === 'running' ? undefined : 'neutral'} />

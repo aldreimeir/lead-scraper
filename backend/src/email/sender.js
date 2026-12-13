@@ -399,8 +399,22 @@ export async function senderTick({ now = new Date() } = {}) {
 }
 
 let timer = null;
-export function startSender() {
-  timer = setInterval(() => { senderTick().catch(() => {}); }, config.workers.senderTickMs);
-  setTimeout(() => senderTick().catch(() => {}), 5000);
+let firstTick = null;
+let inflight = null; // the tick in progress, so a stopping server can let an email finish going out
+function tickNow() {
+  if (inflight) return;
+  inflight = senderTick().catch(() => {}).finally(() => { inflight = null; });
 }
-export function stopSender() { clearInterval(timer); }
+export function startSender() {
+  timer = setInterval(tickNow, config.workers.senderTickMs);
+  firstTick = setTimeout(tickNow, 5000);
+}
+/** Stops sending; resolves once an email being sent right now has gone and been recorded (or after waitMs). */
+export async function stopSender({ waitMs = 15000 } = {}) {
+  clearInterval(timer);
+  clearTimeout(firstTick);
+  if (!inflight) return;
+  let t;
+  await Promise.race([inflight, new Promise((resolve) => { t = setTimeout(resolve, waitMs); })]);
+  clearTimeout(t);
+}

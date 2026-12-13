@@ -13,6 +13,7 @@ import { REJECT_CACHE_DAYS, rejectStillApplies } from './cache-rules.js';
 import { placesConfigured } from './sources/places.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { sleep } from '../utils/pool.js';
+import { isMemoryTight, rssMb } from '../utils/memory.js';
 
 export const REJECT_LABELS = {
   no_website: 'No website',
@@ -111,19 +112,63 @@ function crawlFailureReason(r) {
   return 'unreachable';
 }
 
+const MAX_STATS = new Set(['discovered', 'duplicates']);
+const MAX_REJECTS = new Set(['seen_recently', 'blocked']);
+const MAX_SOURCE_KEYS = new Set(['found', 'new']);
+
+/**
+ * The counts of a search carried on after a restart: what it had done before (`base`, from its row)
+ * plus what it has done since (`fresh`). Websites checked and rejected for what they are add up. Places
+ * found, places already in your leads and places checked recently are found again when the search
+ * starts over its discovery, so those take the larger of the two rather than counting twice. Leads
+ * are counted from the leads the search saved (fresh.stats.qualified starts at that number).
+ */
+export function mergeResumedStats(base, fresh) {
+  if (!base) return fresh;
+  const rejectStats = { ...base.rejectStats };
+  for (const [k, v] of Object.entries(fresh.rejectStats)) {
+    rejectStats[k] = MAX_REJECTS.has(k) ? Math.max(rejectStats[k] || 0, v) : (rejectStats[k] || 0) + v;
+  }
+  const sourceStats = {};
+  for (const src of new Set([...Object.keys(base.sourceStats), ...Object.keys(fresh.sourceStats)])) {
+    const b = base.sourceStats[src] || {};
+    const f = fresh.sourceStats[src] || {};
+    sourceStats[src] = {};
+    for (const key of new Set([...Object.keys(b), ...Object.keys(f)])) {
+      sourceStats[src][key] = MAX_SOURCE_KEYS.has(key) ? Math.max(b[key] || 0, f[key] || 0) : (b[key] || 0) + (f[key] || 0);
+    }
+  }
+  const stats = {};
+  for (const key of new Set([...Object.keys(base.stats), ...Object.keys(fresh.stats)])) {
+    const b = base.stats[key] || 0;
+    const f = fresh.stats[key] || 0;
+    if (key === 'qualified') stats[key] = f;
+    else if (key !== 'rejected') stats[key] = MAX_STATS.has(key) ? Math.max(b, f) : b + f;
+  }
+  stats.rejected = Object.values(rejectStats).reduce((sum, v) => sum + v, 0);
+  return { stats, rejectStats, sourceStats };
+}
+
 /**
  * Runs one scrape job to completion. `job` is a scrape_jobs row. Progress is written to the
- * row every ~1.5s so the UI can poll it.
+ * row every ~1.5s so the UI can poll it, together with the lease that says this server runs it.
+ * `resumed` ({ message }) carries on a search a restart interrupted, from where it stopped.
+ * A `signal` aborted with the reason 'shutdown' or 'crash' hands the search back (queued) for
+ * the next server to carry on.
  */
-export async function runScrapeJob(job, { signal } = {}) {
+export async function runScrapeJob(job, { signal, resumed = null } = {}) {
   const settings = await getSettings();
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort(); // the server began stopping before the search got going
   const target = Math.max(1, Math.min(1000, job.target_count || 50));
   const limitMs = jobTimeoutMs(target);
+  // A search carried on after a restart keeps the searching time it had already used.
+  const usedMs = Number(job.active_ms) || 0;
+  const runStart = Date.now();
   let timedOut = false;
-  const timeout = setTimeout(() => { timedOut = true; abort(); }, limitMs);
+  const timeout = setTimeout(() => { timedOut = true; abort(); }, Math.max(60000, limitMs - usedMs));
   const sig = controller.signal;
 
   const stats = {
@@ -132,8 +177,33 @@ export async function runScrapeJob(job, { signal } = {}) {
   const sourceStats = {};
   const rejectStats = {};
   const log = Array.isArray(job.log) ? [...job.log] : [];
-  let stage = 'Planning searches';
+  let stage = resumed ? 'Carrying on' : 'Planning searches';
   let dirty = true;
+
+  // Carrying on after a restart: what the search had done is kept, and the websites it had already
+  // dealt with (its leads, and the sites it turned down) aren't checked or counted again.
+  const base = resumed ? {
+    stats: {
+      discovered: job.discovered || 0, crawled: job.crawled || 0, qualified: 0, emails_found: job.emails_found || 0,
+      rejected: job.rejected || 0, duplicates: job.duplicates || 0,
+    },
+    rejectStats: job.reject_stats || {},
+    sourceStats: job.source_stats || {},
+  } : null;
+  const own = new Set();
+  if (resumed) {
+    const [mine, saved] = await Promise.all([
+      query(
+        `SELECT domain FROM leads WHERE scrape_job_id = $1 AND domain IS NOT NULL
+         UNION SELECT domain FROM domain_cache WHERE crawled_at >= $2`,
+        [job.id, job.started_at || new Date()],
+      ),
+      query('SELECT COUNT(*)::int AS n FROM leads WHERE scrape_job_id = $1', [job.id]),
+    ]);
+    for (const r of mine.rows) own.add(r.domain);
+    stats.qualified = saved.rows[0].n;
+    stats.discovered = own.size;
+  }
 
   // Keeps every success/warning; rejections ("skip") are trimmed first when the log grows.
   const note = (level, msg) => {
@@ -155,26 +225,46 @@ export async function runScrapeJob(job, { signal } = {}) {
     dirty = true;
   };
 
+  if (resumed) note('warn', `${resumed.message} Carrying on from where it stopped: ${stats.qualified} of ${target} leads found so far.`);
+
+  // Progress is saved every ~1.5s, renewing the lease (heartbeat_at). Only while this server still
+  // holds the search: if another one has taken it over, this one stops quietly.
+  const owner = job.worker_id ?? null;
+  let leaseLost = false;
   const flush = async (final = {}) => {
-    if (!dirty && !Object.keys(final).length) return;
-    dirty = false;
-    const sets = {
-      stage, ...stats, source_stats: JSON.stringify(sourceStats), reject_stats: JSON.stringify(rejectStats), log: JSON.stringify(log), ...final,
-    };
+    const sets = { worker_rss_mb: rssMb(), active_ms: usedMs + (Date.now() - runStart) };
+    if (dirty || Object.keys(final).length) {
+      dirty = false;
+      const m = mergeResumedStats(base, { stats, rejectStats, sourceStats });
+      Object.assign(sets, {
+        stage, ...m.stats, source_stats: JSON.stringify(m.sourceStats), reject_stats: JSON.stringify(m.rejectStats), log: JSON.stringify(log),
+      }, final);
+    }
     const keys = Object.keys(sets);
-    await query(
-      `UPDATE scrape_jobs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`,
-      [job.id, ...keys.map((k) => sets[k])],
-    ).catch((err) => console.error('[scrape] progress update failed:', err.message));
+    const heartbeat = 'heartbeat_at' in sets ? '' : ', heartbeat_at = NOW()';
+    const res = await query(
+      `UPDATE scrape_jobs SET ${keys.map((k, i) => `${k} = $${i + 3}`).join(', ')}${heartbeat}
+       WHERE id = $1 AND worker_id IS NOT DISTINCT FROM $2 RETURNING cancel_requested`,
+      [job.id, owner, ...keys.map((k) => sets[k])],
+    ).catch((err) => { console.error('[scrape] progress update failed:', err.message); return null; });
+    if (res && !res.rowCount && !leaseLost) {
+      leaseLost = true;
+      console.warn(`[scrape] #${job.id} is being run by another server now; this one stops here`);
+      abort();
+    }
+    return res;
   };
   let flushing = false;
   const flusher = setInterval(async () => {
     if (flushing) return;
     flushing = true;
-    await flush().finally(() => { flushing = false; });
-    // Cancellation requested from the UI (works across restarts of the poll loop too).
-    const { rows } = await query('SELECT cancel_requested FROM scrape_jobs WHERE id = $1', [job.id]).catch(() => ({ rows: [] }));
-    if (rows[0]?.cancel_requested) { note('warn', 'Cancelled'); abort(); }
+    try {
+      const res = await flush();
+      // Cancellation requested from the UI, on whichever server runs the search.
+      if (res?.rows[0]?.cancel_requested && !sig.aborted) { note('warn', 'Cancelled'); abort(); }
+    } finally {
+      flushing = false;
+    }
   }, 1500);
 
   // ---- Existing state: leads we already have, suppressed addresses, recently rejected domains.
@@ -199,6 +289,7 @@ export async function runScrapeJob(job, { signal } = {}) {
 
   // Why a website would be skipped before crawling, or null.
   const skipReason = (root, { manual = false } = {}) => {
+    if (own.has(root)) return 'own';
     if (claimed.has(root)) return 'queued';
     if (isBlockedHost(root, blocked)) return 'blocked';
     if (existingDomains.has(root)) return 'duplicate';
@@ -221,6 +312,7 @@ export async function runScrapeJob(job, { signal } = {}) {
     const host = website && hostOf(website);
     if (!host) return;
     const root = rootDomain(host);
+    if (own.has(root)) return; // dealt with before a restart
     bumpSource(c.source, 'found');
     if (claimed.has(root)) return;
     claimed.add(root);
@@ -241,7 +333,7 @@ export async function runScrapeJob(job, { signal } = {}) {
     },
     limit: Math.min(15000, Math.max(1500, target * 25)),
   });
-  note('info', `Searching ${verticals.length} sector${verticals.length > 1 ? 's' : ''} with ${sources.join(', ') || 'no sources'} — target ${target} leads`);
+  if (!resumed) note('info', `Searching ${verticals.length} sector${verticals.length > 1 ? 's' : ''} with ${sources.join(', ') || 'no sources'} — target ${target} leads`);
   if (!tasks.length) note('warn', 'No discovery sources are available. Add an API key or enable OpenStreetMap/editorial sources.');
 
   let inserting = 0;
@@ -309,7 +401,7 @@ export async function runScrapeJob(job, { signal } = {}) {
       const res = await resolveWebsite(candidate.name, { address: candidate.address, signal: sig, fashion: candidate.vertical === 'fashion' });
       if (!res?.website) { reject('no_website'); return; }
       const root = rootDomain(hostOf(res.website));
-      if (claimed.has(root)) return;
+      if (own.has(root) || claimed.has(root)) return;
       claimed.add(root);
       if (existingDomains.has(root)) { stats.duplicates += 1; return; }
       if (recentRejects.has(root)) { reject('seen_recently'); return; }
@@ -338,6 +430,7 @@ export async function runScrapeJob(job, { signal } = {}) {
     const root = rootDomain(crawl.domain);
     if (root !== rootDomain(hostOf(candidate.website))) {
       // Redirected to another domain (e.g. brand.com.au -> brand.com): dedupe on the real one.
+      if (own.has(root)) return;
       if (existingDomains.has(root) || claimed.has(root)) { stats.duplicates += 1; return; }
       claimed.add(root);
     }
@@ -372,8 +465,20 @@ export async function runScrapeJob(job, { signal } = {}) {
     note('ok', `✓ ${lead.company} — ${lead.email || 'contact form'} · ${lead.suburb || 'Sydney'} · score ${lead.quality_score}`);
   };
 
+  let active = 0;
+  let slowedForMemory = false;
   const workers = Array.from({ length: config.scraper.concurrency }, async () => {
     while (!done()) {
+      // Close to the memory limit: check fewer websites at once rather than let the server run out.
+      if (active >= 2 && isMemoryTight()) {
+        if (!slowedForMemory) {
+          slowedForMemory = true;
+          note('warn', 'Memory is running low, so this search is checking fewer websites at once to keep the server up.');
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(400, sig);
+        continue;
+      }
       const c = queue.shift();
       if (!c) {
         if (discoveryFinished) break; // only discovery adds work
@@ -382,11 +487,14 @@ export async function runScrapeJob(job, { signal } = {}) {
         continue;
       }
       if (discoveryFinished) stage = `Checking websites — ${queue.size} left in queue`;
+      active += 1;
       try {
         // eslint-disable-next-line no-await-in-loop
         await processCandidate(c);
       } catch (err) {
         note('error', `${c.website || c.name}: ${err.message}`);
+      } finally {
+        active -= 1;
       }
     }
   });
@@ -405,9 +513,24 @@ export async function runScrapeJob(job, { signal } = {}) {
     signal?.removeEventListener('abort', abort);
   }
   controller.abort(); // stop discovery requests still in flight (target reached / time limit)
-  await discovery.catch(() => {});
+  // A stopping server doesn't wait long for discovery (it may be waiting on the directory download).
+  const stopping = signal?.aborted && ['shutdown', 'crash'].includes(signal.reason);
+  if (stopping) await Promise.race([discovery.catch(() => {}), sleep(2000)]);
+  else await discovery.catch(() => {});
+  // Another server has taken this search over (this one stopped renewing its lease): leave it be.
+  if (leaseLost) return { status: 'lost', ...stats };
 
   const cancelled = (await query('SELECT cancel_requested FROM scrape_jobs WHERE id = $1', [job.id])).rows[0]?.cancel_requested;
+  // The server is stopping: hand the search back so the next server carries it on at once.
+  const handoff = !cancelled && stopping ? signal.reason : null;
+  if (handoff) {
+    note('warn', handoff === 'crash'
+      ? 'The server hit an error and is restarting. This search will carry on from here by itself.'
+      : 'The server is restarting (a new version, or Railway restarting it). This search will carry on from here by itself.');
+    stage = 'Paused while the server restarts. It carries on by itself.';
+    await flush({ status: 'queued', paused_reason: handoff, heartbeat_at: null });
+    return { status: 'paused', ...stats };
+  }
   if (cancelled) finalStatus = 'cancelled';
   else if (timedOut) note('warn', `Stopped at the ${Math.round(limitMs / 60000)}-minute limit for one search. Run it again to carry on from here.`);
   const reached = stats.qualified >= target;

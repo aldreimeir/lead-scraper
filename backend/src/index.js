@@ -164,15 +164,34 @@ if (isMain) {
       startPostmasterSync({ afterSync: () => googleSpamGuard() });
     }
   });
-  const shutdown = () => {
-    console.log('[server] shutting down');
-    stopJobRunner();
-    stopSender();
+  // Railway sends SIGTERM when it replaces or restarts the server (railway.json gives it 30 seconds
+  // before SIGKILL). A running search is handed back for the next server to carry on, and an email
+  // being sent is let finish, before the database connection closes.
+  let shuttingDown = false;
+  const shutdown = async (why, code = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] shutting down (${why})`);
+    setTimeout(() => process.exit(code), 25000).unref();
+    server.close();
     stopInboxSync();
     stopPostmasterSync();
-    server.close(() => pool.end().finally(() => process.exit(0)));
-    setTimeout(() => process.exit(0), 10000).unref();
+    await Promise.allSettled([
+      stopJobRunner({ reason: why === 'crash' ? 'crash' : 'shutdown', waitMs: 15000 }),
+      stopSender({ waitMs: 15000 }),
+    ]);
+    await pool.end().catch(() => {});
+    process.exit(code);
   };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  // A stray rejected promise (a dropped connection, say) is logged rather than taking the server down.
+  process.on('unhandledRejection', (reason) => {
+    console.error('[server] unhandled promise rejection (the server keeps running):', reason);
+  });
+  // A real crash: hand the search back, then exit so Railway restarts the server, which carries it on.
+  process.on('uncaughtException', (err) => {
+    console.error('[server] crashed:', err);
+    shutdown('crash', 1);
+  });
 }

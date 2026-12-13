@@ -23,7 +23,9 @@ export default function JobConsole({ job, options, actions }) {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const queued = job.status === 'queued';
+  // Handed back by a server that was restarting: the next one carries it on in a moment.
+  const paused = job.status === 'queued' && Boolean(job.paused_reason);
+  const queued = job.status === 'queued' && !paused;
   const secs = elapsedSeconds(job, now);
   const pct = job.target_count ? Math.min(100, (job.qualified / job.target_count) * 100) : 0;
   const perMin = secs > 20 ? Math.round((job.crawled / secs) * 60) : null;
@@ -35,8 +37,8 @@ export default function JobConsole({ job, options, actions }) {
       <div className="con-scan" />
       <div className="con-in">
         <div className="con-top">
-          <span className="con-tag"><i />{queued ? 'Queued' : 'Searching'} · {area}</span>
-          <span className="con-meta">{queued ? 'Starts when the current search ends' : `${fmtElapsed(secs)}${perMin ? ` · ${perMin} sites/min` : ''}`}</span>
+          <span className="con-tag"><i />{paused ? 'Paused' : queued ? 'Queued' : 'Searching'} · {area}</span>
+          <span className="con-meta">{paused ? 'Carries on by itself in a moment' : queued ? 'Starts when the current search ends' : `${fmtElapsed(secs)}${perMin ? ` · ${perMin} sites/min` : ''}`}</span>
         </div>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="con-title min-w-0">{sectors || 'Lead search'}</div>

@@ -1290,3 +1290,70 @@ describe('signs a brand is due for a refresh ("why now")', () => {
     assert.deepEqual(keys({ homeText: text.repeat(20), allText: text }), []);
   });
 });
+
+describe('searches carry on after a restart', async () => {
+  const lease = await import('../src/jobs/lease.js');
+  const { mergeResumedStats } = await import('../src/scraper/pipeline.js');
+  const { isMemoryTight } = await import('../src/utils/memory.js');
+  const me = 'dep-2|bbbbbbb|host-2|1|aaaaaa';
+  const why = (prev, opts = {}) => lease.describeInterruption(prev, { me, ...opts });
+
+  it('names this server process by deployment, version and host', () => {
+    const w = lease.parseWorker(lease.WORKER_ID);
+    assert.ok(w.deployment && w.host && w.nonce, lease.WORKER_ID);
+    assert.deepEqual(lease.parseWorker('dep-1|-|h|7|abc'), { deployment: 'dep-1', commit: null, host: 'h', pid: '7', nonce: 'abc' });
+  });
+
+  it('says why a search stopped, and only counts crashes towards the limit', () => {
+    // A new version: whether the old server handed the search back or was stopped before it could.
+    for (const status of ['queued', 'running']) {
+      const r = why({ status, worker: 'dep-1|aaaaaaa|host-1|1|x', paused: status === 'queued' ? 'shutdown' : null });
+      assert.equal(r.kind, 'update');
+      assert.equal(r.crash, false);
+      assert.match(r.message, /updated to a new version/);
+    }
+    assert.equal(why({ status: 'running', worker: 'dep-1|bbbbbbb|host-1|1|x' }).kind, 'redeploy');
+    // The same deployment restarted: handed back cleanly, after an error, or gone without a word.
+    assert.deepEqual(
+      [why({ status: 'queued', worker: 'dep-2|bbbbbbb|host-2|1|old', paused: 'shutdown' })].map((r) => [r.kind, r.crash]),
+      [['restart', false]],
+    );
+    assert.equal(why({ status: 'queued', worker: 'dep-2|bbbbbbb|host-2|1|old', paused: 'crash' }).crash, true);
+    const oom = why({ status: 'running', worker: 'dep-2|bbbbbbb|host-2|1|old', rssMb: 470 }, { memoryLimitMb: 512 });
+    assert.equal(oom.kind, 'memory');
+    assert.match(oom.message, /ran out of memory .*470 of 512 MB/);
+    const sudden = why({ status: 'running', worker: 'dep-2|bbbbbbb|host-2|1|old', rssMb: 200 }, { memoryLimitMb: 512 });
+    assert.equal(sudden.kind, 'sudden');
+    assert.equal(sudden.crash, true);
+    // A search started before this existed has no server name on it.
+    assert.equal(why({ status: 'running', worker: null }).kind, 'restart');
+  });
+
+  it('keeps the counts of the first run without counting the same places twice', () => {
+    const base = {
+      stats: { discovered: 400, crawled: 120, qualified: 0, emails_found: 60, rejected: 100, duplicates: 30 },
+      rejectStats: { no_email: 50, unreachable: 20, seen_recently: 30 },
+      sourceStats: { overture: { found: 400, new: 300, checked: 120, qualified: 20, errors: 1 } },
+    };
+    // Since the restart: discovery found 380 again (plus the 25 places the search had dealt with).
+    const fresh = {
+      stats: { discovered: 405, crawled: 40, qualified: 28, emails_found: 15, rejected: 45, duplicates: 29 },
+      rejectStats: { no_email: 10, seen_recently: 35 },
+      sourceStats: { overture: { found: 380, new: 280, checked: 40, qualified: 8 }, editorial: { found: 5, new: 5, checked: 2, qualified: 0 } },
+    };
+    const m = mergeResumedStats(base, fresh);
+    assert.deepEqual(m.stats, { discovered: 405, crawled: 160, qualified: 28, emails_found: 75, duplicates: 30, rejected: 115 });
+    assert.deepEqual(m.rejectStats, { no_email: 60, unreachable: 20, seen_recently: 35 });
+    assert.deepEqual(m.sourceStats.overture, { found: 400, new: 300, checked: 160, qualified: 28, errors: 1 });
+    assert.deepEqual(m.sourceStats.editorial, { found: 5, new: 5, checked: 2, qualified: 0 });
+    // A search that wasn't interrupted is saved as it is.
+    assert.equal(mergeResumedStats(null, fresh), fresh);
+  });
+
+  it('slows a search down only when memory is close to a known limit', () => {
+    const mb = 1048576;
+    assert.equal(isMemoryTight({ rss: 400 * mb, limit: 512 * mb }), true);
+    assert.equal(isMemoryTight({ rss: 300 * mb, limit: 512 * mb }), false);
+    assert.equal(isMemoryTight({ rss: 4000 * mb, limit: 0 }), false, 'no known limit, no slowing down');
+  });
+});

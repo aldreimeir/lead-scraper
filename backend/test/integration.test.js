@@ -1108,3 +1108,139 @@ test('Find: the newer sectors, venues and “Only brands due for a refresh”', 
   assert.match(csv.data, /Copyright line last updated 2019; Website isn’t built for phones/);
   await mods.db.query('DELETE FROM leads WHERE id = $1', [id]);
 });
+
+test('a search carries on after the server restarts, crashes or is replaced', { skip }, async () => {
+  const http = await import('node:http');
+  const runner = await import('../src/jobs/runner.js');
+  const { runScrapeJob } = await import('../src/scraper/pipeline.js');
+  const { WORKER_ID } = await import('../src/jobs/lease.js');
+  const { db } = mods;
+  const waitFor = async (check, ms = 15000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop
+      const v = await check();
+      if (v) return v;
+      if (Date.now() > end) throw new Error('timed out waiting');
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => { setTimeout(r, 150); });
+    }
+  };
+  // Small local websites: two answer at once, one keeps the search waiting until it's let go.
+  const page = '<html><head><title>Test Studio</title></head><body><h1>Test Studio</h1><p>Objects and prints.</p></body></html>';
+  const site = (held = false) => {
+    const s = { hits: 0, held, waiting: [] };
+    s.server = http.createServer((req, res) => {
+      s.hits += 1;
+      if (s.held) { s.waiting.push(res); return; }
+      res.writeHead(200, { 'content-type': 'text/html' }).end(page);
+    });
+    return new Promise((resolve) => { s.server.listen(0, '127.0.0.1', () => { s.url = `http://127.0.0.1:${s.server.address().port}/`; resolve(s); }); });
+  };
+  const [a, b, slow] = await Promise.all([site(), site(), site(true)]);
+  const close = () => Promise.all([a, b, slow].map((s) => new Promise((r) => { s.server.closeAllConnections?.(); s.server.close(() => r()); })));
+  const newJob = (fields = {}) => db.one(
+    `INSERT INTO scrape_jobs (verticals, sources, seed_urls, target_count, min_score, status, stage, worker_id, heartbeat_at, started_at, crashes)
+     VALUES ('{fashion}', '{manual}', $1, 5, 40, $2, 'Waiting to start', $3, $4, $5, $6) RETURNING *`,
+    [fields.seeds || [a.url, b.url, slow.url], fields.status || 'queued', fields.worker || null, fields.heartbeat || null, fields.started || null, fields.crashes || 0],
+  );
+  try {
+    await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+    await db.query(`UPDATE scrape_jobs SET status = 'cancelled' WHERE status IN ('queued', 'running')`);
+    await db.query('DELETE FROM domain_cache');
+
+    // 1. A server that is being replaced hands its search back instead of losing it.
+    const job = await newJob();
+    const firstRun = runner.pump();
+    await waitFor(async () => (await db.one('SELECT crawled FROM scrape_jobs WHERE id = $1', [job.id])).crawled >= 2 && slow.hits > 0);
+    const live = await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [job.id]);
+    assert.equal(live.status, 'running');
+    assert.equal(live.worker_id, WORKER_ID);
+    assert.ok(live.heartbeat_at, 'the server renews its lease while it searches');
+    await runner.stopJobRunner({ reason: 'shutdown', waitMs: 10000 });
+    await firstRun;
+    const paused = await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [job.id]);
+    assert.equal(paused.status, 'queued');
+    assert.equal(paused.paused_reason, 'shutdown');
+    assert.equal(paused.heartbeat_at, null);
+    assert.equal(paused.crawled, 2, 'the site still loading when the server stopped is not counted');
+    assert.equal(paused.finished_at, null);
+    assert.ok(Number(paused.active_ms) > 0);
+    assert.ok(paused.log.some((l) => /server is restarting.*carry on from here by itself/.test(l.msg)), JSON.stringify(paused.log));
+    const list = await api('GET', '/api/scrape-jobs');
+    assert.equal(list.data.jobs.find((j) => j.id === job.id).paused_reason, 'shutdown', 'the dashboard shows it as paused');
+    const detail = await api('GET', `/api/scrape-jobs/${job.id}`);
+    assert.equal(detail.data.job.worker_id, undefined, 'which server runs it stays internal');
+
+    // 2. The next server carries it on: the sites already checked aren't fetched again.
+    slow.held = false;
+    for (const res of slow.waiting.splice(0)) res.destroy();
+    const hitsBefore = { a: a.hits, b: b.hits };
+    runner.startJobRunner();
+    const done = await waitFor(async () => {
+      const j = await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [job.id]);
+      return ['done', 'failed', 'cancelled'].includes(j.status) && j;
+    }, 30000);
+    await runner.stopJobRunner();
+    assert.equal(done.status, 'done', done.error || done.stage);
+    assert.equal(done.resumes, 1);
+    assert.equal(done.crashes, 0);
+    assert.equal(done.paused_reason, null);
+    assert.equal(done.crawled, 3, 'two sites before the restart, the third after it');
+    assert.deepEqual({ a: a.hits, b: b.hits }, hitsBefore, 'sites checked before the restart are not fetched again');
+    assert.ok(done.log.some((l) => /The server was restarted while this search was running\. Carrying on from where it stopped: 0 of 5 leads/.test(l.msg)), JSON.stringify(done.log));
+    assert.equal(Object.values(done.reject_stats).reduce((s, n) => s + n, 0), done.rejected);
+
+    // 3. A server stuck long enough for another to take its search over stops quietly, without
+    //    overwriting the new server's progress.
+    slow.held = true;
+    const stuck = await newJob({ seeds: [slow.url], status: 'running', worker: 'local|-|stuck-host|1|aaaaaa' });
+    const stuckRun = runScrapeJob(stuck);
+    await waitFor(async () => (await db.one('SELECT heartbeat_at FROM scrape_jobs WHERE id = $1', [stuck.id])).heartbeat_at);
+    await db.query(`UPDATE scrape_jobs SET worker_id = 'local|-|new-host|1|bbbbbb', stage = 'Taken over' WHERE id = $1`, [stuck.id]);
+    const lost = await stuckRun;
+    assert.equal(lost.status, 'lost');
+    const after = await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [stuck.id]);
+    assert.equal(after.worker_id, 'local|-|new-host|1|bbbbbb');
+    assert.equal(after.stage, 'Taken over');
+    assert.equal(after.status, 'running');
+    for (const res of slow.waiting.splice(0)) res.destroy();
+    slow.held = false;
+
+    // 4. A server that vanished (no hand-back): its lease runs out and the search is taken over,
+    //    but not while another server is still running a search.
+    await db.query(`UPDATE scrape_jobs SET status = 'done' WHERE id = $1`, [stuck.id]);
+    const gone = await newJob({ status: 'running', worker: 'dep-old|abc1234|old-host|1|cccccc', heartbeat: new Date(Date.now() - 120000), started: new Date(Date.now() - 300000) });
+    const busy = await newJob({ status: 'running', worker: 'dep-x|abc1234|x-host|1|dddddd', heartbeat: new Date() });
+    assert.equal(await runner.claimNext({ worker: 'dep-new|def5678|new-host|1|eeeeee' }), null, 'one search at a time');
+    await db.query(`UPDATE scrape_jobs SET status = 'done' WHERE id = $1`, [busy.id]);
+    const taken = await runner.claimNext({ worker: 'dep-new|def5678|new-host|1|eeeeee' });
+    assert.equal(taken.id, gone.id);
+    assert.equal(taken.prev_status, 'running');
+    assert.equal(taken.prev_worker, 'dep-old|abc1234|old-host|1|cccccc');
+    assert.equal(taken.resumes, 1);
+    assert.equal(taken.worker_id, 'dep-new|def5678|new-host|1|eeeeee');
+    // A search cancelled while its server was gone just stops.
+    await db.query(`UPDATE scrape_jobs SET heartbeat_at = NOW() - INTERVAL '2 minutes' WHERE id = $1`, [gone.id]);
+    const cancelled = await api('POST', `/api/scrape-jobs/${gone.id}/cancel`);
+    assert.equal(cancelled.data.job.status, 'cancelled');
+    assert.ok(cancelled.data.job.finished_at);
+
+    // 5. A search that keeps taking the server down is stopped after the third restart, its leads kept.
+    const crashing = await newJob({
+      seeds: [a.url], status: 'running', worker: 'local|-|same-host|1|ffffff', heartbeat: new Date(Date.now() - 120000), started: new Date(Date.now() - 600000), crashes: 3,
+    });
+    runner.startJobRunner();
+    const failed = await waitFor(async () => {
+      const j = await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [crashing.id]);
+      return j.status === 'failed' && j;
+    });
+    await runner.stopJobRunner();
+    assert.equal(failed.crashes, 4);
+    assert.match(failed.error, /stopped suddenly 4 times during this search.*0 leads it found are kept/);
+    assert.equal(a.hits, hitsBefore.a, 'it was not run again');
+  } finally {
+    await runner.stopJobRunner();
+    await close();
+  }
+});
