@@ -123,7 +123,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
           {/* ── Left: compose ── */}
           <div>
             {/* ADD BLOCK toolbar */}
-            <div style={{ marginBottom: 12, padding: '8px 12px', background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 8 }}>
+            <div style={{ marginBottom: 12, padding: '8px 12px', background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--muted)', letterSpacing: '.08em' }}>ADD BLOCK</span>
                 <div style={{ display: 'flex', gap: 4 }}>
@@ -146,7 +146,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                   { type: 'spacer', icon: '+', label: 'Spacer' },
                 ].map((bt) => (
                   <button key={bt.type} type="button" onClick={() => addBlock(bt.type)} title={`Add ${bt.label.toLowerCase()}`}
-                    style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 10px', borderRadius: 6, background: 'var(--glass)', border: '1px solid var(--border)', cursor: 'pointer', fontSize: 12, color: 'var(--text)', transition: 'border-color .12s' }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 10px', borderRadius: 0, background: 'var(--glass)', border: '1px solid var(--border)', cursor: 'pointer', fontSize: 12, color: 'var(--text)', transition: 'border-color .12s' }}
                     onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--teal)'; }}
                     onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--border)'; }}>
                     {bt.icon === 'btn'
@@ -162,7 +162,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
             {/* Block list */}
             <div style={{ marginBottom: 14 }}>
               {blocks.length === 0 && (
-                <div style={{ textAlign: 'center', color: 'var(--muted)', fontSize: 13, padding: '20px 0', border: '1px dashed var(--border)', borderRadius: 8 }}>
+                <div style={{ textAlign: 'center', color: 'var(--muted)', fontSize: 13, padding: '20px 0', border: '1px dashed var(--border)', borderRadius: 0 }}>
                   Click blocks above to add content
                 </div>
               )}
@@ -238,7 +238,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
             </div>
 
             {/* EMAIL STYLING */}
-            <div style={{ background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 8, padding: '14px 16px', marginBottom: 10 }}>
+            <div style={{ background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0, padding: '14px 16px', marginBottom: 10 }}>
               <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.1em', color: 'var(--muted)', marginBottom: 12 }}>Email Styling</div>
               <div style={{ marginBottom: 12 }}>
                 <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 5 }}>Font</div>
@@ -284,7 +284,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
 
             {/* Logo panel */}
             {logo.enabled && (
-              <div style={{ background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 8, padding: '14px 16px', marginBottom: 10 }}>
+              <div style={{ background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0, padding: '14px 16px', marginBottom: 10 }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.1em', color: 'var(--muted)', marginBottom: 10 }}>Logo</div>
                 {/^https:\/\//i.test(logo.src || '') && <img src={logo.src} alt="Logo" style={{ maxHeight: 48, maxWidth: 160, marginBottom: 10, display: 'block', borderRadius: 4 }} />}
                 <input value={logo.src || ''} onChange={(e) => setLogo((l) => ({ ...l, src: e.target.value }))} placeholder="https://…" style={{ width: '100%', marginBottom: 4 }} aria-label="Logo link" />
@@ -296,7 +296,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
 
             {/* Footer panel */}
             {footer.enabled && (
-              <div style={{ background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 8, padding: '14px 16px', marginBottom: 10 }}>
+              <div style={{ background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0, padding: '14px 16px', marginBottom: 10 }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.1em', color: 'var(--muted)', marginBottom: 10 }}>Footer</div>
                 <textarea value={footer.content || ''} onChange={(e) => setFooter((f) => ({ ...f, content: e.target.value }))} aria-label="Footer text"
                   placeholder={'Human Studios\nSydney'}
@@ -318,7 +318,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
           {/* ── Right: preview ── */}
           <div style={{ position: 'sticky', top: 16 }}>
             <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.08em', color: 'var(--muted)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--signal-glow)', boxShadow: '0 0 6px 1px rgba(var(--accent-rgb),.35)', display: 'inline-block' }} />
+              <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--signal-glow)', display: 'inline-block' }} />
               Preview — <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>click to select · type to edit</span>
             </div>
             <ReadingPane compact subject="Email Preview" fromName={meta?.sender?.name} fromEmail={meta?.sender?.email}
@@ -401,7 +401,7 @@ export default function OutreachTemplates({ templates, setTemplates, meta }) {
                   <div style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.subject}</div>
                 </div>
                 <button type="button" className="btn btn-sm" onClick={() => setEditing(t)}>Edit</button>
-                <button type="button" className="btn btn-sm" style={{ color: '#f87171' }} onClick={() => del(t.id)}>Delete</button>
+                <button type="button" className="btn btn-sm" style={{ color: 'var(--red)' }} onClick={() => del(t.id)}>Delete</button>
               </div>
             ))}
           </div>

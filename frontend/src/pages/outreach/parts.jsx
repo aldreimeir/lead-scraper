@@ -8,7 +8,7 @@ export const SRC_ICON = {
 };
 export const srcCellClass = (src) => (src === 'manual' ? 'ig' : src === 'google_search' ? 'web' : 'maps');
 
-// The theme's solid accent fill: a white key on DARK, a black key on LITE (tokens in instrument.css).
+// The theme's solid fill: white on DARK, black on LITE (tokens in instrument.css).
 export const FILL_BG = 'var(--solid)';
 const ON_SHADOW = 'var(--solid-shadow)';
 
@@ -16,14 +16,14 @@ const ON_SHADOW = 'var(--solid-shadow)';
 export function ModeToggle({ rawMode, onChange, boxed = false }) {
   return (
     <div style={boxed
-      ? { display: 'flex', background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }
-      : { display: 'flex', background: 'var(--glass)', borderRadius: 8, padding: 3, gap: 3, flexShrink: 0 }}
+      ? { display: 'flex', background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0, overflow: 'hidden', flexShrink: 0 }
+      : { display: 'flex', background: 'var(--glass)', borderRadius: 0, padding: 3, gap: 3, flexShrink: 0 }}
     >
       {[['builder', 'Builder'], ['raw', 'Plain Text']].map(([k, l]) => {
         const on = (k === 'raw') === rawMode;
         return (
           <button key={k} type="button" onClick={() => onChange(k === 'raw')} aria-pressed={on} style={{
-            padding: boxed ? '6px 16px' : '5px 14px', borderRadius: boxed ? 0 : 6, fontSize: 12, fontWeight: 600,
+            padding: boxed ? '6px 16px' : '5px 14px', borderRadius: 0, fontSize: 12, fontWeight: 600,
             border: 'none', cursor: 'pointer', transition: 'all .15s',
             background: on ? FILL_BG : 'transparent',
             textShadow: 'none',
@@ -36,12 +36,12 @@ export function ModeToggle({ rawMode, onChange, boxed = false }) {
   );
 }
 
-/** A clickable merge tag, in RawLeads' lit-key style. */
+/** A clickable merge tag. */
 export function MergeTag({ tag, onClick, title }) {
   return (
     <span role="button" tabIndex={0} title={title} onClick={onClick} onKeyDown={(e) => { if (e.key === 'Enter') onClick?.(); }} style={{
       fontSize: 10, cursor: 'pointer', padding: '2px 7px', borderRadius: 4,
-      background: 'var(--teal-glow)', color: 'var(--teal)', border: '1px solid var(--border-teal)', textShadow: '0 0 6px rgba(255,255,255,.25)', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 1px rgba(0,0,0,.25)',
+      background: 'var(--teal-glow)', color: 'var(--teal)', border: '1px solid var(--border-teal)',
     }}>{tag}</span>
   );
 }
@@ -52,7 +52,7 @@ export const panelLabel = { fontSize: 10, fontWeight: 700, letterSpacing: '.1em'
 export function ReadingPane({ subject, fromName, fromEmail, to, children, bodyStyle, onBodyClick, compact = false }) {
   const initial = (fromName || 'H').trim()[0]?.toUpperCase() || 'H';
   return (
-    <div style={{ borderRadius: 10, overflow: 'hidden', border: '1px solid var(--border)', boxShadow: '0 4px 24px rgba(0,0,0,.5)' }}>
+    <div style={{ borderRadius: 0, overflow: 'hidden', border: '1px solid var(--border)' }}>
       <div style={{ background: 'var(--surf)', borderBottom: '1px solid var(--border)' }}>
         <div style={{ padding: compact ? '12px 16px 0' : '14px 20px 0', display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ fontFamily: 'inherit', fontSize: compact ? 16 : 17, fontWeight: 600, color: 'var(--text)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', letterSpacing: '-.01em' }}>
@@ -99,7 +99,7 @@ export function PlainEmailBody({ text, placeholder }) {
   );
 }
 
-const LINT_TONE = { error: '#e05252', warn: '#d4a54a', info: 'var(--muted)' };
+const LINT_TONE = { error: 'var(--red)', warn: 'var(--yellow)', info: 'var(--muted)' };
 
 /** What the inbox checker thinks of the email: errors stop sending, warnings are advice. */
 export function InboxCheck({ lint, issues, loading, error }) {
@@ -126,7 +126,7 @@ export function InboxCheck({ lint, issues, loading, error }) {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
         {all.map((i) => (
           <div key={i.message} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, lineHeight: 1.5, color: 'var(--text)' }}>
-            <span style={{ width: 7, height: 7, borderRadius: '50%', background: LINT_TONE[i.level], boxShadow: i.level === 'info' ? 'none' : `0 0 6px ${LINT_TONE[i.level]}`, flexShrink: 0, marginTop: 5 }} />
+            <span style={{ width: 7, height: 7, borderRadius: '50%', background: LINT_TONE[i.level], flexShrink: 0, marginTop: 5 }} />
             <span style={{ color: i.level === 'info' ? 'var(--muted)' : 'var(--text)' }}>{i.message}</span>
           </div>
         ))}

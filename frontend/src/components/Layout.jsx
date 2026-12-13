@@ -6,7 +6,7 @@ import { cx, ThemeSwitch } from './ui.jsx';
 import { IconChart, IconSearch, IconUsers, IconSend, IconShield, IconSettings, IconLogout } from './Icons.jsx';
 import ReputationAlert from './ReputationAlert.jsx';
 
-// The instrument's key row: word keys on desktop, icons on small screens, settings is always a gear.
+// The nav row: words on desktop, icons on small screens, settings is always a gear.
 const NAV = [
   { to: '/', label: 'Overview', icon: IconChart, end: true },
   { to: '/find', label: 'Find', icon: IconSearch, badge: 'job' },
@@ -38,7 +38,7 @@ export default function Layout({ user, onLogout }) {
   const refresh = useCallback(async () => setNav(await get('/nav')), []);
   useEffect(() => { refresh().catch(() => {}); }, [refresh, location.pathname]);
   usePoll(refresh, nav?.activeJob ? 4000 : 20000);
-  // Only the content area scrolls (the instrument stays put), so a new page starts at its top.
+  // Only the content area scrolls (the top bar stays put), so a new page starts at its top.
   useEffect(() => { scroller.current?.scrollTo({ top: 0 }); }, [location.pathname]);
   const scrollToId = useCallback((id) => {
     const el = document.getElementById(id);
@@ -56,7 +56,7 @@ export default function Layout({ user, onLogout }) {
       <div className="chassis">
         <header className="topbar">
           <Link to="/" className="brand-plate no-underline" aria-label="Human Studios Outreach: overview">
-            <span className="brand-name">Human<span className="brand-accent">Studios</span></span>
+            <span className="brand-name">human studios</span>
           </Link>
           <nav className="keytray nav-tray" aria-label="Main">
             {NAV.map((item) => {
@@ -95,7 +95,7 @@ export default function Layout({ user, onLogout }) {
   );
 }
 
-/** Page heading in the instrument style: big title, optional count readout, actions on the right. */
+/** Page heading: big title, optional count, actions on the right. */
 export function PageHeader({ title, subtitle, actions, count, trail }) {
   return (
     <>

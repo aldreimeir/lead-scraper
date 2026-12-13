@@ -12,12 +12,12 @@ const FILTERS = [
 ];
 const STATUS_STYLE = {
   sent: { background: 'rgba(var(--accent-rgb),.08)', color: 'var(--teal)' },
-  replied: { background: 'rgba(82,168,120,.15)', color: '#5fb487' },
+  replied: { background: 'rgba(127,143,106,.15)', color: 'var(--green)' },
   queued: { background: 'rgba(116,116,116,.14)', color: 'var(--dim)' },
-  paused: { background: 'rgba(212,165,74,.14)', color: '#d4a54a' },
-  opted_out: { background: 'rgba(212,165,74,.14)', color: '#d4a54a' },
-  bounced: { background: 'rgba(239,68,68,.15)', color: '#ef4444' },
-  failed: { background: 'rgba(239,68,68,.15)', color: '#ef4444' },
+  paused: { background: 'rgba(200,164,74,.14)', color: 'var(--yellow)' },
+  opted_out: { background: 'rgba(200,164,74,.14)', color: 'var(--yellow)' },
+  bounced: { background: 'rgba(208,80,80,.12)', color: 'var(--red)' },
+  failed: { background: 'rgba(208,80,80,.12)', color: 'var(--red)' },
   skipped: { background: 'rgba(116,116,116,.14)', color: 'var(--muted)' },
   cancelled: { background: 'rgba(116,116,116,.14)', color: 'var(--muted)' },
 };
@@ -106,7 +106,7 @@ export default function OutreachHistory() {
             {status?.paused
               ? <button type="button" className="btn btn-sm btn-teal" disabled={busy === 'pause'} onClick={resume}>{busy === 'pause' ? '…' : 'Resume sending'}</button>
               : <button type="button" className="btn btn-sm" disabled={busy === 'pause'} onClick={pause}>{busy === 'pause' ? '…' : 'Pause sending'}</button>}
-            {q.queued > 0 && <button type="button" className="btn btn-sm" style={{ color: '#f87171' }} disabled={busy === 'clear'} onClick={clearQueue}>Cancel queued</button>}
+            {q.queued > 0 && <button type="button" className="btn btn-sm" style={{ color: 'var(--red)' }} disabled={busy === 'clear'} onClick={clearQueue}>Cancel queued</button>}
           </div>
         </div>
       )}
@@ -163,7 +163,7 @@ export default function OutreachHistory() {
                       )}
                     </td>
                     <td style={{ padding: '8px 12px' }}>
-                      <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap', ...(STATUS_STYLE[r.status] || STATUS_STYLE.queued) }}>
+                      <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 0, fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap', ...(STATUS_STYLE[r.status] || STATUS_STYLE.queued) }}>
                         {STATUS_LABEL[r.status] || r.status}
                       </span>
                     </td>

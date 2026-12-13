@@ -224,7 +224,7 @@ export function ColorInput({ label, value, onChange }) {
   return (
     <div>
       {label && <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 5 }}>{label}</div>}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 7, background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 9px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7, background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0, padding: '4px 9px' }}>
         <input type="color" value={/^#[0-9a-f]{6}$/i.test(value || '') ? value : '#000000'} onChange={(e) => onChange(e.target.value)}
           style={{ width: 20, height: 20, border: 'none', background: 'none', cursor: 'pointer', padding: 0, borderRadius: 3 }} />
         <input type="text" value={value || ''} onChange={(e) => onChange(e.target.value)}
@@ -240,7 +240,7 @@ export function AlignBtns({ value, onChange }) {
     <div style={{ display: 'flex', gap: 3 }}>
       {['left', 'center', 'right'].map((a) => (
         <button key={a} type="button" onClick={() => onChange(a)} style={{
-          flex: 1, padding: '5px 0', fontSize: 11, borderRadius: 5, border: value === a ? '1px solid var(--solid-edge)' : '1px solid var(--border)', cursor: 'pointer',
+          flex: 1, padding: '5px 0', fontSize: 11, borderRadius: 0, border: value === a ? '1px solid var(--solid-edge)' : '1px solid var(--border)', cursor: 'pointer',
           background: value === a ? 'var(--solid)' : 'var(--glass)',
           color: value === a ? 'var(--on-solid)' : 'var(--muted)',
           textShadow: 'none',

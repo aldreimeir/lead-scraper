@@ -25,7 +25,7 @@ export default function Login({ onLogin, configured }) {
   return (
     <div className="auth-wrap flex-col gap-6">
       <form onSubmit={submit} className="auth-card" aria-label="Sign in">
-        <div className="auth-logo">Human<span>Studios</span></div>
+        <div className="auth-logo">human studios</div>
         <div className="mb-7 flex items-center justify-center gap-2.5">
           <Led tone={configured ? 'done' : 'warn'} small />
           <span className="cap">Outreach · Sydney</span>

@@ -471,13 +471,13 @@ function DisplaySettings() {
       <Card title="Appearance" subtitle="Saved in this browser.">
         <div className="space-y-5">
           <Toggle checked={theme !== 'light'} onChange={(v) => setTheme(v ? 'dark' : 'light')} label="Dark panel" hint="Off switches to the light panel. The Dark / Lite switch in the top bar does the same." />
-          <Toggle checked={reduce} onChange={setReduce} label="Reduce motion" hint="Stops the lamp flicker, sweeps and other animations. Your device’s own reduced-motion setting is always respected too." />
+          <Toggle checked={reduce} onChange={setReduce} label="Reduce motion" hint="Stops the fades, slides and moving progress bars. Your device’s own reduced-motion setting is always respected too." />
         </div>
       </Card>
       <Card title="Typeface">
         <p className="sub">
-          The panel uses Braun Linear on computers that have it installed. Braun Linear was made for Braun’s exclusive use, so it isn’t shipped with the app.
-          Everywhere else it uses Figtree, an open-licence typeface with similar proportions.
+          The panel is set in Helvetica, the typeface humanstudios.co uses. Computers without Helvetica, such as most Windows PCs,
+          show Arial, which has the same proportions.
         </p>
       </Card>
     </div>

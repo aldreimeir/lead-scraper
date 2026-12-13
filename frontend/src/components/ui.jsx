@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { STATUS_TONE, label as statusLabel } from '../format.js';
 
-// Building blocks in the RawLeads instrument-panel style (classes live in instrument.css and studio.css).
+// Building blocks in the flat humanstudios.co style (classes live in instrument.css and studio.css).
 const cx = (...a) => a.filter(Boolean).join(' ');
 export { cx };
 
@@ -22,12 +22,12 @@ function useThemePref() {
     if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
     else document.documentElement.removeAttribute('data-theme');
     writePref('hs-theme', theme);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#c2c2c2' : '#1b1b1b');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#ffffff' : '#000000');
   }, [theme]);
   return [theme, setTheme];
 }
 
-/** Turns the panel animations (lamp flicker, sweeps) off, saved in this browser. */
+/** Turns the panel's fades and slides off, saved in this browser. */
 export function useReducedMotion() {
   const [reduce, setReduce] = useState(() => readPref('hs-reduce-motion') === '1');
   useEffect(() => {
@@ -73,7 +73,7 @@ const VARIANT = {
   key: 'kbtn', keylit: 'kbtn lit-key',
 };
 
-/** primary = the lit key; secondary = dark plastic; key / keylit = small keycaps for table rows. */
+/** primary = black square (white on DARK); secondary = outlined; key / keylit = small row buttons, outlined / filled. */
 export function Button({ variant = 'secondary', size, loading, className, children, ...rest }) {
   const isKey = variant === 'key' || variant === 'keylit';
   return (
@@ -157,7 +157,7 @@ export function Toggle({ checked, onChange, label, hint, disabled, className }) 
   );
 }
 
-/** On/off pill with a small lamp, for picking sectors, areas and sources. */
+/** On/off pill with a small dot, for picking sectors, areas and sources. */
 export function Chip({ active, onClick, children, title, disabled, className }) {
   return (
     <button
@@ -222,12 +222,12 @@ export function StatusBadge({ status, className }) {
 
 const LED = { done: 'done', good: 'done', run: 'run', brand: 'run', gold: 'run', queue: 'queue', info: 'queue', err: 'err', bad: 'err', warn: 'warn' };
 
-/** Recessed indicator lamp: done (sage), run (lit, pulsing), queue (dim), warn, err, idle (unlit). */
+/** Status dot: done (sage), run (ink), queue (grey), warn, err, idle (empty). */
 export function Led({ tone = 'idle', small, className, title }) {
   return <span title={title} className={cx('led', LED[tone], small && 'sm', className)} />;
 }
 
-/** Kept for older call sites: a small lamp. */
+/** Kept for older call sites: a small status dot. */
 export function Dot({ tone = 'neutral', className }) {
   return <Led tone={tone} small className={className} />;
 }
@@ -270,7 +270,7 @@ export function Card({ title, subtitle, actions, children, className, bodyClassN
   );
 }
 
-/** Glowing filament sparkline of daily values: real data only, a flat line when there's nothing yet. */
+/** Sparkline of daily values: real data only, a flat line when there's nothing yet. */
 export function Sparkline({ data = [], height = 34, className }) {
   const width = 200;
   if (!data.length || data.every((v) => !v)) {
@@ -292,7 +292,7 @@ export function Sparkline({ data = [], height = 34, className }) {
   );
 }
 
-/** Metal stat tile: small label, big glowing number, optional note and sparkline. */
+/** Stat tile: small label, big number, optional note and sparkline. */
 export function Stat({ label, value, sub, tone, series, chip, className }) {
   return (
     <div className={cx('stat-card', className)}>
@@ -318,11 +318,11 @@ export function MiniStat({ label, value, sub, tone }) {
   );
 }
 
-/** Lit filament progress bar in a debossed channel. */
+/** Flat progress bar: ink fill on a grey track. */
 export function Progress({ value = 0, max = 100, tone, className, size = 'sm' }) {
   const p = max ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
-  const fill = tone === 'bad' ? { background: 'linear-gradient(180deg,#f29a9a,#d05050)', boxShadow: '0 0 8px rgba(208,80,80,.6)' }
-    : tone === 'neutral' || tone === 'ink' ? { background: 'var(--cream-500)', boxShadow: 'none' } : undefined;
+  const fill = tone === 'bad' ? { background: 'var(--red)' }
+    : tone === 'neutral' || tone === 'ink' ? { background: 'var(--cream-500)' } : undefined;
   return (
     <div className={cx('usage-bar', size === 'lg' && 'lg', className)}>
       <div className="usage-fill" style={{ width: `${p}%`, ...fill }} />
@@ -373,7 +373,7 @@ export function Loading({ label = 'Loading…' }) {
   );
 }
 
-/** Keycap tab row; the active key is lit from behind. */
+/** Tab row; the open tab is filled. */
 export function Tabs({ tabs, value, onChange, className }) {
   return (
     <div className={cx('src-tabs', className)} role="tablist">

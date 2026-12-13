@@ -316,7 +316,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
               <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
                 {[['above', '↑ Above'], ['inside', '■ Card'], ['below', '↓ Below']].map(([z, lbl]) => (
                   <button key={z} type="button" onClick={() => setAddZone(z)} style={{
-                    flex: 1, padding: '4px 0', fontSize: 10, fontWeight: 700, borderRadius: 5, cursor: 'pointer',
+                    flex: 1, padding: '4px 0', fontSize: 10, fontWeight: 700, borderRadius: 0, cursor: 'pointer',
                     border: '1px solid', borderColor: addZone === z ? 'var(--solid-edge)' : 'var(--border)',
                     background: addZone === z ? FILL_BG : 'var(--glass)',
                     color: addZone === z ? 'var(--on-solid)' : 'var(--muted)',
@@ -687,7 +687,7 @@ function SendResult({ result }) {
   const skipped = result.skipped_total || 0;
   const q = result.queue;
   return (
-    <div style={{ background: 'rgba(var(--accent-rgb),.07)', border: '1px solid var(--border-teal)', borderRadius: 8, padding: '10px 14px', marginBottom: 12, fontSize: 13, lineHeight: 1.6 }}>
+    <div style={{ background: 'rgba(var(--accent-rgb),.07)', border: '1px solid var(--border-teal)', borderRadius: 0, padding: '10px 14px', marginBottom: 12, fontSize: 13, lineHeight: 1.6 }}>
       <div>
         {result.queued > 0 ? '✓ ' : ''}Queued: <strong>{result.queued}</strong> &nbsp;|&nbsp; Skipped: <strong style={{ color: skipped ? 'var(--yellow)' : 'inherit' }}>{skipped}</strong>
         {result.queued > 0 && <> &nbsp;·&nbsp; <Link to="/outreach/history" className="link">View in History →</Link></>}

@@ -13,7 +13,7 @@ import { fmtDate, timeAgo } from '../format.js';
 const CONSOLE = 'https://console.cloud.google.com';
 const ext = (href, text) => <a href={href} target="_blank" rel="noreferrer noopener" className="link inline-flex items-center gap-1 font-semibold">{text}<IconExternal size={12} /></a>;
 
-/** One fold-out step of the walkthrough: a keycap number that lights up once the step is done. */
+/** One fold-out step of the walkthrough: an outlined number that fills in once the step is done. */
 function Step({ n, title, done, open, onToggle, children, optional }) {
   return (
     <li className={cx('glass guide-step', open && 'open', done && 'done')}>

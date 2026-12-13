@@ -120,8 +120,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
         <div className="glass" style={{ padding: '12px 16px', marginBottom: 24, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span style={{
             width: 9, height: 9, borderRadius: '50%', flexShrink: 0,
-            background: smtp.ready ? 'var(--signal-glow)' : '#d05050',
-            boxShadow: smtp.ready ? '0 0 7px 1px rgba(var(--accent-rgb),.4)' : '0 0 7px rgba(208,80,80,.7)',
+            background: smtp.ready ? 'var(--done)' : 'var(--red)',
           }} />
           <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>
@@ -135,13 +134,13 @@ export default function OutreachSettings({ smtp, setSmtp }) {
                   : `Replies checked ${smtp.last_sync_at ? timeAgo(smtp.last_sync_at) : 'soon'} · replies, bounces and opt-outs stop follow-ups`}
             </div>
           </div>
-          {smtp.configured && !viaApi && <button type="button" className="btn btn-sm" style={{ color: '#f87171' }} onClick={disconnect}>Disconnect</button>}
+          {smtp.configured && !viaApi && <button type="button" className="btn btn-sm" style={{ color: 'var(--red)' }} onClick={disconnect}>Disconnect</button>}
         </div>
       )}
 
       {/* This server can't reach Gmail's sending server: an app password can't work here */}
       {smtpBlocked && !viaApi && (
-        <div role="status" style={{ background: 'rgba(200,164,74,.08)', border: '1px solid rgba(200,164,74,.4)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
+        <div role="status" style={{ background: 'rgba(200,164,74,.08)', border: '1px solid rgba(200,164,74,.4)', borderRadius: 0, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
           <div style={{ fontWeight: 700, marginBottom: 4, color: 'var(--yellow)' }}>Email ports are blocked on this server</div>
           Gmail’s sending server ({reach.host}) didn’t answer on port {reach.ports.map((p) => p.port).join(' or ')}: {reach.reasonText}.
           {reach.railway ? ' Railway blocks these ports on its Free, Trial and Hobby plans,' : ' The network this app runs on blocks them,'} so an app password can’t send email from here, even the right one.
@@ -168,7 +167,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
 
       {provider === 'google' ? (
         <>
-          <div style={{ background: 'rgba(var(--accent-rgb),.04)', border: '1px solid rgba(var(--accent-rgb),.16)', borderRadius: 12, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
+          <div style={{ background: 'rgba(var(--accent-rgb),.04)', border: '1px solid rgba(var(--accent-rgb),.16)', borderRadius: 0, padding: '14px 18px', marginBottom: 24, fontSize: 13, color: 'var(--text)', lineHeight: 1.55 }}>
             Use this if your Google Workspace doesn’t allow app passwords, or if this server can’t reach Gmail’s email ports (Railway blocks them on its Free, Trial and Hobby plans).
             It takes about 10 minutes: you create a small Google Cloud app once, then sign in as {email}.
             Emails then go out through the Gmail API instead of SMTP; everything else works the same.
@@ -178,9 +177,9 @@ export default function OutreachSettings({ smtp, setSmtp }) {
       ) : (
         <>
           {/* Step-by-step guide */}
-          <div style={{ background: 'rgba(var(--accent-rgb),.04)', border: '1px solid rgba(var(--accent-rgb),.16)', borderRadius: 12, padding: '18px 20px', marginBottom: 24 }}>
+          <div style={{ background: 'rgba(var(--accent-rgb),.04)', border: '1px solid rgba(var(--accent-rgb),.16)', borderRadius: 0, padding: '18px 20px', marginBottom: 24 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-              <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--solid)', border: '1px solid var(--solid-edge)', boxShadow: 'var(--solid-shadow)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, color: 'var(--on-solid)', textShadow: 'none', flexShrink: 0 }}>{guide.icon}</div>
+              <div style={{ width: 32, height: 32, borderRadius: 0, background: 'var(--solid)', border: '1px solid var(--solid-edge)', boxShadow: 'var(--solid-shadow)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, color: 'var(--on-solid)', textShadow: 'none', flexShrink: 0 }}>{guide.icon}</div>
               <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>How to get your {guide.name} app password</span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -205,7 +204,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
           </div>
 
           {/* Status banners */}
-          {msg && <div style={{ background: 'rgba(var(--accent-rgb),.07)', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 8, padding: '10px 14px', marginBottom: 16, fontSize: 13 }}>{msg}</div>}
+          {msg && <div style={{ background: 'rgba(var(--accent-rgb),.07)', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 0, padding: '10px 14px', marginBottom: 16, fontSize: 13 }}>{msg}</div>}
           {err && (
             <div className="err-bar" style={{ marginBottom: 16, lineHeight: 1.55 }}>
               {err}

@@ -13,9 +13,9 @@ It's modelled on [ddeonmadeit/Website-Leads](https://github.com/ddeonmadeit/Webs
 for a different job. The reference finds businesses *without* websites and sends through Resend.
 This version finds premium Sydney brands *with* websites, reads their sites for the right contact,
 and sends through Gmail so emails come from your real mailbox. The dashboard follows
-[kodiakskode/rawleads](https://github.com/kodiakskode/rawleads): its instrument-panel look (recoloured in the
-black, white and grey of humanstudios.co), its layout, and its Outreach tab (Send Emails, Templates, History, and Settings with the app-password email
-setup). Behind it sits this app's own engine: Sydney lead finding, paced sending and reply handling.
+[kodiakskode/rawleads](https://github.com/kodiakskode/rawleads): its layout and its Outreach tab (Send Emails, Templates,
+History, and Settings with the app-password email setup), restyled in the flat black, white and grey of humanstudios.co.
+Behind it sits this app's own engine: Sydney lead finding, paced sending and reply handling.
 The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://github.com/ddeonmadeit/Helix-Estimator-Emails)
 (team pages, founder names, backing off busy sites).
 
@@ -147,14 +147,13 @@ How it sends:
 
 ### The dashboard
 
-- An instrument panel in Human Studios' black, white and grey, with keycap navigation: **Overview, Find, Leads, Outreach,
-  Reputation** and Settings (⚙). The Find key lights up while a search is running, and the Reputation key shows a gold
-  light while careful mode is on. There's a live console while leads are
+- A flat panel in the style of humanstudios.co: black, white and grey, square corners, thin lines and no shadows,
+  set in Helvetica (Arial on computers without it). The navigation is a row of plain words: **Overview, Find, Leads,
+  Outreach, Reputation** and Settings (⚙), with the current page underlined. A dot shows above Find while a search is
+  running, and a gold dot above Reputation while careful mode is on. There's a live console while leads are
   being found, and 14-day sparklines on the overview. Dark is the default; switch to the light panel, or
-  turn animations off, in the top bar or Settings → Display.
-- The typeface list starts with **Braun Linear**, so computers that have it installed show it. It is
-  a private typeface made for Braun, so it isn't bundled; everywhere else the app uses Figtree, an
-  open-licence typeface with similar proportions.
+  turn the fades and slides off, in the top bar or Settings → Display.
+- No font files are bundled: Helvetica and Arial come with the computer.
 
 ### Reputation: Google's spam rate, with brakes before 0.1%
 
