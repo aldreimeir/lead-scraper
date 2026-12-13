@@ -26,6 +26,12 @@ const SORTS = {
   suburb: 'suburb ASC NULLS LAST, quality_score DESC',
 };
 
+// The kind of address a lead's main email is (`email_role`, from classifyEmail), or 'none' for a lead without
+// one. A hand-added address the finder would have skipped (jobs@, accounts@) counts as 'other'.
+export const EMAIL_TYPES = ['personal', 'marketing', 'general', 'sales', 'support', 'other', 'third_party', 'none'];
+const EMAIL_TYPE_SQL = `CASE WHEN email IS NULL THEN 'none'
+  WHEN email_role IN ('personal', 'marketing', 'general', 'sales', 'support', 'third_party') THEN email_role ELSE 'other' END`;
+
 function buildFilter(q) {
   const where = [];
   const params = [];
@@ -40,6 +46,10 @@ function buildFilter(q) {
   if (q.min_score) add('quality_score >= $?', Number(q.min_score));
   if (q.has_email === 'true') where.push('email IS NOT NULL');
   if (q.has_email === 'false') where.push('email IS NULL');
+  if (q.email_type) {
+    const types = String(q.email_type).split(',').filter((t) => EMAIL_TYPES.includes(t));
+    if (types.length) add(`${EMAIL_TYPE_SQL} = ANY($?)`, types);
+  }
   if (q.not_in_campaign === 'true') where.push('NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id)');
   if (q.tag) add('$? = ANY(tags)', cleanTag(q.tag));
   if (q.why_now === 'true') where.push(`jsonb_array_length(why_now) > 0`);
@@ -51,7 +61,9 @@ r.get('/leads', async (req, res) => {
   const pageSize = Math.min(500, Math.max(10, Number(req.query.page_size) || 50));
   const page = Math.max(1, Number(req.query.page) || 1);
   const order = SORTS[req.query.sort] || SORTS.score;
-  const [{ rows }, total] = await Promise.all([
+  // How many leads of each kind of email the other filters leave, for the Email filter's choices.
+  const others = buildFilter({ ...req.query, email_type: '' });
+  const [{ rows }, total, types] = await Promise.all([
     query(
       `SELECT id, company, domain, website_url, email, email_role, email_status, contact_name, first_name, vertical, lead_type,
          category, suburb, phone, instagram, quality_score, tier, sydney_confidence, status, price_median, source, created_at,
@@ -60,8 +72,10 @@ r.get('/leads', async (req, res) => {
       params,
     ),
     one(`SELECT COUNT(*)::int AS n FROM leads ${sql}`, params),
+    query(`SELECT ${EMAIL_TYPE_SQL} AS type, COUNT(*)::int AS n FROM leads ${others.sql} GROUP BY 1`, others.params),
   ]);
-  res.json({ rows, total: total.n, page, pageSize });
+  const emailTypes = Object.fromEntries(EMAIL_TYPES.map((t) => [t, types.rows.find((x) => x.type === t)?.n || 0]));
+  res.json({ rows, total: total.n, page, pageSize, email_types: emailTypes });
 });
 
 r.get('/leads/export.csv', async (req, res) => {

@@ -1112,6 +1112,59 @@ test('Find: the newer sectors, venues and “Only brands due for a refresh”', 
   await mods.db.query('DELETE FROM leads WHERE id = $1', [id]);
 });
 
+test('the leads list filters by the kind of email', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const made = {};
+  for (const [key, email, role] of [
+    ['personal', 'sophie@kindtest-personal.com.au', 'personal'],
+    ['marketing', 'press@kindtest-marketing.com.au', 'marketing'],
+    ['general', 'hello@kindtest-general.com.au', 'general'],
+    ['sales', 'wholesale@kindtest-sales.com.au', 'sales'],
+    ['support', 'care@kindtest-support.com.au', 'support'],
+    ['other', 'qz@kindtest-other.com.au', 'other'],
+    ['blocked', 'jobs@kindtest-blocked.com.au', 'blocked'], // added by hand: the finder would have skipped it
+    ['third_party', 'hello@someagency.com.au', 'third_party'],
+    ['none', null, null],
+  ]) {
+    const domain = `kindtest-${key.replace('_', '')}.com.au`;
+    made[key] = await insertLead(mods.db, {
+      company: `Kindtest ${key}`, domain, website_url: `https://${domain}/`, vertical: 'fashion', lead_type: 'indie_brand',
+      email, email_role: role, quality_score: 60, source: 'overture',
+    });
+    assert.ok(made[key], key);
+  }
+  const sorted = (xs) => [...xs].sort((a, b) => a - b);
+  const list = async (type) => (await api('GET', `/api/leads?search=kindtest&page_size=500${type ? `&email_type=${type}` : ''}`)).data;
+  const ids = (d) => sorted(d.rows.map((l) => l.id));
+  try {
+    const all = await list('');
+    assert.equal(all.total, 9);
+    assert.deepEqual(all.email_types, { personal: 1, marketing: 1, general: 1, sales: 1, support: 1, other: 2, third_party: 1, none: 1 });
+    for (const key of ['personal', 'marketing', 'general', 'sales', 'support', 'third_party', 'none']) {
+      assert.deepEqual(ids(await list(key)), [made[key]], key);
+    }
+    assert.deepEqual(ids(await list('other')), sorted([made.other, made.blocked]), 'jobs@ added by hand counts as other');
+    assert.deepEqual(ids(await list('personal,marketing')), sorted([made.personal, made.marketing]));
+    // The counts beside each choice follow the other filters, not the Email filter itself.
+    const personal = await list('personal');
+    assert.equal(personal.total, 1);
+    assert.deepEqual(personal.email_types, all.email_types);
+    const general = (await api('GET', '/api/leads?search=kindtest-general&email_type=personal')).data;
+    assert.equal(general.total, 0);
+    assert.equal(general.email_types.general, 1);
+    assert.equal(general.email_types.personal, 0);
+    assert.equal((await list('bogus')).total, 9, 'an unknown kind is ignored');
+    // The quick views and the export use it too.
+    assert.equal((await api('GET', '/api/leads?search=kindtest&has_email=false&email_type=personal')).data.total, 0);
+    const csv = await api('GET', '/api/leads/export.csv?search=kindtest&email_type=marketing');
+    assert.match(csv.data, /press@kindtest-marketing\.com\.au/);
+    assert.doesNotMatch(csv.data, /sophie@kindtest-personal/);
+  } finally {
+    await mods.db.query('DELETE FROM leads WHERE id = ANY($1)', [Object.values(made)]);
+  }
+});
+
 test('a search carries on after the server restarts, crashes or is replaced', { skip }, async () => {
   const http = await import('node:http');
   const runner = await import('../src/jobs/runner.js');

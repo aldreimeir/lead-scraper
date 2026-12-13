@@ -11,7 +11,11 @@ import {
 import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconUpload, IconUsers } from '../components/Icons.jsx';
 import { hostname, n, ROLE_LABEL, TIER_LABEL } from '../format.js';
 
-const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
+const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'email_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
+
+// The Email filter: the kind of address each lead's main email is, most worth emailing first.
+const EMAIL_TYPES = ['personal', 'marketing', 'general', 'sales', 'support', 'other', 'third_party', 'none'];
+const EMAIL_TYPE_LABEL = { ...ROLE_LABEL, none: 'No email' };
 
 // Quick views across the top, like the source tabs in RawLeads.
 const VIEWS = [
@@ -208,7 +212,7 @@ export default function Leads() {
             <IconSearch size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-[1] -translate-y-1/2 text-cream-500" />
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company, email, suburb…" className="!pl-10" aria-label="Search leads" />
           </div>
-          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none xl:!grid-cols-7">
+          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none xl:!grid-cols-4">
             <FilterSelect label="Sector" value={filters.vertical} onChange={(v) => setFilter({ vertical: v })}>
               <option value="">All sectors</option>
               {options?.verticals.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
@@ -216,6 +220,12 @@ export default function Leads() {
             <FilterSelect label="Type" value={filters.lead_type} onChange={(v) => setFilter({ lead_type: v })}>
               <option value="">All types</option>
               {options?.leadTypes.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Email" value={filters.email_type} onChange={(v) => setFilter({ email_type: v })}>
+              <option value="">Any email</option>
+              {EMAIL_TYPES.map((k) => (
+                <option key={k} value={k}>{EMAIL_TYPE_LABEL[k]}{data?.email_types ? ` (${n(data.email_types[k])})` : ''}</option>
+              ))}
             </FilterSelect>
             <FilterSelect label="Tier" value={filters.tier} onChange={(v) => setFilter({ tier: v })}>
               <option value="">All tiers</option>
@@ -317,7 +327,7 @@ export default function Leads() {
                       {l.email ? (
                         <>
                           <div className="truncate text-cream-100">{l.email}</div>
-                          <div className="td-sub truncate" title={l.contact_name || undefined}>{ROLE_LABEL[l.email_role] || 'Email'}{l.contact_name || l.first_name ? ` · ${l.contact_name || l.first_name}` : ''}</div>
+                          <div className="td-sub truncate" title={l.contact_name || undefined}>{ROLE_LABEL[l.email_role] || ROLE_LABEL.other}{l.contact_name || l.first_name ? ` · ${l.contact_name || l.first_name}` : ''}</div>
                         </>
                       ) : <span className="td-sub">{l.contact_form_url ? 'Contact form only' : 'No email'}</span>}
                     </td>

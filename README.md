@@ -113,7 +113,8 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
 - **Spam Act aware.** Sites that say they don't want unsolicited email are always skipped (this can't be
   switched off).
-- Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, tier,
+- Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, the kind
+  of email: a person, marketing / PR, general inbox, sales / wholesale, customer care, other or none; tier,
   Sydney check, why now, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with
   those leads picked), CSV import and export, a detail panel with the Sydney evidence and the why-now signs,
   a personal line per lead, and a one-off plain-text email.
