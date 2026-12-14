@@ -45,8 +45,8 @@ export function dropSignoffNameInDesign(design) {
 // what moves cold email into Gmail's Promotions tab, so only the opt-in HTML emails (the Builder and the
 // designed format) show it as a button, with this same line in their plain-text part.
 
-/** The link without https:// or a trailing slash, lower-cased, to spot it already in an email. */
-const bareLink = (url) => String(url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+/** The link without https://, www. or a trailing slash, lower-cased, to spot it already in an email. */
+const bareLink = (url) => String(url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
 
 /** Does this text already carry the link? */
 export function hasLink(text, url) {

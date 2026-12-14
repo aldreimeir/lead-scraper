@@ -802,6 +802,23 @@ test('settings saved before the 3% bounce limit move to it once', { skip }, asyn
   assert.equal((await getSettings({ fresh: true })).sending.bounce_pause_rate, 0.05);
 });
 
+test('a saved booking link that is still the cal.com one can move to the booking page', { skip }, async () => {
+  const { DEFAULT_SETTINGS, CAL_BOOKING_URL, BOOKING_PAGE_URL, moveToBookingPage, getSettings, updateSettings } = mods.settings;
+  const saved = async () => (await getSettings({ fresh: true })).sender.booking_url;
+  for (const link of [CAL_BOOKING_URL, `${CAL_BOOKING_URL}/`, 'http://www.cal.com/Human.Studios/initial-consultation']) {
+    await updateSettings({ sender: { booking_url: link } });
+    await moveToBookingPage();
+    assert.equal(await saved(), BOOKING_PAGE_URL, link);
+  }
+  // Another link someone chose is theirs, and an empty one (no booking line) stays empty.
+  for (const link of ['https://calendly.com/human-studios', `${CAL_BOOKING_URL}?month=2026-12`, '']) {
+    await updateSettings({ sender: { booking_url: link } });
+    await moveToBookingPage();
+    assert.equal(await saved(), link);
+  }
+  await updateSettings({ sender: { booking_url: DEFAULT_SETTINGS.sender.booking_url } });
+});
+
 test('saved emails stop ending with the sender’s first name; an unchanged signature takes the new layout', { skip }, async () => {
   const { DEFAULT_SETTINGS, moveToSignatureLayout, getSettings, updateSettings } = mods.settings;
   const { query, one } = mods.db;

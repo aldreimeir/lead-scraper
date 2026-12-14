@@ -5,6 +5,12 @@ import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
 // The signature before the Human Studios layout. Kept to recognise one nobody changed.
 const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
 
+// The booking link. Emails link to the cal.com calendar itself for now (CAL_BOOKING_URL). The booking
+// page on humanstudios.co (BOOKING_PAGE_URL) embeds the same calendar; once it's live, emails link there
+// and a saved link that is still the cal.com one moves with them (moveToBookingPage).
+export const CAL_BOOKING_URL = 'https://cal.com/human.studios/initial-consultation';
+export const BOOKING_PAGE_URL = 'https://www.humanstudios.co/pages/book-a-call';
+
 // Every tunable lives here with a conservative, deliverability-first default.
 export const DEFAULT_SETTINGS = {
   sender: {
@@ -17,7 +23,7 @@ export const DEFAULT_SETTINGS = {
     // "Book a call: <link>" above the closing line of every email (email/signature.js). Plain text, which
     // email apps turn into a link by themselves: a button would need HTML, which pushes cold email into
     // Promotions. Empty = no booking line. booking_first_emails = false keeps it to follow-ups.
-    booking_url: 'https://cal.com/human.studios/initial-consultation',
+    booking_url: CAL_BOOKING_URL,
     booking_label: 'Book a call',
     booking_first_emails: true,
     // The DKIM selector set up in Google Admin (Gmail → Authenticate email): "google" unless another was chosen.
@@ -323,6 +329,20 @@ const SETTINGS_MIGRATIONS = [
     run: () => moveToSignatureLayout(),
   },
 ];
+
+/**
+ * A saved booking link that is still the cal.com one becomes the booking page. Saving the sender settings
+ * stores the whole section, so the cal.com link lives on in the database even for someone who never
+ * changed it. Any other link someone chose is theirs, and an empty one (no booking line) stays empty.
+ */
+export async function moveToBookingPage() {
+  await query(
+    `UPDATE settings SET value = jsonb_set(value, '{booking_url}', to_jsonb($1::text)), updated_at = NOW()
+     WHERE key = 'sender' AND value ? 'booking_url'
+       AND regexp_replace(lower(value->>'booking_url'), '^https?://(www\\.)?|/+$', '', 'g') = $2`,
+    [BOOKING_PAGE_URL, CAL_BOOKING_URL.replace(/^https:\/\//, '')],
+  );
+}
 
 /**
  * Saved emails stop ending with the sender's first name ({{sender_first_name}} after "Best,"), since the

@@ -262,6 +262,10 @@ describe('the booking link: a plain line above “Best,”, never an HTML button
     assert.equal(withBookingLine('Hi,\n\nBest,', { url, label: 'Pick a time:' }), `Hi,\n\nPick a time: ${url}\n\nBest,`);
     // Not twice: an email that already links to the booking page keeps its own wording.
     assert.equal(withBookingLine('Grab a time at cal.com/human.studios/initial-consultation/\n\nBest,', booking), 'Grab a time at cal.com/human.studios/initial-consultation/\n\nBest,');
+    // With or without www.
+    const page = { url: 'https://www.humanstudios.co/pages/book-a-call', label: 'Book a call' };
+    assert.equal(withBookingLine('Grab a time at humanstudios.co/pages/book-a-call/\n\nBest,', page), 'Grab a time at humanstudios.co/pages/book-a-call/\n\nBest,');
+    assert.equal(withBookingLine('Grab a time: HTTPS://WWW.humanstudios.co/pages/book-a-call\n\nBest,', { ...page, url: 'https://humanstudios.co/pages/book-a-call' }), 'Grab a time: HTTPS://WWW.humanstudios.co/pages/book-a-call\n\nBest,');
     assert.equal(withBookingLine('Hi,\n\nBest,', null), 'Hi,\n\nBest,');
     assert.deepEqual(splitSignOff('Hi,\n\nThanks again,'), { main: 'Hi,', signOff: 'Thanks again,' });
   });

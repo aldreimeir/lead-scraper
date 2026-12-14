@@ -216,7 +216,7 @@ function SendingSettings({ settings, onSaved }) {
 // "Book a call: https://…", as the server writes it above "Best," (backend/src/email/signature.js).
 function bookingLineFor(form) {
   const url = String(form.booking_url || '').trim();
-  const bare = url.toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const bare = url.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
   if (!url || (bare && String(form.signature || '').toLowerCase().includes(bare))) return '';
   const label = String(form.booking_label || '').trim() || 'Book a call';
   return `${label}${/[:?!.…]$/.test(label) ? ' ' : ': '}${url}`;
