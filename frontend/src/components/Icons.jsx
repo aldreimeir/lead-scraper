@@ -47,3 +47,4 @@ export const IconLinkedin = make(<><path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 
 export const IconTask = make(<><path d="m9 11 3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></>);
 export const IconArrowUp = make(<path d="M12 19V5M5 12l7-7 7 7" />);
 export const IconArrowDown = make(<path d="M12 5v14M19 12l-7 7-7-7" />);
+export const IconGrid = make(<><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></>);

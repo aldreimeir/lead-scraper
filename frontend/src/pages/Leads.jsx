@@ -24,6 +24,7 @@ const VIEWS = [
   { key: 'ready', label: 'Ready to contact', set: { status: 'new', has_email: 'true', not_in_campaign: 'true' } },
   { key: 'contacted', label: 'Contacted', set: { status: 'contacted', has_email: '', not_in_campaign: '' } },
   { key: 'replied', label: 'Replied', set: { status: 'replied', has_email: '', not_in_campaign: '' } },
+  { key: 'booked', label: 'Booked a call', set: { status: 'booked', has_email: '', not_in_campaign: '' } },
   { key: 'form', label: 'Form only', set: { status: '', has_email: 'false', not_in_campaign: '' } },
 ];
 const viewOf = (f) => VIEWS.find((v) => Object.entries(v.set).every(([k, val]) => (f[k] || '') === val))?.key || null;

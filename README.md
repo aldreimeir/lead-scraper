@@ -200,11 +200,35 @@ How it sends:
   emails, since a first cold email with fewer links reads more like a personal note, and careful mode does that by
   itself. Change the link or the words before it in Settings, or empty the link to drop the line.
 
+### Booking calls: the scheduler on humanstudios.co
+
+- The booking page (humanstudios.co/pages/book-a-call) runs this app's own scheduler, drawn in the site's look: a
+  month calendar, the free times, and a short form (name, email, company, website, a note, and a video or phone
+  call). No booking service's name, logo or link appears on it. The page loads one small script from this app
+  (`/book/widget.js`); the app also serves its own copy of the page at `/book`.
+- Free times come from Google Calendar: the days and hours in Settings → Booking, minus anything busy in the
+  connected calendar (and any other calendars you list), with notice, a gap around meetings, a daily limit and NSW
+  public holidays. Visitors see times in their own time zone, with Sydney time one click away.
+- A booking goes straight into the calendar with a Google Meet link (or their phone number), and Google sends the
+  invitation. People get a private link to move or cancel the call, and the invitation carries it too.
+- Each booking is matched to its lead by email address, or by website domain: the lead shows as **Booked a call**,
+  emails still queued for them stop (as a reply would stop them), and new campaigns skip them.
+- Every ten minutes the app checks the calendar for calls deleted or moved there, or declined by the guest.
+- Only humanstudios.co, the shop's preview addresses and the app itself can use the booking API. It's rate-limited,
+  has a hidden field that catches bots, and only takes email addresses whose domain receives email.
+
+### Admin: from lead to booked call
+
+`/admin` puts it all in one place: leads found, people emailed, replies and calls booked (all time, and week by week
+for 12 weeks), the path from a lead to a call, upcoming, held and cancelled calls (cancel one from here), what
+happened lately, and every lead with where they're up to. Opens aren't counted: the hidden image that counts opens is
+one of the things that sends cold email to Promotions or spam, so replies and booked calls are the signals.
+
 ### The dashboard
 
 - A flat panel in the style of humanstudios.co: black, white and grey, square corners, thin lines and no shadows,
   set in Helvetica (Arial on computers without it). The navigation is a row of plain words: **Overview, Find, Leads,
-  Outreach, Reputation** and Settings (⚙), with the current page underlined. A dot shows above Find while a search is
+  Outreach, Reputation, Admin** and Settings (⚙), with the current page underlined. A dot shows above Find while a search is
   running, and a gold dot above Reputation while careful mode is on. There's a live console while leads are
   being found, and 14-day sparklines on the overview. Dark is the default; switch to the light panel, or
   turn the fades and slides off, in the top bar or Settings → Display.
@@ -520,6 +544,21 @@ check then says it couldn't check (it never reads that as a listing). A
 and some small, low-volume users; its terms decide who qualifies. Without one, look humanstudios.co up at
 [check.spamhaus.org](https://check.spamhaus.org) now and then.
 
+### 5. Connect Google Calendar (for the booking page)
+
+1. Set up **Sign in with Google** first (section 2b, steps 2 to 5). The calendar uses the same OAuth client and the
+   same redirect address. You don't have to send through it.
+2. In the same Google Cloud project, open **APIs & Services → Library**, find **Google Calendar API** and click
+   **Enable**.
+3. In Settings → Booking, click **Connect Google Calendar** and sign in with the humanstudios.co account whose
+   calendar takes the calls. Google asks for two permissions: to see when you're busy, and to add and change the
+   events the app makes.
+4. Set the days and hours people can book, how long a call is and how you'd like to meet, and save.
+5. The booking page on humanstudios.co loads the scheduler with the two lines under **On your website** in
+   Settings → Booking. Set `PUBLIC_BASE_URL` first, so those lines use this app's public address.
+
+Until the calendar is connected the booking page shows no times and asks people to email hello@humanstudios.co.
+
 ---
 
 ## Data sources
@@ -635,6 +674,7 @@ then a search crawling its places and the next search skipping the ones just che
 | `SENDER_TICK_MS` / `INBOX_SYNC_MS` | no | Sender and inbox-check intervals |
 | `POSTMASTER_SYNC_MS` | no | How often Google Postmaster Tools is read. Default 6 hours (Google updates once a day) |
 | `DISABLE_WORKERS` | no | `true` turns off the background loops (read-only copy) |
+| `BOOKING_ORIGINS` | no | Websites allowed to show the booking page, comma-separated. Default: humanstudios.co, www.humanstudios.co, Shopify's preview addresses and the app itself |
 
 ## Deliberate differences from the reference
 

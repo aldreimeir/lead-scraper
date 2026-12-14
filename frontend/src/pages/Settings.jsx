@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { del, post, put, qs } from '../api.js';
 import { useApi, useDebounced, usePoll } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import {
-  Badge, Button, Callout, Card, Chip, ErrorNote, Field, Input, Led, Loading, Select, Status, Tabs, Textarea, Toggle,
+  Badge, Button, Callout, Card, Chip, ConfirmButton, CopyField, ErrorNote, Field, Input, Led, Loading, Select, Status, Tabs, Textarea, Toggle,
   useAction, useReducedMotion, useTheme,
 } from '../components/ui.jsx';
-import { IconSearch } from '../components/Icons.jsx';
+import { IconExternal, IconSearch } from '../components/Icons.jsx';
 import { linkifyPlain } from './outreach/parts.jsx';
 import { fmtDate, n, timeAgo } from '../format.js';
 
@@ -16,6 +16,7 @@ const TABS = [
   { key: 'sending', label: 'Sending' },
   { key: 'sender', label: 'Sender & signature' },
   { key: 'compliance', label: 'Compliance' },
+  { key: 'booking', label: 'Booking' },
   { key: 'sources', label: 'Data sources' },
   { key: 'suppressions', label: 'Do not contact' },
   { key: 'display', label: 'Display' },
@@ -512,6 +513,196 @@ function DisplaySettings() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Booking: the scheduler on the booking page (src/booking/ on the server)
+// ---------------------------------------------------------------------------
+const CALL_LOCATIONS = [
+  { key: 'meet', label: 'Video call', hint: 'Google Meet link in the invitation' },
+  { key: 'phone', label: 'Phone call', hint: 'They leave a number and you call them' },
+  { key: 'in_person', label: 'In person', hint: 'At the address below' },
+];
+const CHECK_HELP = {
+  api_disabled: 'Turn on the Google Calendar API in the same Google Cloud project as your OAuth client, wait a minute, then check again.',
+  reconnect: 'Connect again to give the app access to the calendar.',
+  scope: 'Connect again and tick both calendar permissions on Google’s screen.',
+  no_client: 'Add the Google OAuth client in Outreach → Settings first.',
+};
+
+function CalendarCard({ setup, onChange }) {
+  const [busy, run] = useAction();
+  const cal = setup.calendar;
+  const check = cal.check;
+  const connect = () => run('connect', async () => {
+    const r = await post('/booking/calendar/connect');
+    window.location.assign(r.url);
+  });
+  const recheck = () => run('check', async () => {
+    const r = await post('/booking/calendar/check');
+    onChange(r);
+    return r;
+  }, { success: (r) => (r.calendar.check?.ok ? 'The calendar answered: free times are working.' : 'The calendar still can’t be read.') });
+  const disconnect = () => run('disconnect', async () => onChange(await post('/booking/calendar/disconnect')), { success: 'Google Calendar disconnected. The booking page is closed until you connect it again.' });
+  const tone = !cal.connected ? 'idle' : check && !check.ok ? 'err' : 'done';
+  const text = !cal.connected ? 'Not connected' : check && !check.ok ? 'Can’t read the calendar' : `Connected as ${cal.email}`;
+  return (
+    <Card
+      eyebrow="Google Calendar"
+      title="Your calendar"
+      subtitle="Free times come from your calendar’s busy times, and each booking goes into it with a Google Meet link. Google emails the invitation."
+    >
+      <Status tone={tone}>{text}</Status>
+      {cal.connected && check && !check.ok && (
+        <Callout tone="bad" className="mt-4" title="The booking page shows no free times until this is fixed">
+          {check.error} {CHECK_HELP[check.errorKind] || ''}
+          {check.errorKind === 'api_disabled' && (
+            <a className="link mt-1 inline-flex items-center gap-1" href={cal.apiLibraryUrl} target="_blank" rel="noreferrer">Google Calendar API <IconExternal size={12} /></a>
+          )}
+        </Callout>
+      )}
+      {cal.connected && check?.ok && check.unreadable?.length > 0 && (
+        <p className="mt-3 text-[12.5px] leading-relaxed text-caution">
+          Can’t read {check.unreadable.join(', ')}. Share {check.unreadable.length === 1 ? 'that calendar' : 'those calendars'} with {cal.email} (“See only free/busy” is enough), or remove {check.unreadable.length === 1 ? 'it' : 'them'} below.
+        </p>
+      )}
+      {cal.connected && check?.at && <p className="sub mt-3">Last checked {timeAgo(check.at)}. The app looks again every ten minutes for calls moved, declined or deleted in the calendar.</p>}
+      {!cal.connected && (
+        <ol className="mt-4 list-decimal space-y-2 pl-5 text-[12.5px] leading-relaxed text-cream-300">
+          {!cal.clientConfigured && <li>Add your Google OAuth client in <Link to="/outreach/settings" className="link">Outreach → Settings</Link> (“Gmail — sign in with Google”, steps 2 to 5). The calendar uses the same one.</li>}
+          <li>Turn on the <a className="link" href={cal.apiLibraryUrl} target="_blank" rel="noreferrer">Google Calendar API</a> in that Google Cloud project.</li>
+          <li>Press Connect and sign in as the account whose calendar takes the calls.</li>
+        </ol>
+      )}
+      <div className="mt-5 flex flex-wrap gap-2">
+        {!cal.connected && <Button variant="primary" loading={busy === 'connect'} disabled={!cal.clientConfigured} onClick={connect}>Connect Google Calendar</Button>}
+        {cal.connected && <Button loading={busy === 'check'} onClick={recheck}>Check now</Button>}
+        {cal.connected && <Button loading={busy === 'connect'} onClick={connect}>Connect again</Button>}
+        {cal.connected && <ConfirmButton loading={busy === 'disconnect'} onConfirm={disconnect} confirmText="Disconnect the calendar?">Disconnect</ConfirmButton>}
+      </div>
+    </Card>
+  );
+}
+
+function BookingSettings({ settings, onSaved }) {
+  const { data: setup, error, reload, setData } = useApi('/booking/setup');
+  const { form, set, dirty, save, saving, reset } = useSection(settings, 'booking', onSaved);
+  const [busyText, setBusyText] = useState(() => (settings.booking.busy_calendars || []).join('\n'));
+  const [params, setParams] = useSearchParams();
+  const [returned, setReturned] = useState(null);
+  useEffect(() => { setBusyText((settings.booking.busy_calendars || []).join('\n')); }, [settings]);
+
+  // Back from Google's sign-in.
+  useEffect(() => {
+    const outcome = params.get('calendar');
+    if (!outcome) return;
+    setReturned(outcome === 'connected'
+      ? { tone: 'good', title: 'Google Calendar connected', text: params.get('email') ? `Bookings go into ${params.get('email')}’s calendar.` : 'Bookings go into your calendar.' }
+      : { tone: 'bad', title: 'Google Calendar wasn’t connected', text: params.get('message') || 'Something went wrong. Try again.' });
+    const next = new URLSearchParams(params);
+    ['calendar', 'email', 'message'].forEach((k) => next.delete(k));
+    setParams(next, { replace: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setBusyCalendars = (text) => {
+    setBusyText(text);
+    set({ busy_calendars: text.split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean) });
+  };
+  const toggleLocation = (key) => {
+    const has = form.locations.includes(key);
+    if (has && form.locations.length === 1) return;
+    set({ locations: has ? form.locations.filter((x) => x !== key) : CALL_LOCATIONS.map((l) => l.key).filter((k) => k === key || form.locations.includes(k)) });
+  };
+  const snippet = setup ? `<div data-hs-booking data-email="hello@humanstudios.co"></div>\n<script src="${setup.widget.scriptUrl}" defer></script>` : '';
+  const footer = <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => { reset(); setBusyText((settings.booking.busy_calendars || []).join('\n')); }} />;
+
+  return (
+    <>
+      {returned && <Callout tone={returned.tone} title={returned.title} className="mb-6" action={<Button size="sm" variant="ghost" onClick={() => setReturned(null)}>Close</Button>}>{returned.text}</Callout>}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="min-w-0 space-y-6 lg:col-span-2">
+          <Card title="The call" subtitle="What people book on the booking page. The page is in the site’s own look, with no booking service’s name or logo on it.">
+            <div className="space-y-5">
+              <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })} label="Take bookings" hint="When this is off, the booking page asks people to email hello@humanstudios.co instead." />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Name of the call"><Input value={form.title} maxLength={80} onChange={(e) => set({ title: e.target.value })} /></Field>
+                <Field label="Length">
+                  <Select value={form.duration_minutes} onChange={(e) => set({ duration_minutes: Number(e.target.value) })}>
+                    {[15, 20, 30, 45, 60, 90, 120].map((m) => <option key={m} value={m}>{m} minutes</option>)}
+                  </Select>
+                </Field>
+              </div>
+              <Field label="A line about the call" hint="Shown above the calendar, and in the calendar invitation."><Textarea rows={2} maxLength={400} value={form.description} onChange={(e) => set({ description: e.target.value })} /></Field>
+              <div>
+                <div className="flabel">How you can meet</div>
+                <div className="pill-group">
+                  {CALL_LOCATIONS.map((l) => <Chip key={l.key} active={form.locations.includes(l.key)} title={l.hint} onClick={() => toggleLocation(l.key)}>{l.label}</Chip>)}
+                </div>
+                <p className="fhint">People choose one when they book. A video call gets its own Google Meet link.</p>
+              </div>
+              {form.locations.includes('in_person') && (
+                <Field label="Address for meetings in person"><Input value={form.in_person_address} maxLength={200} placeholder="Studio address in Sydney" onChange={(e) => set({ in_person_address: e.target.value })} /></Field>
+              )}
+            </div>
+          </Card>
+
+          <Card title="When people can book" subtitle="Times are offered only when your calendar is free. Sydney time, like your sending hours." footer={footer}>
+            <div className="space-y-5">
+              <div>
+                <div className="flabel">Days</div>
+                <div className="pill-group">
+                  {DAYS.map((d, i) => (
+                    <Chip key={d} active={form.days.includes(i)} onClick={() => set({ days: form.days.includes(i) ? form.days.filter((x) => x !== i) : [...form.days, i].sort() })}>{d}</Chip>
+                  ))}
+                </div>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Field label="First call at"><Input type="time" value={form.start_time} onChange={(e) => set({ start_time: e.target.value })} /></Field>
+                <Field label="Calls end by"><Input type="time" value={form.end_time} onChange={(e) => set({ end_time: e.target.value })} /></Field>
+                <Field label="Start times every">
+                  <Select value={form.slot_minutes} onChange={(e) => set({ slot_minutes: Number(e.target.value) })}>
+                    {[15, 20, 30, 60].map((m) => <option key={m} value={m}>{m} minutes</option>)}
+                  </Select>
+                </Field>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Notice needed (hours)" hint="No calls sooner than this."><Input type="number" min="0" max="336" value={form.min_notice_hours} onChange={(e) => set({ min_notice_hours: Number(e.target.value) })} /></Field>
+                <Field label="Book up to (days ahead)"><Input type="number" min="1" max="60" value={form.max_days_ahead} onChange={(e) => set({ max_days_ahead: Number(e.target.value) })} /></Field>
+                <Field label="Gap around other meetings (minutes)" hint="Keeps a break before and after anything in your calendar."><Input type="number" min="0" max="120" value={form.buffer_minutes} onChange={(e) => set({ buffer_minutes: Number(e.target.value) })} /></Field>
+                <Field label="Most calls in a day" hint="0 means no limit."><Input type="number" min="0" max="20" value={form.max_per_day} onChange={(e) => set({ max_per_day: Number(e.target.value) })} /></Field>
+              </div>
+              <Toggle checked={form.skip_public_holidays} onChange={(v) => set({ skip_public_holidays: v })} label="No calls on NSW public holidays" />
+              <Field label="Other calendars to keep free" hint="Their busy times block bookings too: one email address per line. They must be shared with the connected account (free/busy is enough).">
+                <Textarea rows={2} value={busyText} placeholder="name@humanstudios.co" onChange={(e) => setBusyCalendars(e.target.value)} />
+              </Field>
+              <Field label="Booking page address" hint="Where the booking page is on your website. The calendar invitation links here so people can move or cancel their call.">
+                <Input value={form.page_url} onChange={(e) => set({ page_url: e.target.value.trim() })} placeholder="https://www.humanstudios.co/pages/book-a-call" />
+              </Field>
+            </div>
+          </Card>
+        </div>
+
+        <div className="min-w-0 space-y-6">
+          <ErrorNote error={error} onRetry={reload} />
+          {setup ? <CalendarCard setup={setup} onChange={(r) => setData(r)} /> : !error && <Loading />}
+          {setup && (
+            <Card eyebrow="On your website" title="The booking page" subtitle="The scheduler is a small script from this app. The page on humanstudios.co loads it with these two lines.">
+              <CopyField value={snippet} multiline />
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px]">
+                <a className="link inline-flex items-center gap-1" href={setup.widget.pageUrl} target="_blank" rel="noreferrer">Preview on this app <IconExternal size={12} /></a>
+                <a className="link inline-flex items-center gap-1" href={form.page_url} target="_blank" rel="noreferrer">Open the page on the site <IconExternal size={12} /></a>
+              </div>
+              <div className="mt-4"><div className="flabel">Script address</div><CopyField value={setup.widget.scriptUrl} /></div>
+              {!setup.publicBaseUrlSet && (
+                <p className="mt-3 text-[12.5px] leading-relaxed text-caution">Set PUBLIC_BASE_URL in Railway to this app’s address, so the script and the Google sign-in always use it.</p>
+              )}
+              <p className="sub mt-3">It only runs on humanstudios.co and your Shopify previews. Bookings show up in <Link to="/admin" className="link">Admin</Link>.</p>
+            </Card>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function Settings() {
   const { tab = 'sending' } = useParams();
   const navigate = useNavigate();
@@ -531,6 +722,7 @@ export default function Settings() {
           {current === 'sending' && <SendingSettings settings={data.settings} onSaved={onSaved} />}
           {current === 'sender' && <SenderSettings settings={data.settings} meta={data.meta} onSaved={onSaved} />}
           {current === 'compliance' && <ComplianceSettings settings={data.settings} meta={data.meta} onSaved={onSaved} />}
+          {current === 'booking' && <BookingSettings settings={data.settings} onSaved={onSaved} />}
           {current === 'sources' && <SourceSettings settings={data.settings} meta={data.meta} onSaved={onSaved} />}
         </>
       ))}

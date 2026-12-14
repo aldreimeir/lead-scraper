@@ -48,7 +48,7 @@ const STRIP_H = 44; // emails sent
 const AXIS_H = 24; // date labels
 const M = { top: 16, right: 14, left: 50 };
 
-function niceStep(max, target = 3) {
+export function niceStep(max, target = 3) {
   const raw = max / target;
   const pow = 10 ** Math.floor(Math.log10(raw));
   const f = raw / pow;
@@ -56,7 +56,7 @@ function niceStep(max, target = 3) {
 }
 
 /** A column with a rounded top (4px, less on thin columns), square at the baseline. */
-function column(x, w, top, base) {
+export function column(x, w, top, base) {
   const r = Math.max(0, Math.min(4, w / 2, base - top));
   return `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + w - r}Q${x + w},${top} ${x + w},${top + r}V${base}Z`;
 }

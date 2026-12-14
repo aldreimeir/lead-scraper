@@ -39,6 +39,13 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
+  The booking page's scheduler is in `src/booking/`: `calendar.js` talks to Google Calendar (the same OAuth client
+  as Gmail; purpose 'calendar' in the shared callback in `src/routes/gmail.js`), `slots.js` works out free times,
+  `bookings.js` books, moves, cancels and keeps up with changes made in the calendar, and `widget/widget.js` is the
+  browser script humanstudios.co loads from `/book/widget.js` (`page.js` is the app's own `/book` page). Its public
+  API is `/api/public/booking` (`src/routes/booking.js`, before the login, for allowed origins only); settings are
+  the `booking` section. A booking marks its lead `booked` (`booked_at`), which stops queued emails like a reply.
+  `src/routes/admin.js` feeds the Admin page (`/admin`).
   In production it also serves `frontend/dist`.
 - `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`. The look follows
   humanstudios.co's flat style: `src/instrument.css` (the base; it keeps RawLeads' class names and layout) and
@@ -49,7 +56,7 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   red, green, gold and blue are kept for status. Don't bring back RawLeads' orange or its instrument-panel effects.
   Helvetica comes from the computer: don't commit Helvetica, Braun Linear or any other font files that aren't openly
   licensed, as this repository is public.
-  Nav: Overview, Find, Leads, Outreach, Reputation, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
+  Nav: Overview, Find, Leads, Outreach, Reputation, Admin, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
   RawLeads' Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
   The Cadences tab between them is this app's own (`pages/outreach/OutreachCadences.jsx`, `CadencePage.jsx`; API in
   `src/routes/cadences.js`): Salesloft-style sequences of email steps, sent by the paced sender, with A/B versions
@@ -60,6 +67,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `pages/Reputation.jsx` charts Google Postmaster Tools' spam rate (`src/email/postmaster.js` reads it, with the same
   Google OAuth client as Gmail) and shows the brakes from `src/email/reputation.js`; `components/ReputationAlert.jsx`
   is the warning pop-up on every other page.
+  `pages/Admin.jsx` tracks leads to booked calls (weekly charts in `components/WeeklyCharts.jsx`, one small chart per
+  measure); Settings → Booking connects Google Calendar and sets the hours.
 - Tests: `backend/test/unit.test.js` (no database) and `backend/test/integration.test.js` (fakes Google's
   OAuth, Gmail and Postmaster Tools APIs, plus a local SMTP and IMAP server from `test/helpers/mockMail.js`).
 
@@ -100,5 +109,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   "Best," (`withBookingLine` in `src/email/signature.js`), never an HTML button in a plain email; only the Builder and
   the designed format show it as a button. Keep it the full link, with no shortener or tracking parameters, added
   once. First emails can leave it out (`booking_first_emails`), and careful mode leaves it out of first emails.
+- The booking page carries no booking service's name, logo or link: it's this app's own scheduler, in the site's
+  look. Don't bring back an embedded third-party scheduler. Booking tokens are stored only as hashes, the public
+  booking API answers only allowed origins (`BOOKING_ORIGINS`), and a booked lead is never emailed by a sequence.
+- The Admin page and everything else count replies and booked calls, never opens or clicks.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.
