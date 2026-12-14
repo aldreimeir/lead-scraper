@@ -379,3 +379,42 @@ CREATE TABLE IF NOT EXISTS cadence_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_cadence_events_cl ON cadence_events(campaign_lead_id, created_at);
+
+-- The booking page (src/booking/): calls booked on humanstudios.co/pages/book-a-call, each one an event
+-- on the connected Google Calendar with the person invited. token_hash is the SHA-256 of the private
+-- link the person gets in their invitation to change or cancel the call (the link itself isn't kept).
+-- lead_id is the lead it matched by email address or website, if any: a booking stops that lead's
+-- sequences, like a reply does.
+CREATE TABLE IF NOT EXISTS bookings (
+  id SERIAL PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'confirmed', -- confirmed | cancelled
+  start_at TIMESTAMPTZ NOT NULL,
+  end_at TIMESTAMPTZ NOT NULL,
+  title TEXT,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  company TEXT,
+  website TEXT,
+  phone TEXT,
+  notes TEXT,
+  location TEXT NOT NULL DEFAULT 'meet', -- meet | phone | in_person
+  time_zone TEXT, -- the person's own, as their browser gave it
+  lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL,
+  calendar_id TEXT,
+  calendar_event_id TEXT,
+  meet_url TEXT,
+  event_url TEXT,
+  reschedules INTEGER NOT NULL DEFAULT 0,
+  cancelled_at TIMESTAMPTZ,
+  cancelled_by TEXT, -- booker | owner | calendar
+  cancel_reason TEXT,
+  source TEXT, -- the page it was booked on
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_bookings_start ON bookings(start_at) WHERE status = 'confirmed';
+CREATE INDEX IF NOT EXISTS idx_bookings_lead ON bookings(lead_id);
+CREATE INDEX IF NOT EXISTS idx_bookings_email ON bookings(LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_bookings_created ON bookings(created_at);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS booked_at TIMESTAMPTZ; -- their latest call booked (status 'booked')

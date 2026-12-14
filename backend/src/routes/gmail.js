@@ -15,6 +15,7 @@ import { withSignature, withBookingLine, bookingFor } from '../email/signature.j
 import { senderStatus, senderIdentity } from '../email/sender.js';
 import { syncInbox } from '../email/inbox.js';
 import { completePostmasterConnection, syncPostmaster } from '../email/postmaster.js';
+import { completeCalendarConnection } from '../booking/calendar.js';
 import { sleep } from '../utils/pool.js';
 
 const OAUTH_COOKIE = 'hs_oauth';
@@ -22,8 +23,9 @@ export const redirectUriFor = (req) => `${publicBaseUrl(req)}/api/gmail/oauth/ca
 
 /**
  * Starts a Google sign-in: a short-lived cookie plus a signed state that names what it's for
- * ('gmail' connects hello@, 'postmaster' reads Postmaster Tools). Both come back to the same callback,
- * so Google Cloud needs only the one redirect URI.
+ * ('gmail' connects hello@, 'postmaster' reads Postmaster Tools, 'calendar' connects the booking
+ * page's Google Calendar). All come back to the same callback, so Google Cloud needs only the one
+ * redirect URI.
  */
 export function startGoogleSignIn(req, res, purpose = 'gmail') {
   const nonce = randomId(18);
@@ -53,6 +55,24 @@ async function postmasterCallback(req, res) {
   }
 }
 
+/** Google Calendar sign-in for the booking page: back to Settings → Booking with the outcome. */
+async function calendarCallback(req, res) {
+  const back = (params) => res.redirect(`/settings/booking?${new URLSearchParams(params)}`);
+  if (req.query.error) {
+    const msg = req.query.error === 'access_denied'
+      ? 'Google sign-in was cancelled, or this Google account isn’t allowed to use the app (it has to be a humanstudios.co account while the consent screen is “Internal”).'
+      : `Google returned: ${req.query.error}`;
+    return back({ calendar: 'error', message: msg });
+  }
+  try {
+    const tokens = await exchangeCode(String(req.query.code || ''), redirectUriFor(req));
+    const account = await completeCalendarConnection(tokens);
+    return back({ calendar: 'connected', email: account.email || '' });
+  } catch (err) {
+    return back({ calendar: 'error', message: err.message });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public: Google redirects the browser here after consent. Protected by a signed
 // state token bound to a short-lived cookie (standard OAuth CSRF protection).
@@ -68,6 +88,7 @@ gmailPublic.get('/gmail/oauth/callback', async (req, res) => {
     return back({ gmail: 'error', message: 'The sign-in link expired or was opened in another browser. Click “Connect Gmail” again.' });
   }
   if (state.p === 'postmaster') return postmasterCallback(req, res);
+  if (state.p === 'calendar') return calendarCallback(req, res);
   if (req.query.error) {
     const msg = req.query.error === 'access_denied'
       ? 'Google sign-in was cancelled, or this Google account isn’t allowed to use the app (check the consent screen is set to “Internal”).'

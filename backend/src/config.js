@@ -49,8 +49,16 @@ export const config = {
     authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
     revokeUrl: process.env.GOOGLE_REVOKE_URL || 'https://oauth2.googleapis.com/revoke',
     postmasterBase: trimSlash(process.env.POSTMASTER_API_BASE) || 'https://gmailpostmastertools.googleapis.com',
+    calendarBase: trimSlash(process.env.CALENDAR_API_BASE) || 'https://www.googleapis.com',
     placesApiKey: process.env.GOOGLE_MAPS_API_KEY || process.env.GOOGLE_PLACES_API_KEY || '',
     placesBase: trimSlash(process.env.PLACES_API_BASE) || 'https://places.googleapis.com',
+  },
+
+  // The booking page (src/booking/): websites allowed to show the scheduler and take bookings through
+  // this server. Empty = the sending domain (https://humanstudios.co and https://www.humanstudios.co)
+  // plus Shopify's own storefront and theme-preview addresses.
+  booking: {
+    origins: String(process.env.BOOKING_ORIGINS || '').split(',').map((s) => trimSlash(s).toLowerCase()).filter(Boolean),
   },
 
   sources: {

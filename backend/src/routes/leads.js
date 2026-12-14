@@ -67,7 +67,7 @@ r.get('/leads', async (req, res) => {
     query(
       `SELECT id, company, domain, website_url, email, email_role, email_status, contact_name, first_name, vertical, lead_type,
          category, suburb, phone, instagram, quality_score, tier, sydney_confidence, status, price_median, source, created_at,
-         last_contacted_at, replied_at, no_solicit, contact_form_url, tags, why_now
+         last_contacted_at, replied_at, booked_at, no_solicit, contact_form_url, tags, why_now
        FROM leads ${sql} ORDER BY ${order} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     ),
@@ -152,7 +152,7 @@ r.patch('/leads/:id', async (req, res) => {
   }
   if ('vertical' in fields && !VERTICALS[fields.vertical]) delete fields.vertical;
   if ('lead_type' in fields && !LEAD_TYPES[fields.lead_type]) delete fields.lead_type;
-  if ('status' in fields && !['new', 'contacted', 'replied', 'bounced', 'unsubscribed'].includes(fields.status)) delete fields.status;
+  if ('status' in fields && !['new', 'contacted', 'replied', 'booked', 'bounced', 'unsubscribed'].includes(fields.status)) delete fields.status;
   if ('tags' in fields) fields.tags = cleanTags(fields.tags || []).slice(0, 20);
   for (const k of ['personal_line', 'notes']) if (k in fields) fields[k] = fields[k] ? String(fields[k]).slice(0, 2000) : null;
   const keys = Object.keys(fields);

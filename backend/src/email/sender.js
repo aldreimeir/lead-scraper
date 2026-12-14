@@ -267,6 +267,8 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
   if (!lead) return setItem(item.id, { status: 'skipped', error: 'Lead was deleted' });
   if (lead.status === 'unsubscribed') return setItem(item.id, { status: 'unsubscribed' });
   if (lead.status === 'bounced') return setItem(item.id, { status: 'bounced' });
+  // A call booked on the booking page (src/booking/) after they were added stops the sequence, like a reply.
+  if (lead.booked_at && new Date(lead.booked_at) >= new Date(item.added_at)) return setItem(item.id, { status: 'replied', error: 'Booked a call' });
   if (item.stop_on_reply && lead.replied_at) return setItem(item.id, { status: 'replied' });
   if (await isSuppressed(item.email)) return setItem(item.id, { status: 'unsubscribed', error: 'On the suppression list' });
   if (lead.no_solicit) return setItem(item.id, { status: 'skipped', error: 'Their website asks for no unsolicited email (Spam Act)' });

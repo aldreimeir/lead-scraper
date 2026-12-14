@@ -1,5 +1,6 @@
-// A small in-process stand-in for Google's OAuth token endpoint, the Gmail API and the Postmaster
-// Tools API, so the connect → send → reply → bounce flow can be tested without a real mailbox.
+// A small in-process stand-in for Google's OAuth token endpoint, the Gmail API, the Postmaster
+// Tools API and the Calendar API, so the connect → send → reply → bounce flow and the booking page
+// can be tested without a real mailbox or calendar.
 import http from 'node:http';
 
 function parseRaw(raw) {
@@ -29,9 +30,13 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
     // Postmaster Tools: the domains the signed-in account can see, its daily numbers
     // ([{ metric: 'spam', date: 'YYYY-MM-DD', value }]) and its compliance verdicts.
     postmaster: { domains: ['humanstudios.co'], stats: [], compliance: null, disabled: false, queries: [] },
+    // Google Calendar: busy times besides the events, the events made through the API (id -> event,
+    // with deleted ones kept as status 'cancelled'), every call made, and other calendars it can read.
+    calendar: { busy: [], events: new Map(), calls: [], disabled: false, readable: [], nextId: 1 },
   };
   const idToken = (email) => `e30.${Buffer.from(JSON.stringify({ email, email_verified: true })).toString('base64url')}.sig`;
   const POSTMASTER = 'https://www.googleapis.com/auth/postmaster.traffic.readonly';
+  const CALENDAR = 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy';
 
   const json = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -65,6 +70,8 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
         if (code === 'no-send-scope') return json(res, 200, { access_token: 'at-good', refresh_token: 'rt-good', expires_in: 3599, scope: 'https://www.googleapis.com/auth/gmail.readonly' });
         if (code === 'pm-code') return json(res, 200, { access_token: 'at-pm', refresh_token: 'rt-pm', expires_in: 3599, scope: `openid ${POSTMASTER} https://www.googleapis.com/auth/userinfo.email`, id_token: idToken('hello@humanstudios.co') });
         if (code === 'pm-no-scope') return json(res, 200, { access_token: 'at-pm', refresh_token: 'rt-pm', expires_in: 3599, scope: 'openid https://www.googleapis.com/auth/userinfo.email', id_token: idToken('hello@humanstudios.co') });
+        if (code === 'cal-code') return json(res, 200, { access_token: 'at-cal', refresh_token: 'rt-cal', expires_in: 3599, scope: `openid ${CALENDAR} https://www.googleapis.com/auth/userinfo.email`, id_token: idToken('studio@humanstudios.co') });
+        if (code === 'cal-no-scope') return json(res, 200, { access_token: 'at-cal', refresh_token: 'rt-cal', expires_in: 3599, scope: 'openid https://www.googleapis.com/auth/calendar.freebusy', id_token: idToken('studio@humanstudios.co') });
         if (code !== 'good-code') return json(res, 400, { error: 'invalid_grant', error_description: 'Bad Request' });
         return json(res, 200, { access_token: 'at-good', refresh_token: 'rt-good', expires_in: 3599, scope: 'https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly' });
       }
@@ -96,6 +103,65 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
       const domainStats = state.postmaster.stats.filter((s) => names.includes(s.metric))
         .map((s) => ({ name: `domains/${domain}/domainStats/x`, metric: s.metric, date: part(s.date), value: { doubleValue: s.value } }));
       return json(res, 200, { domainStats });
+    }
+
+    const cal = url.pathname.match(/^\/calendar\/v3\/(.*)$/);
+    if (cal) {
+      const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
+      const c = state.calendar;
+      const call = { method: req.method, path: cal[1], query: Object.fromEntries(url.searchParams), body: body ? JSON.parse(body) : null };
+      c.calls.push(call);
+      if (!['at-cal', 'at-refreshed'].includes(token)) return json(res, 401, { error: { code: 401, status: 'UNAUTHENTICATED', message: 'Invalid Credentials' } });
+      if (c.disabled) {
+        return json(res, 403, { error: { code: 403, status: 'PERMISSION_DENIED', message: 'Google Calendar API has not been used in project 1 before or it is disabled.', errors: [{ reason: 'accessNotConfigured' }] } });
+      }
+      if (cal[1] === 'freeBusy' && req.method === 'POST') {
+        const q = call.body;
+        const lo = new Date(q.timeMin).getTime();
+        const hi = new Date(q.timeMax).getTime();
+        const inRange = (x) => new Date(x.end).getTime() > lo && new Date(x.start).getTime() < hi;
+        const events = [...c.events.values()].filter((e) => e.status !== 'cancelled')
+          .map((e) => ({ start: e.start.dateTime, end: e.end.dateTime }));
+        const calendars = {};
+        for (const { id } of q.items) {
+          if (id === 'primary') calendars[id] = { busy: [...c.busy, ...events].filter(inRange) };
+          else if (c.readable.includes(id)) calendars[id] = { busy: [] };
+          else calendars[id] = { errors: [{ domain: 'global', reason: 'notFound' }], busy: [] };
+        }
+        return json(res, 200, { kind: 'calendar#freeBusy', timeMin: q.timeMin, timeMax: q.timeMax, calendars });
+      }
+      const ev = cal[1].match(/^calendars\/([^/]+)\/events(?:\/([^/]+))?$/);
+      if (ev) {
+        const id = ev[2] ? decodeURIComponent(ev[2]) : null;
+        if (!id && req.method === 'POST') {
+          const eid = `evt${c.nextId++}`;
+          const meet = call.body.conferenceData?.createRequest && url.searchParams.get('conferenceDataVersion') === '1';
+          const event = {
+            ...call.body,
+            id: eid,
+            status: 'confirmed',
+            htmlLink: `https://calendar.example.test/event?eid=${eid}`,
+            attendees: (call.body.attendees || []).map((a) => ({ ...a, responseStatus: 'needsAction' })),
+            ...(meet ? { hangoutLink: `https://meet.example.test/${eid}`, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: `https://meet.example.test/${eid}` }] } } : {}),
+          };
+          c.events.set(eid, event);
+          return json(res, 200, event);
+        }
+        const event = id ? c.events.get(id) : null;
+        if (!event) return json(res, 404, { error: { code: 404, message: 'Not Found', errors: [{ reason: 'notFound' }] } });
+        if (req.method === 'GET') return json(res, 200, event);
+        if (event.status === 'cancelled') return json(res, 410, { error: { code: 410, message: 'Resource has been deleted', errors: [{ reason: 'deleted' }] } });
+        if (req.method === 'PATCH') {
+          Object.assign(event, call.body);
+          return json(res, 200, event);
+        }
+        if (req.method === 'DELETE') {
+          event.status = 'cancelled';
+          res.writeHead(204);
+          return res.end();
+        }
+      }
+      return json(res, 404, { error: { code: 404, message: `Unknown calendar path ${cal[1]}` } });
     }
 
     const m = url.pathname.match(/^\/gmail\/v1\/users\/me\/(.*)$/);

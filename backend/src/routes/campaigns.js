@@ -154,6 +154,7 @@ r.post('/campaigns/:id/leads', async (req, res) => {
     if (['unsubscribed', 'bounced'].includes(l.status) || suppressions.has(l.email)) { skip('unsubscribed or bounced'); continue; }
     if (l.no_solicit) { skip('website asks for no unsolicited email'); continue; }
     if (l.busy) { skip('already in another running campaign'); continue; }
+    if (l.booked_at) { skip('booked a call'); continue; }
     if (l.replied_at) { skip('already replied'); continue; }
     if (l.email_status === 'no_mx' || l.email_status === 'bounced') { skip('email can’t receive mail'); continue; }
     // eslint-disable-next-line no-await-in-loop

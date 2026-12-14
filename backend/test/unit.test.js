@@ -1668,3 +1668,101 @@ describe('cadences: steps, versions and A/B results', async () => {
     assert.equal(v.leader, 'C');
   });
 });
+
+// ---------------------------------------------------------------------------
+// The booking page (src/booking/): free times, the booking form, which websites may use it
+// ---------------------------------------------------------------------------
+const slotsMod = await import('../src/booking/slots.js');
+const bookingsMod = await import('../src/booking/bookings.js');
+const { bookingOriginAllowed } = await import('../src/routes/booking.js');
+
+describe('booking page: free times', () => {
+  const hours = { ...DEFAULT_SETTINGS.booking }; // Mon-Fri 9am-4pm Sydney, 30 minutes, 12 hours' notice, 21 days
+  const sydney = (d) => policy.zonedParts(d, 'Australia/Sydney');
+
+  it('offers half-hour starts in Sydney business hours, from the notice on, skipping NSW public holidays', () => {
+    const now = new Date('2026-12-14T00:00:00Z'); // Monday 11am in Sydney
+    const slots = slotsMod.candidateSlots(hours, now);
+    // The first is Tuesday 9am: Monday's times are inside the 12 hours' notice.
+    assert.equal(slots[0].start.toISOString(), '2026-12-14T22:00:00.000Z');
+    assert.equal(slots[0].dateKey, '2026-12-15');
+    const days = [...new Set(slots.map((s) => s.dateKey))];
+    // Christmas Day (Fri), the extra Boxing Day holiday (Mon 28th) and New Year's Day are left out.
+    assert.deepEqual(days, ['2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24',
+      '2026-12-29', '2026-12-30', '2026-12-31']);
+    assert.equal(slots.length, days.length * 14, 'fourteen half-hours a day: 9am to the 3:30pm start that ends at 4pm');
+    const last = slots.filter((s) => s.dateKey === '2026-12-15').at(-1);
+    assert.deepEqual([sydney(last.start).hour, sydney(last.start).minute, sydney(last.end).hour], [15, 30, 16]);
+    assert.ok(slots.every((s) => s.end - s.start === 30 * 60000));
+    assert.equal(slotsMod.candidateSlots({ ...hours, skip_public_holidays: false }, now).filter((s) => s.dateKey === '2026-12-25').length, 14);
+  });
+
+  it('keeps to Sydney time when daylight saving ends', () => {
+    const now = new Date('2027-04-01T00:00:00Z'); // Thursday 11am AEDT; daylight saving ends on Sunday 4 April
+    const slots = slotsMod.candidateSlots({ ...hours, min_notice_hours: 0, max_days_ahead: 5 }, now);
+    const nineAm = slots.filter((s) => sydney(s.start).hour === 9 && sydney(s.start).minute === 0).map((s) => s.start.toISOString());
+    assert.deepEqual(nineAm, ['2027-04-01T22:00:00.000Z', '2027-04-04T23:00:00.000Z'], 'Friday 9am AEDT (UTC+11), Monday 9am AEST (UTC+10)');
+  });
+
+  it('takes out busy times with the buffer around them, and full days', () => {
+    const now = new Date('2026-12-14T00:00:00Z');
+    const slots = slotsMod.candidateSlots({ ...hours, max_days_ahead: 3 }, now); // Tuesday 15 and Wednesday 16
+    const busy = [{ start: '2026-12-14T23:00:00Z', end: '2026-12-14T23:45:00Z' }]; // Tuesday 10am to 10:45am
+    let free = slotsMod.freeSlots(slots, { busy });
+    const tuesday = (list) => list.filter((s) => s.dateKey === '2026-12-15').map((s) => `${sydney(s.start).hour}:${String(sydney(s.start).minute).padStart(2, '0')}`);
+    assert.deepEqual(tuesday(free).slice(0, 4), ['9:00', '9:30', '11:00', '11:30'], '10:00 and 10:30 overlap the busy time');
+    free = slotsMod.freeSlots(slots, { busy, buffer_minutes: 15 });
+    assert.deepEqual(tuesday(free).slice(0, 3), ['9:00', '11:00', '11:30'], '9:45 to 11:00 kept free: the busy time and 15 minutes either side');
+    const bookings = [{ start: '2026-12-15T00:00:00Z', end: '2026-12-15T00:30:00Z' }, { start: '2026-12-15T03:00:00Z', end: '2026-12-15T03:30:00Z' }];
+    free = slotsMod.freeSlots(slots, { bookings, max_per_day: 2, timezone: 'Australia/Sydney' });
+    assert.equal(tuesday(free).length, 0, 'two calls booked on Tuesday fill it');
+    assert.equal(free.filter((s) => s.dateKey === '2026-12-16').length, 14);
+  });
+
+  it('a call being moved doesn’t stand in its own way', () => {
+    const busy = [{ start: '2026-12-15T00:00:00Z', end: '2026-12-15T01:30:00Z' }];
+    assert.deepEqual(slotsMod.withoutInterval(busy, '2026-12-15T00:30:00Z', '2026-12-15T01:00:00Z'), [
+      { start: '2026-12-15T00:00:00.000Z', end: '2026-12-15T00:30:00.000Z' },
+      { start: '2026-12-15T01:00:00.000Z', end: '2026-12-15T01:30:00.000Z' },
+    ]);
+    assert.deepEqual(slotsMod.withoutInterval(busy, '2026-12-16T00:00:00Z', '2026-12-16T00:30:00Z'), busy);
+  });
+});
+
+describe('booking page: the form and who may use it', () => {
+  const b = DEFAULT_SETTINGS.booking;
+  const ok = { name: '  Jane   Doe ', email: ' Jane@Brand.com.au ', start: '2026-12-15T00:00:00.000Z', location: 'meet', time_zone: 'Australia/Sydney' };
+
+  it('tidies the form and names the field to fix', () => {
+    const data = bookingsMod.cleanBookingInput({ ...ok, notes: 'Hello <b>there</b>', website: 'https://www.brand.com.au/about' }, b);
+    assert.equal(data.name, 'Jane Doe');
+    assert.equal(data.email, 'jane@brand.com.au');
+    assert.equal(data.notes, 'Hello bthere/b');
+    assert.equal(data.website, 'https://www.brand.com.au/about');
+    assert.equal(data.timeZone, 'Australia/Sydney');
+    const code = (input) => { try { bookingsMod.cleanBookingInput(input, b); return null; } catch (err) { return err.code; } };
+    assert.equal(code({ ...ok, name: ' ' }), 'name');
+    assert.equal(code({ ...ok, email: 'jane@brand' }), 'email');
+    assert.equal(code({ ...ok, location: 'phone' }), 'phone', 'a phone call needs a number');
+    assert.equal(code({ ...ok, location: 'phone', phone: '+61 2 9000 0000' }), null);
+    assert.equal(code({ ...ok, start: 'soon' }), 'start');
+    assert.equal(bookingsMod.cleanBookingInput({ ...ok, location: 'teleport' }, b).location, 'meet', 'an unknown way to meet becomes the first one offered');
+    assert.equal(bookingsMod.cleanBookingInput({ ...ok, website: 'not a site', time_zone: 'Mars/Base' }, b).website, '');
+    assert.equal(bookingsMod.cleanBookingInput({ ...ok, time_zone: 'Mars/Base' }, b).timeZone, null);
+  });
+
+  it('answers humanstudios.co, its Shopify addresses and the app itself, not other websites', () => {
+    const req = { protocol: 'https', headers: {}, get: () => 'outreach.example.test' };
+    for (const o of ['https://www.humanstudios.co', 'https://humanstudios.co', 'https://human-studios.myshopify.com', 'https://abc123.shopifypreview.com', 'https://outreach.example.test', undefined]) {
+      assert.equal(bookingOriginAllowed(o, req), true, String(o));
+    }
+    for (const o of ['https://evil.example', 'http://www.humanstudios.co', 'https://humanstudios.co.evil.example', 'https://x.myshopify.com.evil.example']) {
+      assert.equal(bookingOriginAllowed(o, req), false, o);
+    }
+  });
+
+  it('the private link goes to the booking page with the booking’s key', () => {
+    assert.equal(bookingsMod.manageUrl(b, 'abc_DEF-123'), 'https://www.humanstudios.co/pages/book-a-call?booking=abc_DEF-123');
+    assert.equal(bookingsMod.hashToken('x').length, 64);
+  });
+});
