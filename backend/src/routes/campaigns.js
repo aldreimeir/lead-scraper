@@ -100,6 +100,8 @@ r.put('/campaigns/:id', async (req, res) => {
   const b = req.body || {};
   const existing = await one('SELECT * FROM campaigns WHERE id = $1', [req.params.id]);
   if (!existing) return res.status(404).json({ message: 'Not found' });
+  // A cadence's steps carry A/B versions and people mid-way: they're edited in Outreach → Cadences.
+  if (existing.origin === 'cadence' && Array.isArray(b.steps)) return res.status(400).json({ message: 'Edit cadences in Outreach → Cadences.' });
   await tx(async (db) => {
     await db.query(
       `UPDATE campaigns SET name = $2, format = $3, daily_limit = $4, stop_on_reply = $5, quote_previous = $6, branding = $7, updated_at = NOW() WHERE id = $1`,

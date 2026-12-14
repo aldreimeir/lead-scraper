@@ -1,9 +1,11 @@
 // Outreach → History: RawLeads' send history table, one row per lead, plus the send queue
 // (what's waiting, today's count against the cap, when it'll be done) with pause, resume and cancel.
+// Clicking a row opens that person's progress: every email, reply and step (?person=<id> opens one).
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, qs } from '../../api.js';
 import { usePoll } from '../../hooks.js';
+import PersonProgress from '../../components/PersonProgress.jsx';
 import { fmtWhen } from './parts.jsx';
 
 const FILTERS = [
@@ -48,6 +50,11 @@ export default function OutreachHistory() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [person, setPerson] = useState(() => (/^\d+$/.test(params.get('person') || '') ? Number(params.get('person')) : null));
+  const closePerson = () => {
+    setPerson(null);
+    if (params.get('person')) setParams((p) => { p.delete('person'); return p; }, { replace: true });
+  };
 
   const load = useCallback(async () => {
     const [h, q] = await Promise.all([
@@ -70,9 +77,12 @@ export default function OutreachHistory() {
   const pause = () => act('pause', () => api('/sending/pause', { method: 'POST' }));
   const resume = () => act('pause', () => api('/sending/resume', { method: 'POST' }));
   const cancelOne = (id) => act(`c${id}`, () => api(`/outreach/history/${id}/cancel`, { method: 'POST' }));
+  // Cadences look after their own people (Outreach → Cadences), so "Cancel queued" leaves them.
+  const cancellable = Math.max(0, (data?.queue?.queued || 0) - (data?.queue?.queued_cadence || 0));
   const clearQueue = () => {
-    const n = data?.queue?.queued || 0;
-    if (!window.confirm(`Cancel the ${n} email${n !== 1 ? 's' : ''} waiting to go out? Emails already sent (and their follow-ups) are kept.`)) return;
+    const n = cancellable;
+    const cadenceNote = data?.queue?.queued_cadence ? ' Cadences aren’t affected: pause or end them in Cadences.' : '';
+    if (!window.confirm(`Cancel the ${n} email${n !== 1 ? 's' : ''} waiting to go out? Emails already sent (and their follow-ups) are kept.${cadenceNote}`)) return;
     act('clear', () => api('/outreach/queue/clear', { method: 'POST', body: { follow_ups: false } }));
   };
 
@@ -106,7 +116,7 @@ export default function OutreachHistory() {
             {status?.paused
               ? <button type="button" className="btn btn-sm btn-teal" disabled={busy === 'pause'} onClick={resume}>{busy === 'pause' ? '…' : 'Resume sending'}</button>
               : <button type="button" className="btn btn-sm" disabled={busy === 'pause'} onClick={pause}>{busy === 'pause' ? '…' : 'Pause sending'}</button>}
-            {q.queued > 0 && <button type="button" className="btn btn-sm" style={{ color: 'var(--red)' }} disabled={busy === 'clear'} onClick={clearQueue}>Cancel queued</button>}
+            {cancellable > 0 && <button type="button" className="btn btn-sm" style={{ color: 'var(--red)' }} disabled={busy === 'clear'} onClick={clearQueue}>Cancel queued</button>}
           </div>
         </div>
       )}
@@ -147,7 +157,9 @@ export default function OutreachHistory() {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                  <tr key={r.id} className="clickable" style={{ borderBottom: '1px solid var(--border)', cursor: 'pointer' }} onClick={() => setPerson(r.id)}
+                    tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) setPerson(r.id); }}
+                    title="See every email, reply and step for this person">
                     <td style={{ padding: '8px 12px', color: 'var(--muted)', whiteSpace: 'nowrap' }} title={r.sent_at ? 'Sent' : 'Queued'}>
                       {fmtWhen(r.sent_at || r.queued_at)}
                     </td>
@@ -156,9 +168,9 @@ export default function OutreachHistory() {
                     </td>
                     <td style={{ padding: '8px 12px', color: 'var(--text)' }}>
                       {r.subject || '—'}
-                      {(r.designed || r.sent_count > 1) && (
+                      {(r.cadence || r.designed || r.sent_count > 1) && (
                         <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                          {[r.designed && 'Designed', r.sent_count > 1 && `${r.sent_count} emails sent`].filter(Boolean).join(' · ')}
+                          {[r.cadence && `Cadence: ${r.campaign_name}`, r.designed && 'Designed', r.sent_count > 1 && `${r.sent_count} emails sent`].filter(Boolean).join(' · ')}
                         </div>
                       )}
                     </td>
@@ -170,9 +182,9 @@ export default function OutreachHistory() {
                     <td style={{ padding: '8px 12px', color: ['failed', 'bounced'].includes(r.status) ? '#ef4444' : 'var(--muted)', fontSize: 12, maxWidth: 320 }}>{r.detail || ''}</td>
                     <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {r.can_cancel && (
-                        <button type="button" className="btn btn-sm" disabled={busy === `c${r.id}`} onClick={() => cancelOne(r.id)}
-                          title={r.status === 'queued' || r.status === 'paused' ? 'Don’t send this email' : 'Don’t send the follow-up'}>
-                          {r.status === 'sent' ? 'Stop follow-up' : 'Cancel'}
+                        <button type="button" className="btn btn-sm" disabled={busy === `c${r.id}`} onClick={(e) => { e.stopPropagation(); cancelOne(r.id); }}
+                          title={r.cadence ? 'Take them out of the cadence: nothing more goes to them' : r.status === 'queued' || r.status === 'paused' ? 'Don’t send this email' : 'Don’t send the follow-up'}>
+                          {r.cadence ? 'Remove' : r.status === 'sent' ? 'Stop follow-up' : 'Cancel'}
                         </button>
                       )}
                     </td>
@@ -190,6 +202,7 @@ export default function OutreachHistory() {
           <button type="button" className="btn btn-sm" disabled={page >= data.pages} onClick={() => setPage((p) => p + 1)}>Older ›</button>
         </div>
       )}
+      {person && <PersonProgress clId={person} onClose={closePerson} onChanged={() => load().catch(() => {})} />}
     </div>
   );
 }

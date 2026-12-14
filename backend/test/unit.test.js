@@ -1447,3 +1447,80 @@ describe('the nightly search', async () => {
     assert.deepEqual(DEFAULT_SETTINGS.nightly, { enabled: true, start: '01:30', end: '07:00' });
   });
 });
+
+describe('cadences: steps, versions and A/B results', async () => {
+  const { readSteps, lintCadence, abVerdict } = await import('../src/routes/cadences.js');
+  const { usesPersonalLine, stepWithVariant } = await import('../src/email/variants.js');
+  const email = (subject, body, extra = {}) => ({ kind: 'email', variants: [{ subject, body_text: body }], ...extra });
+
+  it('starts with an email, keeps waits sensible and reads up to four versions', () => {
+    assert.match(readSteps([]).error, /at least one step/);
+    assert.match(readSteps([{ kind: 'call' }]).error, /first step has to be an email/);
+    const { steps } = readSteps([
+      email('Hello {{company}}', 'Hi'),
+      { kind: 'call', delay_days: 0, notes: '  Ring them  ' },
+      email('ignored: it replies in the thread', 'Following up', { delay_days: 0 }),
+      email('A fresh start', 'New thread', { delay_days: 99, new_thread: true }),
+      { kind: 'nonsense', variants: [{ subject: 'x', body_text: 'y' }] },
+    ]);
+    assert.deepEqual(steps.map((s) => [s.step_order, s.kind, s.delay_days, s.new_thread]), [
+      [1, 'email', 0, false], [2, 'call', 0, false], [3, 'email', 1, false], [4, 'email', 60, true], [5, 'email', 3, false],
+    ]);
+    assert.equal(steps[1].notes, 'Ring them');
+    assert.equal(steps[2].variants[0].subject, '', 'a reply in the thread has no subject of its own');
+    assert.equal(steps[3].variants[0].subject, 'A fresh start');
+    assert.match(readSteps([{ kind: 'email', variants: [] }]).error, /write the email/);
+    const five = Array.from({ length: 5 }, () => ({ subject: 's', body_text: 'b' }));
+    assert.match(readSteps([{ kind: 'email', variants: five }]).error, /up to 4 versions/);
+    assert.match(readSteps([{ kind: 'email', variants: [{ subject: 's', body_text: 'b', active: false }] }]).error, /switch on at least one/);
+    assert.match(readSteps(Array.from({ length: 13 }, () => email('s', 'b'))).error, /up to 12 steps/);
+  });
+
+  it('checks every version switched on, and warns about too many emails', () => {
+    const settings = { sender: { signature: 'Alex\nHuman Studios' } };
+    const steps = [
+      { kind: 'email', variants: [{ label: 'A', subject: 'Hello', body_text: 'Hi there', active: true }, { label: 'B', subject: 'Re: hello', body_text: 'Hi', active: true }] },
+      { kind: 'email', variants: [{ label: 'A', subject: '', body_text: '', active: true }] },
+      { kind: 'email', new_thread: true, variants: [{ label: 'A', subject: '', body_text: 'New thread', active: true }] },
+    ];
+    const errors = lintCadence(steps, settings).filter((i) => i.level === 'error').map((i) => [i.step, i.version, i.code]);
+    assert.deepEqual(errors, [[1, 'B', 'fake_reply'], [2, 'A', 'empty_body'], [3, 'A', 'empty_subject']]);
+    const many = Array.from({ length: 5 }, () => ({ kind: 'email', variants: [{ label: 'A', subject: 'Hi', body_text: 'Hello', active: true }] }));
+    assert.ok(lintCadence(many, settings).some((i) => i.code === 'many_emails'));
+  });
+
+  it('gives each person a version’s own words, with a subject only where the email starts a thread', () => {
+    const v = { id: 9, subject: 'Version subject', body_text: 'Version words' };
+    assert.deepEqual(stepWithVariant({ step_order: 1, subject: 'old', body_text: 'old', builder: { x: 1 } }, v),
+      { step_order: 1, subject: 'Version subject', body_text: 'Version words', body_html: '', builder: null });
+    assert.equal(stepWithVariant({ step_order: 2 }, v).subject, '');
+    assert.equal(stepWithVariant({ step_order: 2, new_thread: true }, v).subject, 'Version subject');
+    assert.equal(stepWithVariant({ step_order: 1, subject: 's' }, null).subject, 's', 'a step without versions sends as written');
+    assert.equal(usesPersonalLine({ subject: '', body_text: '{{ personal_line|Fallback}}' }), true);
+    assert.equal(usesPersonalLine({ subject: 'Hi', body_text: 'Hello' }), false);
+  });
+
+  it('names a winner only with enough emails and a real difference', () => {
+    assert.equal(abVerdict([{ label: 'A', sent: 50, replies: 5, live: true }]), null, 'one version: nothing to compare');
+    let v = abVerdict([{ label: 'A', sent: 29, replies: 9, live: true }, { label: 'B', sent: 40, replies: 0, live: true }]);
+    assert.equal(v.state, 'too_early');
+    assert.match(v.message, /A has 29/);
+    // 30% against 5% of 60 each: clearly better.
+    v = abVerdict([{ label: 'A', sent: 60, replies: 3, live: true }, { label: 'B', sent: 60, replies: 18, live: true }]);
+    assert.equal(v.state, 'winner');
+    assert.equal(v.leader, 'B');
+    assert.ok(v.confidence > 0.99);
+    // 10% against 7% of 40 each: could be chance.
+    v = abVerdict([{ label: 'A', sent: 40, replies: 4, live: true }, { label: 'B', sent: 40, replies: 3, live: true }]);
+    assert.equal(v.state, 'no_difference');
+    assert.equal(v.leader, 'A');
+    assert.ok(v.confidence < 0.95);
+    v = abVerdict([{ label: 'A', sent: 40, replies: 0, live: true }, { label: 'B', sent: 40, replies: 0, live: true }]);
+    assert.equal(v.state, 'no_difference');
+    assert.equal(v.leader, null);
+    // A version switched off doesn't take part.
+    v = abVerdict([{ label: 'A', sent: 5, replies: 0, live: false }, { label: 'B', sent: 40, replies: 1, live: true }, { label: 'C', sent: 40, replies: 9, live: true }]);
+    assert.equal(v.state, 'winner');
+    assert.equal(v.leader, 'C');
+  });
+});

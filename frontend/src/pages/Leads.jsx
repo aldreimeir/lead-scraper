@@ -5,10 +5,11 @@ import { useApi, useDebounced } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import { PageHeader } from '../components/Layout.jsx';
 import LeadDrawer, { SydneyBadge } from '../components/LeadDrawer.jsx';
+import AddToCadenceModal from './outreach/AddToCadence.jsx';
 import {
   Badge, Button, Checkbox, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, Modal, Progress, Select, StatusBadge, Tabs, useAction, useToast, cx,
 } from '../components/ui.jsx';
-import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconUpload, IconUsers } from '../components/Icons.jsx';
+import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconTask, IconUpload, IconUsers } from '../components/Icons.jsx';
 import { hostname, n, ROLE_LABEL, TIER_LABEL } from '../format.js';
 
 const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'email_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
@@ -149,8 +150,12 @@ export default function Leads() {
   const [search, setSearch] = useState(filters.search);
   const debounced = useDebounced(search, 300);
   const [selected, setSelected] = useState(new Set());
-  const [openLead, setOpenLead] = useState(null);
+  const [openLead, setOpenLead] = useState(() => (/^\d+$/.test(params.get('lead') || '') ? { id: Number(params.get('lead')) } : null));
   const [modal, setModal] = useState(null);
+  // A link to one lead (?lead=12, e.g. from a person's progress in Outreach) opens it; then tidy the address bar.
+  useEffect(() => {
+    if (params.get('lead')) setParams((p) => { p.delete('lead'); return p; }, { replace: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, run] = useAction();
   const { data: tagData, reload: reloadTags } = useApi('/leads/tags');
   const tags = tagData?.tags || [];
@@ -271,6 +276,7 @@ export default function Leads() {
           )}
           <span className="flex-1" />
           <Button size="sm" variant="primary" onClick={() => navigate(`/outreach?leads=${[...selected].join(',')}`)}><IconSend size={13} /> Email selected</Button>
+          <Button variant="key" onClick={() => setModal('cadence')} title="Put the selected leads into a sequence of emails, calls and messages"><IconTask size={13} /> Add to cadence</Button>
           <Button variant="key" onClick={() => setModal('tag')}><IconTag size={13} /> Tag</Button>
           <ConfirmButton
             variant="key"
@@ -374,6 +380,7 @@ export default function Leads() {
       )}
 
       {openLead && <LeadDrawer leadId={openLead.id} startWith={openLead.startWith} onClose={() => setOpenLead(null)} onChanged={refreshAll} />}
+      <AddToCadenceModal open={modal === 'cadence'} onClose={() => setModal(null)} leadIds={[...selected]} onDone={() => { setSelected(new Set()); refreshAll(); }} />
       <TagModal open={modal === 'tag'} onClose={() => setModal(null)} leadIds={[...selected]} tags={tags} onDone={refreshAll} />
       <ImportModal open={modal === 'import'} onClose={() => setModal(null)} onDone={() => reload({ quiet: true })} />
       <AddLeadModal open={modal === 'add'} onClose={() => setModal(null)} onDone={() => reload({ quiet: true })} />

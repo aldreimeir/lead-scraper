@@ -288,6 +288,8 @@ textarea { line-height: 1.6; resize: vertical; }
 .title-input:hover { border-color: var(--line) !important; }
 .title-input:focus { background: var(--surface) !important; border-color: var(--text) !important; box-shadow: none !important; }
 @media (max-width: 560px) { .title-input { font-size: 24px !important; } }
+.title-input.sm { font-size: 21px !important; font-weight: 700; }
+@media (max-width: 560px) { .title-input.sm { font-size: 18px !important; } }
 .merge-key { font-family: var(--mono); text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 400; height: 26px; }
 .add-step { display: flex; width: 100%; align-items: center; justify-content: center; gap: 8px; padding: 16px; border-radius: 0; font-size: 12px; font-weight: 400;
   letter-spacing: .1em; text-transform: uppercase; color: var(--cream-500); background: transparent; border: 1px dashed var(--line-strong); }

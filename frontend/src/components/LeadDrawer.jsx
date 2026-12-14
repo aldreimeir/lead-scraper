@@ -281,7 +281,12 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
             {data.campaigns.length > 0 && (
               <div className="mb-3 flex flex-wrap gap-2">
                 {data.campaigns.map((c) => (
-                  <Link key={c.id} to={`/outreach/history?campaign=${c.campaign_id}`} className="no-underline"><Badge tone="info">{c.name}: {label(c.status)}</Badge></Link>
+                  // Opens this person's progress in History: every email, reply and step.
+                  <Link key={c.id} to={`/outreach/history?campaign=${c.campaign_id}&person=${c.id}`} className="no-underline" title="See every email, reply and step">
+                    <Badge tone="info">
+                      {c.origin === 'cadence' ? 'Cadence: ' : ''}{c.name}: {c.paused_at && ['pending', 'in_progress'].includes(c.status) ? 'paused' : label(c.status)}
+                    </Badge>
+                  </Link>
                 ))}
               </div>
             )}

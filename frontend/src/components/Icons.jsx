@@ -43,3 +43,7 @@ export const IconCalendar = make(<><rect x="3" y="4" width="18" height="18" rx="
 export const IconFlag = make(<><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><path d="M4 22v-7" /></>);
 export const IconMonitor = make(<><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></>);
 export const IconSmartphone = make(<><rect x="5" y="2" width="14" height="20" rx="2" /><path d="M12 18h.01" /></>);
+export const IconLinkedin = make(<><path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" /><rect x="2" y="9" width="4" height="12" /><circle cx="4" cy="4" r="2" /></>);
+export const IconTask = make(<><path d="m9 11 3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></>);
+export const IconArrowUp = make(<path d="M12 19V5M5 12l7-7 7 7" />);
+export const IconArrowDown = make(<path d="M12 5v14M19 12l-7 7-7-7" />);

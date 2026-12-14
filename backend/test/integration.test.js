@@ -513,7 +513,7 @@ test('Outreach: starter templates, recipients marked ready or blocked with the r
   assert.equal(byId.get(leadIds.f).blocked, 'Site asks for no cold email');
   assert.equal(byId.get(leadIds.a).blocked, 'Opted out');
   assert.equal(byId.get(leadIds.b).blocked, 'Email bounces');
-  assert.equal(byId.get(leadIds.d).blocked, 'Already queued');
+  assert.equal(byId.get(leadIds.d).blocked, 'Already queued or in a cadence');
   assert.ok(!byId.has(leadIds.c), 'leads without an email aren’t listed');
   const ready = await api('GET', '/api/outreach/recipients');
   assert.ok(ready.data.leads.length >= 3);
@@ -537,7 +537,7 @@ test('Outreach: "Send to N leads" queues; the sender sends over SMTP one at a ti
   assert.equal(r.data.queued, 1);
   const reasons = Object.fromEntries(r.data.skipped.map((x) => [x.reason, x.count]));
   assert.deepEqual(reasons, {
-    'Site asks for no cold email': 1, 'Opted out': 1, 'No email': 1, 'Already queued': 1, 'Lead was deleted': 1,
+    'Site asks for no cold email': 1, 'Opted out': 1, 'No email': 1, 'Already queued or in a cadence': 1, 'Lead was deleted': 1,
   });
   assert.equal(r.data.follow_up.delay_days, 3);
   assert.ok(r.data.queue.finish?.date, 'says when the queue should be done');
@@ -1445,4 +1445,238 @@ test('a nightly search runs on the server every night with the latest search’s
     await db.query(`DELETE FROM settings WHERE key IN ('nightly', 'state:nightly')`);
     await mods.settings.updateSettings({ nightly: { enabled: false } });
   }
+});
+
+test('cadences: steps and tasks, A/B versions split evenly, each person’s progress, results, changes mid-way', { skip }, async () => {
+  const { db } = mods;
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  await api('PUT', '/api/settings', {
+    sending: { days: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '23:59', skip_public_holidays: false, quiet_enabled: false },
+  });
+  await api('POST', '/api/sending/resume');
+  await passingDnsChecks();
+  // Earlier tests' emails count towards today's and this hour's limits: move them back a few days.
+  await db.query(`UPDATE messages SET created_at = created_at - INTERVAL '3 days' WHERE direction = 'out'`);
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const people = [];
+  for (const n of [1, 2, 3, 4]) {
+    const domain = `cadtest${n}.com.au`;
+    people.push(await insertLead(db, {
+      company: `Cadtest ${n}`, domain, website_url: `https://${domain}/`, vertical: 'fashion', lead_type: 'indie_brand',
+      email: `jo@${domain}`, email_role: 'personal', first_name: 'Jo', quality_score: 70, source: 'overture',
+    }));
+    await db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [domain]);
+  }
+  const noEmail = await insertLead(db, { company: 'Cadtest none', domain: 'cadtest-none.com.au', vertical: 'fashion', quality_score: 50, source: 'overture' });
+
+  // A new cadence starts as a draft from a starter sequence: three emails.
+  let r = await api('POST', '/api/cadences', { template: 'brands', name: 'Brands cadence' });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  const id = r.data.cadence.id;
+  assert.equal(r.data.cadence.status, 'draft');
+  assert.deepEqual(r.data.steps.map((s) => [s.kind, s.delay_days, s.variants.map((v) => v.label)]), [['email', 0, ['A']], ['email', 3, ['A']], ['email', 5, ['A']]]);
+  const [s1, s2] = r.data.steps;
+
+  // The first step has to be an email.
+  r = await api('PUT', `/api/cadences/${id}`, { steps: [{ kind: 'call', delay_days: 0 }] });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /first step has to be an email/);
+
+  // Step 1 gets a version B, a call goes in after it, and the last email is dropped.
+  const versionB = {
+    subject: 'A thought for {{company}}',
+    body_text: 'Hi {{first_name|there}},\n\nI run Human Studios, a creative studio in Sydney. I had an idea for {{company}} and would love to show you over a coffee.\n\nWould next week suit?',
+    active: true,
+  };
+  const edited = [
+    { id: s1.id, kind: 'email', delay_days: 0, variants: [{ ...s1.variants[0] }, versionB] },
+    { kind: 'call', delay_days: 1, notes: 'Call the studio and ask for Jo.' },
+    { id: s2.id, kind: 'email', delay_days: 3, variants: [{ ...s2.variants[0] }] },
+  ];
+  r = await api('PUT', `/api/cadences/${id}`, { name: 'Brands cadence', steps: edited });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.steps.map((s) => [s.kind, s.step_order, s.variants.map((v) => v.label)]), [['email', 1, ['A', 'B']], ['call', 2, []], ['email', 3, ['A']]]);
+  assert.equal(r.data.steps[0].id, s1.id, 'steps keep their ids');
+  assert.equal(r.data.steps[2].id, s2.id);
+  assert.equal(r.data.cadence.ab_test, true);
+  assert.equal(r.data.issues.filter((i) => i.level === 'error').length, 0, JSON.stringify(r.data.issues));
+  let steps = r.data.steps;
+
+  // The last email replies in the thread: "Re: <first subject>", with the email before it quoted.
+  r = await api('POST', '/api/cadences/preview', { steps, step_index: 2, lead_id: people[0] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.thread, 'reply');
+  assert.equal(r.data.subject, 'Re: Quick idea for Cadtest 1');
+  assert.match(r.data.text, /wrote:\n> /);
+  r = await api('POST', '/api/cadences/preview', { steps, step_index: 0, variant_index: 1, lead_id: people[0] });
+  assert.equal(r.data.subject, 'A thought for Cadtest 1');
+
+  // People: the four with an email are added; they're then "busy" for Send Emails.
+  r = await api('POST', `/api/cadences/${id}/people`, { lead_ids: [...people, noEmail] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.added, 4);
+  assert.deepEqual(r.data.skipped, [{ reason: 'No email', count: 1 }]);
+  assert.ok(r.data.warnings.includes('Nothing happens until you start the cadence.'));
+  r = await api('POST', `/api/cadences/${id}/people`, { lead_ids: [people[0]] });
+  assert.equal(r.status, 400);
+  assert.deepEqual(r.data.skipped, [{ reason: 'Already in this cadence', count: 1 }]);
+  r = await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [people[0]] });
+  assert.equal(r.status, 400);
+  assert.deepEqual(r.data.skipped, [{ reason: 'Already queued or in a cadence', count: 1 }]);
+  assert.equal(await tick(), 'idle', 'nothing goes out before the cadence starts');
+
+  r = await api('POST', `/api/cadences/${id}/start`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.cadence.status, 'active');
+
+  // Four first emails, split evenly between versions A and B.
+  const before = smtp.state.sent.length;
+  for (let i = 0; i < 4; i += 1) assert.equal(await tick(), 'sent');
+  assert.equal(await tick(), 'idle', 'the call waits for you: the sender never touches it');
+  const firsts = smtp.state.sent.slice(before);
+  const { rows: outs } = await db.query(
+    `SELECT m.to_email, m.subject, m.body_text, v.label FROM messages m JOIN step_variants v ON v.id = m.variant_id
+     WHERE m.campaign_id = $1 ORDER BY m.id`,
+    [id],
+  );
+  assert.deepEqual(outs.map((o) => o.label).sort(), ['A', 'A', 'B', 'B']);
+  for (const o of outs) {
+    const sent = firsts.find((m) => m.envelope.to[0] === o.to_email);
+    assert.equal(sent.parsed.subject, o.subject);
+    assert.match(o.subject, o.label === 'A' ? /^Quick idea for Cadtest \d$/ : /^A thought for Cadtest \d$/);
+    assert.match(o.body_text, /unsubscribe/, 'the whole email is kept for the person’s timeline');
+  }
+
+  // Everyone now waits on the call, due in about a day.
+  r = await api('GET', `/api/cadences/${id}/people`);
+  assert.equal(r.data.total, 4);
+  assert.ok(r.data.people.every((p) => p.step === 2 && p.next_kind === 'call' && p.state === 'waiting'));
+  const clOf = async (leadId) => (await db.one('SELECT id FROM campaign_leads WHERE campaign_id = $1 AND lead_id = $2', [id, leadId])).id;
+  const [cl1, cl2, cl3, cl4] = await Promise.all(people.map(clOf));
+  await db.query(`UPDATE campaign_leads SET next_send_at = NOW() - INTERVAL '1 minute' WHERE id = ANY($1)`, [[cl1, cl2]]);
+  r = await api('GET', '/api/cadences/tasks');
+  assert.deepEqual(r.data.tasks.map((t) => [t.id, t.kind, t.cadence_name, t.notes]).sort(), [
+    [cl1, 'call', 'Brands cadence', 'Call the studio and ask for Jo.'], [cl2, 'call', 'Brands cadence', 'Call the studio and ask for Jo.'],
+  ].sort());
+  r = await api('GET', `/api/cadences/${id}/people?view=tasks`);
+  assert.equal(r.data.total, 2);
+  assert.equal(r.data.counts.tasks, 2);
+  r = await api('GET', '/api/cadences');
+  assert.equal(r.data.cadences.find((c) => c.id === id).counts.tasks_due, 2);
+
+  // Clicking Jo's email: where they're up to, what they got, and what's next.
+  let p = (await api('GET', `/api/outreach/people/${cl1}`)).data;
+  assert.equal(p.person.business_name, 'Cadtest 1');
+  assert.equal(p.campaign.origin, 'cadence');
+  assert.deepEqual(p.steps.map((s) => [s.name, s.state]), [['Email 1', 'sent'], ['Call', 'current'], ['Email 2', 'upcoming']]);
+  assert.ok(['A', 'B'].includes(p.steps[0].version));
+  assert.equal(p.state, 'task_due');
+  assert.deepEqual(p.actions, { pause: true, resume: false, skip: true, done: true, remove: true });
+  assert.deepEqual(p.timeline.map((t) => t.type), ['event', 'email_out']);
+  assert.match(p.timeline[1].body, /^Hi Jo,/);
+
+  // The call is done: the next email is due after its wait (3 days).
+  r = await api('POST', `/api/outreach/people/${cl1}/done`, { note: 'Spoke to Jo, send the deck' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  p = (await api('GET', `/api/outreach/people/${cl1}`)).data;
+  assert.deepEqual(p.steps.map((s) => s.state), ['sent', 'done', 'current']);
+  assert.equal(p.steps[1].note, 'Spoke to Jo, send the deck');
+  assert.ok(new Date(p.steps[2].at) > new Date(Date.now() + 2 * 86400000));
+  assert.equal((await api('POST', `/api/outreach/people/${cl1}/done`)).status, 400, 'their next step is an email: it goes by itself');
+  // Skipping the call moves someone on the same way.
+  assert.equal((await api('POST', `/api/outreach/people/${cl2}/skip`)).status, 200);
+  p = (await api('GET', `/api/outreach/people/${cl2}`)).data;
+  assert.deepEqual(p.steps.map((s) => s.state), ['sent', 'skipped', 'current']);
+
+  // The second email replies in the same thread as the first, quoting it.
+  await db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = ANY($1)', [[cl1, cl2]]);
+  await mods.inbox.syncInbox(); // later emails wait for a freshly checked inbox
+  assert.equal(await tick(), 'sent');
+  assert.equal(await tick(), 'sent');
+  for (const m of smtp.state.sent.slice(-2)) {
+    const first = firsts.find((x) => x.envelope.to[0] === m.envelope.to[0]);
+    assert.equal(m.parsed.subject, `Re: ${first.parsed.subject}`);
+    assert.equal(m.parsed.inReplyTo, first.parsed.messageId);
+    assert.match(m.parsed.text, /wrote:/);
+  }
+  for (const cl of [cl1, cl2]) assert.equal((await db.one('SELECT status FROM campaign_leads WHERE id = $1', [cl])).status, 'completed');
+
+  // Pausing someone holds them; the task list leaves them out.
+  assert.equal((await api('POST', `/api/outreach/people/${cl3}/pause`)).status, 200);
+  await db.query('UPDATE campaign_leads SET next_send_at = NOW() - INTERVAL \'1 minute\' WHERE id = $1', [cl3]);
+  r = await api('GET', '/api/cadences/tasks');
+  assert.ok(!r.data.tasks.some((t) => t.id === cl3));
+  r = await api('GET', `/api/cadences/${id}/people?view=paused`);
+  assert.deepEqual(r.data.people.map((x) => [x.id, x.state]), [[cl3, 'paused']]);
+
+  // Person 4 replies to their first email: the reply is credited to the version they got.
+  const first4 = firsts.find((m) => m.envelope.to[0] === 'jo@cadtest4.com.au');
+  imap.receive({
+    from: 'Jo <jo@cadtest4.com.au>', subject: `Re: ${first4.parsed.subject}`, text: 'Yes please, Thursday works.',
+    inReplyTo: first4.parsed.messageId, references: first4.parsed.messageId,
+  });
+  const synced = await mods.inbox.syncInbox();
+  assert.equal(synced.counts.reply, 1);
+  assert.equal((await db.one('SELECT status FROM campaign_leads WHERE id = $1', [cl4])).status, 'replied');
+  const label4 = outs.find((o) => o.to_email === 'jo@cadtest4.com.au').label;
+  let res = (await api('GET', `/api/cadences/${id}/results`)).data;
+  const r1 = res.steps[0];
+  assert.deepEqual(r1.versions.map((v) => [v.label, v.sent, v.replies]), [['A', 2, label4 === 'A' ? 1 : 0], ['B', 2, label4 === 'B' ? 1 : 0]]);
+  assert.equal(r1.verdict.state, 'too_early');
+  assert.equal(res.steps[1].done, 1);
+  assert.equal(res.steps[1].skipped, 1);
+  assert.equal(res.steps[2].sent, 2);
+  assert.equal(res.totals.replied, 1);
+  p = (await api('GET', `/api/outreach/people/${cl4}`)).data;
+  assert.equal(p.state, 'replied');
+  assert.deepEqual(p.steps.map((s) => s.state), ['sent', 'not_reached', 'not_reached']);
+  assert.equal(p.timeline.at(-1).type, 'email_in');
+  assert.match(p.timeline.at(-1).body, /Thursday works/);
+
+  // Steps change mid-way: dropping the call moves person 3 on to the email, due after its wait.
+  steps = (await api('GET', `/api/cadences/${id}`)).data.steps;
+  r = await api('PUT', `/api/cadences/${id}`, { steps: [steps[0], steps[2]] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const moved = await db.one('SELECT next_step, status FROM campaign_leads WHERE id = $1', [cl3]);
+  assert.deepEqual([moved.next_step, moved.status], [2, 'in_progress']);
+  for (const cl of [cl1, cl2]) assert.equal((await db.one('SELECT status FROM campaign_leads WHERE id = $1', [cl])).status, 'completed', 'finished people stay finished');
+  // A running cadence can't be saved with a broken email.
+  steps = r.data.steps;
+  r = await api('PUT', `/api/cadences/${id}`, { steps: [steps[0], { ...steps[1], variants: [{ ...steps[1].variants[0], body_text: '' }] }] });
+  assert.equal(r.status, 400);
+  assert.match(r.data.message, /no text/);
+
+  // Picking the winner switches the other version off; a version that was sent is kept for the results.
+  const b = steps[0].variants.find((v) => v.label === 'B');
+  r = await api('POST', `/api/cadences/${id}/steps/${steps[0].id}/winner`, { variant_id: b.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.steps[0].variants.map((v) => [v.label, v.active]), [['A', false], ['B', true]]);
+  r = await api('PUT', `/api/cadences/${id}`, { steps: [{ ...r.data.steps[0], variants: [b, { subject: 'New idea for {{company}}', body_text: versionB.body_text }] }, r.data.steps[1]] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.steps[0].variants.map((v) => v.label), ['B', 'C'], 'a new version never reuses a letter');
+  assert.deepEqual(r.data.steps[0].removed_versions.map((v) => [v.label, v.sent]), [['A', 2]]);
+  res = (await api('GET', `/api/cadences/${id}/results`)).data;
+  assert.deepEqual(res.steps[0].versions.map((v) => [v.label, v.sent, v.removed]), [['B', 2, false], ['C', 0, false], ['A', 2, true]]);
+
+  // History: cadence rows open the person; "Cancel queued" leaves cadences alone.
+  const h = (await api('GET', `/api/outreach/history?campaign=${id}`)).data;
+  assert.ok(h.sends.length === 4 && h.sends.every((x) => x.cadence));
+  const extra = await insertLead(db, {
+    company: 'Cadtest 5', domain: 'cadtest5.com.au', website_url: 'https://cadtest5.com.au/', vertical: 'fashion', lead_type: 'indie_brand',
+    email: 'jo@cadtest5.com.au', email_role: 'personal', first_name: 'Jo', quality_score: 70, source: 'overture',
+  });
+  assert.equal((await api('POST', `/api/cadences/${id}/people`, { lead_ids: [extra] })).data.added, 1);
+  await api('POST', '/api/outreach/queue/clear', { follow_ups: false });
+  assert.equal((await db.one('SELECT status FROM campaign_leads WHERE campaign_id = $1 AND lead_id = $2', [id, extra])).status, 'pending');
+
+  // Ending stops everyone still in it; a cadence that has sent emails is kept (not deleted).
+  r = await api('POST', `/api/cadences/${id}/end`);
+  assert.equal(r.data.cadence.status, 'completed');
+  assert.equal((await db.one(`SELECT COUNT(*)::int AS n FROM campaign_leads WHERE campaign_id = $1 AND status IN ('pending', 'in_progress')`, [id])).n, 0);
+  assert.equal((await api('DELETE', `/api/cadences/${id}`)).status, 400);
+  r = await api('POST', '/api/cadences', { copy_of: id });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.cadence.name, 'Copy of Brands cadence');
+  assert.deepEqual(r.data.steps.map((s) => s.variants.map((v) => [v.label, v.active])), [[['A', true], ['B', true]], [['A', true]]]);
+  assert.equal((await api('DELETE', `/api/cadences/${r.data.cadence.id}`)).status, 200, 'a cadence that never sent can be deleted');
 });

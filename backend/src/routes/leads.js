@@ -122,7 +122,7 @@ r.get('/leads/:id', async (req, res) => {
   const [{ rows: messages }, { rows: campaigns }] = await Promise.all([
     query(`SELECT id, direction, kind, subject, snippet, to_email, from_email, step_order, campaign_id, created_at
            FROM messages WHERE lead_id = $1 ORDER BY created_at DESC LIMIT 100`, [lead.id]),
-    query(`SELECT cl.id, cl.status, cl.next_step, cl.next_send_at, cl.error, c.id AS campaign_id, c.name, c.status AS campaign_status
+    query(`SELECT cl.id, cl.status, cl.next_step, cl.next_send_at, cl.error, cl.paused_at, c.id AS campaign_id, c.name, c.status AS campaign_status, c.origin
            FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE cl.lead_id = $1 ORDER BY cl.added_at DESC`, [lead.id]),
   ]);
   res.json({ lead, messages, campaigns, suppressed: lead.email ? await isSuppressed(lead.email) : false });

@@ -22,8 +22,9 @@ import { carefulMode, googleSpamGuard, complaintReplyGuard } from './reputation.
 import { unsubscribeUrl } from './unsubscribe.js';
 import { isSuppressed, addSuppression } from './suppress.js';
 import { domainAcceptsMail } from './verify.js';
+import { chooseVariant, stepWithVariant } from './variants.js';
 
-const LOCK_KEY = 72_401; // pg advisory lock: only one sender loop even if two app instances run
+export const LOCK_KEY = 72_401; // pg advisory lock: only one sender loop even if two app instances run
 const OUT_KINDS = "('campaign', 'direct')";
 
 function todayStart(tz, now = new Date()) {
@@ -69,10 +70,18 @@ export async function sendStats(settings, now = new Date()) {
   };
 }
 
-// In careful mode only first emails that carry the lead's own personal line go out.
+// In careful mode only first emails that carry the lead's own personal line go out (in the step, or
+// in one of its A/B variants that's switched on).
 const PERSONAL_FIRST_EMAIL = `cl.next_step = 1 AND COALESCE(TRIM(l.personal_line), '') <> ''
   AND EXISTS (SELECT 1 FROM campaign_steps s WHERE s.campaign_id = cl.campaign_id AND s.step_order = 1
-    AND STRPOS(LOWER(s.subject || ' ' || s.body_text || ' ' || s.body_html), 'personal_line') > 0)`;
+    AND (STRPOS(LOWER(s.subject || ' ' || s.body_text || ' ' || s.body_html), 'personal_line') > 0
+      OR EXISTS (SELECT 1 FROM step_variants v WHERE v.step_id = s.id AND v.active AND v.removed_at IS NULL
+        AND STRPOS(LOWER(v.subject || ' ' || v.body_text), 'personal_line') > 0)))`;
+
+// The sender's to send: not paused by hand, and not waiting on a cadence task done by hand (a call,
+// a LinkedIn or Instagram message).
+export const SENDABLE = `cl.paused_at IS NULL AND NOT EXISTS (SELECT 1 FROM campaign_steps ts
+  WHERE ts.campaign_id = cl.campaign_id AND ts.step_order = cl.next_step AND ts.kind <> 'email')`;
 
 export async function senderStatus() {
   const settings = await getSettings({ fresh: true });
@@ -92,12 +101,12 @@ export async function senderStatus() {
     `SELECT COUNT(*) FILTER (WHERE cl.next_step > 1)::int AS follow_ups,
             COUNT(*) FILTER (WHERE NOT (${PERSONAL_FIRST_EMAIL}) AND cl.next_step = 1)::int AS first_emails
      FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
-     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()`,
+     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW() AND ${SENDABLE}`,
   ) : null;
   const [auth, blocklist] = await Promise.all([getState('sender:domain_auth'), getState('sender:blocklist')]);
   const due = await one(
     `SELECT COUNT(*) AS n FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
-     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()`,
+     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW() AND ${SENDABLE}`,
   );
   const nextAfter = await getState('sender:next_send_after');
   const blockedUntil = await getState('sender:blocked_until');
@@ -225,9 +234,9 @@ async function handleSendError(item, err, settings, mailbox) {
 
 async function pickNext(settings, stats, { holdFollowUps = false, careful = false } = {}) {
   const { rows } = await query(
-    `SELECT cl.*, c.name AS campaign_name, c.format, c.stop_on_reply, c.quote_previous, c.branding, c.daily_limit
+    `SELECT cl.*, c.name AS campaign_name, c.format, c.stop_on_reply, c.quote_previous, c.branding, c.daily_limit, c.origin
      FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
-     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW()
+     WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW() AND ${SENDABLE}
        ${careful ? `AND ${PERSONAL_FIRST_EMAIL}` : ''}
      ORDER BY (cl.next_step > 1) DESC, cl.next_send_at ASC, cl.id ASC
      LIMIT 200`,
@@ -252,7 +261,7 @@ async function pickNext(settings, stats, { holdFollowUps = false, careful = fals
   }) || null;
 }
 
-async function processItem(item, settings, mailbox) {
+async function processItem(item, settings, mailbox, { careful = false } = {}) {
   const lead = await one('SELECT * FROM leads WHERE id = $1', [item.lead_id]);
   if (!lead) return setItem(item.id, { status: 'skipped', error: 'Lead was deleted' });
   if (lead.status === 'unsubscribed') return setItem(item.id, { status: 'unsubscribed' });
@@ -263,6 +272,7 @@ async function processItem(item, settings, mailbox) {
 
   const step = await one('SELECT * FROM campaign_steps WHERE campaign_id = $1 AND step_order = $2', [item.campaign_id, item.next_step]);
   if (!step) return setItem(item.id, { status: 'completed' });
+  if (step.kind && step.kind !== 'email') return null; // a task done by hand: it waits for the person doing it
 
   if (item.next_step === 1) {
     const mx = await domainAcceptsMail(String(item.email).split('@')[1]);
@@ -273,17 +283,22 @@ async function processItem(item, settings, mailbox) {
     }
   }
 
-  const isFollowUp = item.next_step > 1 && item.thread_id;
-  const previous = item.next_step > 1 ? { text: item.last_body_text, sentAt: item.last_sent_at, subject: item.first_subject } : null;
+  // A later email replies in the same thread, quoting the last one, unless it starts a new thread.
+  const newThread = item.next_step > 1 && Boolean(step.new_thread);
+  const isFollowUp = item.next_step > 1 && item.thread_id && !newThread;
+  const previous = item.next_step > 1 && !newThread ? { text: item.last_body_text, sentAt: item.last_sent_at, subject: item.first_subject } : null;
   const references = [item.first_rfc_message_id, item.last_rfc_message_id].filter(Boolean);
   const campaign = { format: item.format, quote_previous: item.quote_previous, branding: item.branding };
+  // A cadence email with A/B variants: this person gets the variant sent least so far.
+  const variant = await chooseVariant(step, { careful });
+  const toSend = stepWithVariant(step, variant);
 
   // Mark as being sent first, so a crash mid-send can't produce a duplicate on the next tick.
   await setItem(item.id, { next_send_at: new Date(Date.now() + 30 * 60000) });
   let sent;
   try {
     sent = await composeAndSend({
-      step, lead, campaign, settings, mailbox, to: item.email, previous, campaignLeadId: item.id,
+      step: toSend, lead, campaign, settings, mailbox, to: item.email, previous, campaignLeadId: item.id,
       threadId: isFollowUp ? item.thread_id : undefined,
       inReplyTo: isFollowUp ? item.last_rfc_message_id : undefined,
       references: isFollowUp && references.length ? [...new Set(references)] : undefined,
@@ -298,24 +313,27 @@ async function processItem(item, settings, mailbox) {
   await tx(async (db) => {
     await db.query(
       `INSERT INTO messages (campaign_id, campaign_lead_id, lead_id, step_order, direction, kind, to_email, from_email, subject,
-         snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
-       VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11)`,
+         snippet, gmail_message_id, gmail_thread_id, rfc_message_id, variant_id, body_text, step_id)
+       VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [item.campaign_id, item.id, lead.id, step.step_order, item.email, mailbox.email, sent.rendered.subject,
-        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId, variant?.id || null, sent.rendered.text.slice(0, 20000), step.id],
     );
     const next = (await db.query(
       'SELECT step_order, delay_days FROM campaign_steps WHERE campaign_id = $1 AND step_order > $2 ORDER BY step_order LIMIT 1',
       [item.campaign_id, step.step_order],
     )).rows[0];
+    // An email that starts a new thread becomes the thread later emails reply in.
     await db.query(
       `UPDATE campaign_leads SET
          status = $2, next_step = $3, next_send_at = $4, attempts = 0, error = NULL,
-         thread_id = COALESCE(thread_id, $5), first_rfc_message_id = COALESCE(first_rfc_message_id, $6),
-         last_rfc_message_id = $6, first_subject = COALESCE(first_subject, $7), last_body_text = $8, last_sent_at = $9
+         thread_id = CASE WHEN $10 THEN $5 ELSE COALESCE(thread_id, $5) END,
+         first_rfc_message_id = CASE WHEN $10 THEN $6 ELSE COALESCE(first_rfc_message_id, $6) END,
+         last_rfc_message_id = $6, first_subject = CASE WHEN $10 THEN $7 ELSE COALESCE(first_subject, $7) END,
+         last_body_text = $8, last_sent_at = $9, last_step_at = $9
        WHERE id = $1`,
       [item.id, next ? 'in_progress' : 'completed', next ? next.step_order : step.step_order + 1,
         next ? followUpTime(now, next.delay_days, settings.sending) : now, sent.threadKey, sent.rfcId,
-        sent.rendered.subject, sent.rendered.text, now],
+        sent.rendered.subject, sent.rendered.text, now, newThread],
     );
     await db.query(
       `UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, last_contacted_at = NOW(), updated_at = NOW() WHERE id = $1`,
@@ -327,9 +345,10 @@ async function processItem(item, settings, mailbox) {
 }
 
 async function completeFinishedCampaigns() {
+  // A cadence stays open for more people; a one-off send is done once everyone has had their emails.
   await query(
     `UPDATE campaigns SET status = 'completed', completed_at = NOW(), updated_at = NOW()
-     WHERE status = 'active' AND NOT EXISTS (
+     WHERE status = 'active' AND origin <> 'cadence' AND NOT EXISTS (
        SELECT 1 FROM campaign_leads cl WHERE cl.campaign_id = campaigns.id AND cl.status IN ('pending', 'in_progress'))
      AND EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.campaign_id = campaigns.id)`,
   );
@@ -376,7 +395,7 @@ export async function senderTick({ now = new Date() } = {}) {
     if (await blocklistGuard(now)) return 'blocklist_pause';
     let outcome;
     try {
-      outcome = (await processItem(item, settings, mailbox)) ? 'sent' : 'skipped';
+      outcome = (await processItem(item, settings, mailbox, { careful })) ? 'sent' : 'skipped';
     } catch (err) {
       outcome = 'send_failed';
       console.error(`[sender] ${item.email}: ${err.message}`);

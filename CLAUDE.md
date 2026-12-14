@@ -51,6 +51,12 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   licensed, as this repository is public.
   Nav: Overview, Find, Leads, Outreach, Reputation, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
   RawLeads' Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
+  The Cadences tab between them is this app's own (`pages/outreach/OutreachCadences.jsx`, `CadencePage.jsx`; API in
+  `src/routes/cadences.js`): Salesloft-style sequences of email steps, sent by the paced sender, with A/B versions
+  (`step_variants`, picked evenly by `src/email/variants.js`), and tasks done by hand (calls, LinkedIn and Instagram
+  messages). Someone at a task step isn't sendable (`SENDABLE` in `sender.js`), and History's "Cancel queued" leaves
+  cadences alone. A/B results count replies, never opens or clicks. `components/PersonProgress.jsx` is one person's
+  progress (from History rows, a cadence's People and the lead panel).
   `pages/Reputation.jsx` charts Google Postmaster Tools' spam rate (`src/email/postmaster.js` reads it, with the same
   Google OAuth client as Gmail) and shows the brakes from `src/email/reputation.js`; `components/ReputationAlert.jsx`
   is the warning pop-up on every other page.

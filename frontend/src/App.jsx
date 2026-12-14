@@ -46,6 +46,7 @@ export default function App() {
           <Route path="find" element={<FindLeads />} />
           <Route path="leads" element={<Leads />} />
           <Route path="outreach/:view?" element={<Outreach />} />
+          <Route path="outreach/:view/:id" element={<Outreach />} />
           <Route path="reputation" element={<Reputation />} />
           {/* Old addresses: campaigns and replies now live in Outreach (RawLeads' layout). */}
           <Route path="campaigns/*" element={<Navigate to="/outreach/history" replace />} />

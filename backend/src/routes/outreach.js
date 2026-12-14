@@ -18,18 +18,19 @@ import { renderStep, missingTagsFor, mergeData, asciiPunctuation, SAMPLE_LEAD, M
 import { renderMergeTags } from '../utils/text.js';
 import { cleanBuilder, safeUrl, renderBuilderEmail, builderTemplates } from '../email/builder.js';
 import { lintEmail, sameWordingWarning } from '../email/lint.js';
-import { composeAndSend, senderIdentity, senderStatus, sendStats } from '../email/sender.js';
+import { composeAndSend, senderIdentity, senderStatus, sendStats, SENDABLE } from '../email/sender.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { unsubscribeUrl } from '../email/unsubscribe.js';
 import { effectiveDailyCap, estimateFinish } from '../email/policy.js';
 import { TEMPLATES } from '../email/templates.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
+import { LEAD_COLS, RECENT_DAYS, blockReason, parseIds } from '../email/recipients.js';
+import { KIND_LABEL } from './cadences.js';
 
 const r = Router();
 r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
 
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
-const RECENT_DAYS = 30; // don't cold-email the same lead twice inside a month
 const MAX_SEND = 1000;
 
 // Where a lead came from, grouped the way RawLeads shows sources (map pin / globe), plus our own.
@@ -43,9 +44,6 @@ const SOURCE_LABELS = {
   starter: 'Human Studios starter list', manual: 'Added by hand', import: 'CSV import',
 };
 const srcGroup = (source) => Object.entries(SOURCE_GROUPS).find(([, g]) => g.sources.includes(source))?.[0] || 'google_search';
-
-const parseIds = (v) => [...new Set((Array.isArray(v) ? v : String(v || '').split(','))
-  .map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n > 0))];
 
 async function clearReconnectPause() {
   const settings = await getSettings({ fresh: true });
@@ -238,23 +236,6 @@ r.delete('/outreach/templates/:id', async (req, res) => {
 // ---------------------------------------------------------------------------
 // Recipients: leads with an email, best first, each marked ready or with the reason it can't be emailed
 // ---------------------------------------------------------------------------
-const LEAD_COLS = `l.id, l.company, l.first_name, l.contact_name, l.email, l.email_status, l.email_role, l.source, l.suburb, l.city,
-  l.vertical, l.lead_type, l.category, l.quality_score, l.tier, l.status, l.no_solicit, l.replied_at, l.last_contacted_at,
-  l.instagram, l.domain, l.phone, l.address, l.personal_line,
-  EXISTS (SELECT 1 FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id
-          WHERE cl.lead_id = l.id AND cl.status IN ('pending', 'in_progress') AND c.status IN ('active', 'paused')) AS busy`;
-
-function blockReason(l, { suppressions, settings, now = Date.now() }) {
-  if (!l.email) return 'No email';
-  if (l.status === 'bounced' || ['no_mx', 'bounced'].includes(l.email_status)) return 'Email bounces';
-  if (l.status === 'unsubscribed' || suppressions.has(l.email)) return 'Opted out';
-  if (l.no_solicit) return 'Site asks for no cold email';
-  if (l.replied_at) return 'Already replied';
-  if (l.busy) return 'Already queued';
-  if (l.last_contacted_at && now - new Date(l.last_contacted_at).getTime() < RECENT_DAYS * 86400000) return `Emailed in the last ${RECENT_DAYS} days`;
-  return null;
-}
-
 function recipientOut(l, blocked) {
   return {
     id: l.id,
@@ -442,13 +423,16 @@ function sydneyDateLabel(date, tz) {
 async function queueInfo(settings) {
   const stats = await sendStats(settings);
   const row = await one(
+    // Waiting to go out: not paused by hand, and not at a cadence task (a call, a message) done by hand.
     `SELECT COUNT(*) FILTER (WHERE cl.status = 'pending')::int AS queued,
+            COUNT(*) FILTER (WHERE cl.status = 'pending' AND c.origin = 'cadence')::int AS queued_cadence,
             COUNT(*) FILTER (WHERE cl.status = 'in_progress')::int AS follow_ups
-     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE c.status = 'active'`,
+     FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE c.status = 'active' AND ${SENDABLE}`,
   );
   const finish = estimateFinish(row.queued, settings.sending, stats);
   return {
     queued: row.queued,
+    queued_cadence: row.queued_cadence, // first emails of cadences: "Cancel queued" leaves these (Cadences manages them)
     follow_ups: row.follow_ups,
     daily_cap: effectiveDailyCap(settings.sending, stats),
     sent_today: stats.sentToday,
@@ -561,7 +545,7 @@ r.post('/outreach/send', async (req, res) => {
 // ---------------------------------------------------------------------------
 function displayStatus(row) {
   switch (row.status) {
-    case 'pending': return row.campaign_status === 'active' ? 'queued' : 'paused';
+    case 'pending': return row.campaign_status === 'active' && !row.paused_at ? 'queued' : 'paused';
     case 'in_progress': return 'sent';
     case 'completed': return 'sent';
     case 'replied': return 'replied';
@@ -599,7 +583,7 @@ r.get('/outreach/history', async (req, res) => {
   const [{ rows }, total, counts, settings] = await Promise.all([
     query(
       `SELECT cl.id, cl.campaign_id, cl.lead_id, cl.email, cl.status, cl.next_step, cl.next_send_at, cl.last_sent_at, cl.added_at,
-         cl.first_subject, cl.error, c.name AS campaign_name, c.status AS campaign_status, c.format,
+         cl.first_subject, cl.error, cl.paused_at, c.name AS campaign_name, c.status AS campaign_status, c.format, c.origin, ns.kind AS next_kind,
          l.company, l.first_name, l.suburb, l.city, l.vertical, l.category, l.domain, l.instagram, l.phone, l.address, l.personal_line,
          s1.subject AS step1_subject, s1.builder->>'subject' AS builder_subject, s1.builder IS NOT NULL AS designed,
          (SELECT COUNT(*)::int FROM campaign_steps s WHERE s.campaign_id = c.id) AS steps,
@@ -608,6 +592,7 @@ r.get('/outreach/history', async (req, res) => {
             WHERE m.campaign_lead_id = cl.id AND m.direction = 'in' ORDER BY m.created_at DESC LIMIT 1) AS last_in
        FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
        LEFT JOIN campaign_steps s1 ON s1.campaign_id = c.id AND s1.step_order = 1
+       LEFT JOIN campaign_steps ns ON ns.campaign_id = c.id AND ns.step_order = cl.next_step
        ${sqlWhere}
        ORDER BY COALESCE(cl.last_sent_at, cl.added_at) DESC, cl.id DESC
        LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
@@ -639,13 +624,27 @@ r.get('/outreach/history', async (req, res) => {
     const status = displayStatus(x);
     let detail = x.error || null;
     if (status === 'replied' && x.last_in?.snippet) detail = x.last_in.snippet;
-    if (status === 'sent' && x.status === 'in_progress') detail = `Follow-up ${sydneyDateLabel(new Date(x.next_send_at), tz)}, unless they reply`;
+    const cadence = x.origin === 'cadence';
+    if (status === 'sent' && x.status === 'in_progress') {
+      const when = sydneyDateLabel(new Date(x.next_send_at), tz);
+      // A cadence's next step can be a call or a message done by hand (Outreach → Cadences).
+      detail = x.next_kind && x.next_kind !== 'email'
+        ? `${KIND_LABEL[x.next_kind] || 'Task'} due ${when}`
+        : `${cadence ? 'Next email' : 'Follow-up'} ${when}, unless they reply`;
+      if (x.paused_at) detail = 'Paused';
+      else if (x.campaign_status !== 'active') detail = `${cadence ? 'Cadence' : 'Send'} paused`;
+    }
     if (status === 'queued') detail = new Date(x.next_send_at) > new Date() ? `Not before ${sydneyDateLabel(new Date(x.next_send_at), tz)}` : 'Next in line';
-    if (status === 'paused') detail = x.campaign_status === 'draft' ? 'Never started' : 'Paused';
+    if (status === 'paused') {
+      if (x.paused_at && x.campaign_status === 'active') detail = 'Paused';
+      else if (x.campaign_status === 'draft') detail = cadence ? 'Cadence not started yet' : 'Never started';
+      else detail = cadence ? 'Cadence paused' : 'Paused';
+    }
     return {
       id: x.id,
       campaign_id: x.campaign_id,
       campaign_name: x.campaign_name,
+      cadence: x.origin === 'cadence',
       lead_id: x.lead_id,
       business_name: x.company,
       to_email: x.email,
@@ -667,18 +666,21 @@ r.get('/outreach/history', async (req, res) => {
 // Take one lead out of the queue (or stop its follow-up).
 r.post('/outreach/history/:id/cancel', async (req, res) => {
   const row = await one(
-    `UPDATE campaign_leads SET status = 'cancelled', error = NULL WHERE id = $1 AND status IN ('pending', 'in_progress') RETURNING id`,
+    `UPDATE campaign_leads SET status = 'cancelled', error = NULL WHERE id = $1 AND status IN ('pending', 'in_progress') RETURNING id, next_step`,
     [req.params.id],
   );
   if (!row) return res.status(400).json({ message: 'That email has already gone out or was stopped.' });
+  await query(`INSERT INTO cadence_events (campaign_lead_id, step_order, kind) VALUES ($1, $2, 'removed')`, [row.id, row.next_step]);
   res.json({ ok: true });
 });
 
-// Cancel everything still waiting to go out (sent emails and their replies are kept).
+// Cancel everything still waiting to go out (sent emails and their replies are kept). Cadences
+// aren't touched: they're paused, ended or have people removed in Outreach → Cadences.
 r.post('/outreach/queue/clear', async (req, res) => {
   const includeFollowUps = req.body?.follow_ups === true;
   const { rowCount } = await query(
-    `UPDATE campaign_leads SET status = 'cancelled', error = NULL WHERE status = ANY($1)`,
+    `UPDATE campaign_leads SET status = 'cancelled', error = NULL WHERE status = ANY($1)
+       AND campaign_id IN (SELECT id FROM campaigns WHERE origin <> 'cadence')`,
     [includeFollowUps ? ['pending', 'in_progress'] : ['pending']],
   );
   res.json({ ok: true, cancelled: rowCount });

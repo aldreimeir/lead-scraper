@@ -14,7 +14,8 @@ for a different job. The reference finds businesses *without* websites and sends
 This version finds premium Sydney brands *with* websites, reads their sites for the right contact,
 and sends through Gmail so emails come from your real mailbox. The dashboard follows
 [kodiakskode/rawleads](https://github.com/kodiakskode/rawleads): its layout and its Outreach tab (Send Emails, Templates,
-History, and Settings with the app-password email setup), restyled in the flat black, white and grey of humanstudios.co.
+History, and Settings with the app-password email setup), restyled in the flat black, white and grey of humanstudios.co,
+plus a Cadences tab: Salesloft-style sequences of emails, calls and messages, with A/B tests.
 Behind it sits this app's own engine: Sydney lead finding, paced sending and reply handling.
 The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://github.com/ddeonmadeit/Helix-Estimator-Emails)
 (team pages, founder names, backing off busy sites).
@@ -121,7 +122,7 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 
 ### Outreach: sends email that reads like a person wrote it
 
-The **Outreach** tab is laid out like RawLeads' and has four parts.
+The **Outreach** tab is laid out like RawLeads' and has five parts.
 
 - **Send Emails.** Pick a template (or write one), set the subject, and choose **Plain Text** (the default)
   or **Builder**. Recipients lists your leads that are ready to email (or all leads with an email), with
@@ -133,12 +134,33 @@ The **Outreach** tab is laid out like RawLeads' and has four parts.
   when it should be done.
   - **Follow-up** (optional, off by default): one plain-text reply in the same thread, 1 to 30 days later.
     It's skipped if they reply, opt out or bounce, and it waits until the inbox has been checked.
+- **Cadences.** Sequences like Salesloft's: emails sent by the paced sender, and tasks you do yourself (a call, a
+  LinkedIn or Instagram message, or anything else) on set days. Start from one of the three Human Studios sequences or
+  from scratch, add steps, set the days between them, and move or remove them. Later emails reply in the same Gmail
+  thread, or start a new one with their own subject. Each person moves through on their own clock and stops as soon
+  as they reply, opt out or bounce. Changes to a running cadence apply to everyone in it from their next step.
+  - **A/B tests.** Up to four versions (A to D) of any email. Each person gets one, split evenly between the versions
+    switched on. **Results** counts, for each step and version, the emails sent, the replies, the "no thanks" (not
+    interested, unsubscribe or a spam report) and the bounces, each credited to the last email the person got before
+    it. Once every version has 30 emails sent, it names the version ahead and how sure that is (a two-proportion test).
+    **Pick** keeps one version and switches the others off. Opens and clicks aren't tracked (see
+    [Deliberate differences](#deliberate-differences-from-the-reference)), so replies decide a test.
+  - **Tasks due today** lists the calls and messages due, with the lead's phone, Instagram and LinkedIn links from
+    their website. **Done** (with a note, if you like) or **Skip** moves the person on to the next step.
+  - **People** shows everyone in the cadence, where they're up to and what's next. Add people from the cadence, or
+    select leads on the Leads page and press **Add to cadence**. A cadence starts as a draft and does nothing until
+    you press **Start**. It can be paused, ended (everyone in it stops) or copied.
+  - Emails from a cadence follow every rule below: Sydney hours, warm-up and caps, careful mode (which sends only first
+    emails with the lead's own personal line, from the versions that use it), the opt-out line and the reputation brakes.
 - **Templates.** Save, edit and reuse plain-text or Builder emails. Three plain-text starters are included:
   luxury & lifestyle brands, concept stores & stockists, and government & cultural institutions.
 - **History.** One row per recipient: queued, sent, follow-up due, replied, bounced, opted out, problems
   or cancelled. A queue strip shows what's waiting, today's count and the expected finish, with
-  **Pause sending**, **Resume sending** and **Cancel queued**. Single sends can be cancelled, and a
-  pending follow-up can be stopped.
+  **Pause sending**, **Resume sending** and **Cancel queued** (which leaves cadences alone: pause or end those in
+  Cadences). Single sends can be cancelled, and a pending follow-up can be stopped.
+- **Each person's progress.** Click a row in History, a person in a cadence, or a send on a lead's panel to see
+  every email they got (the exact words, and which A/B version), their replies, the tasks done (with your notes) and
+  what happens next, with **Pause**, **Skip**, **Mark done** and **Remove**.
 - **Settings.** The email setup (see [Connect Gmail](#connect-gmail-hellohumanstudiosco)), with a live
   SPF, DKIM and DMARC check for humanstudios.co.
 
@@ -563,7 +585,11 @@ doesn't name Human Studios, the SPF/DKIM hold, the blocklist pause, two soft bou
 opt-out pause and its reset on resume, and moving existing installs to the 3% bounce limit); Google Postmaster
 Tools (connecting, reading its numbers in either unit, careful mode halving the limit and sending only emails with a
 personal line, the pause at 0.08%, replies calling the email spam and "Not a complaint", two of them pausing
-sending, the pop-up and dismissing it, and disconnecting); and the
+sending, the pop-up and dismissing it, and disconnecting); cadences (starting from a sequence, A/B versions split
+evenly and recorded on each email, calls waiting for you while emails carry on, threaded follow-ups and a new thread,
+pausing and skipping one person, a reply stopping them and counting for the version they got, steps changed while
+people are mid-way, picking a winner, a removed version keeping its results, "Cancel queued" leaving cadences alone,
+and ending, copying and deleting); and the
 Sydney business directory being built from a stand-in for Overture's bucket (only the Sydney part downloaded),
 then a search crawling its places and the next search skipping the ones just checked.
 
@@ -598,7 +624,8 @@ then a search crawling its places and the next search skipping the ones just che
 
 - **No open or click tracking.** Tracking pixels and rewritten links are among the strongest
   Promotions and spam signals, and Apple Mail's privacy protection makes open rates meaningless anyway.
-  Replies are the metric that matters, and they're tracked automatically.
+  Replies are the metric that matters, and they're tracked automatically. Cadence A/B tests are decided by
+  replies for the same reason.
 - **No Puppeteer.** Brand sites are read with fast HTTP requests and HTML parsing, plus the structured
   data most shops publish (JSON-LD, Shopify product data). This is several times faster and keeps the
   container small.

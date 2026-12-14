@@ -13,6 +13,7 @@ import campaignRoutes from './routes/campaigns.js';
 import gmailRoutes, { gmailPublic } from './routes/gmail.js';
 import settingsRoutes from './routes/settings.js';
 import outreachRoutes from './routes/outreach.js';
+import cadenceRoutes from './routes/cadences.js';
 import reputationRoutes from './routes/reputation.js';
 import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email/unsubscribe.js';
 import { getSettings } from './settings.js';
@@ -93,6 +94,7 @@ export function createApp() {
   app.use('/api', gmailRoutes);
   app.use('/api', settingsRoutes);
   app.use('/api', outreachRoutes);
+  app.use('/api', cadenceRoutes);
   app.use('/api', reputationRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
 

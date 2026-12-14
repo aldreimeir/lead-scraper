@@ -339,3 +339,43 @@ ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS crashes INTEGER NOT NULL DEFAUL
 ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'manual';
 ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_scrape_jobs_origin ON scrape_jobs(origin, created_at);
+
+-- Cadences (Outreach → Cadences, src/routes/cadences.js): campaigns with origin 'cadence' that people
+-- are added to over time. A step is an email the paced sender sends, or a task done by hand (a call,
+-- a LinkedIn or Instagram message, anything else). A later email replies in the same thread unless
+-- it's marked new_thread. An email step can have A/B variants: the sender splits people evenly
+-- between the ones switched on, and the results credit each reply to the email it answered.
+ALTER TABLE campaign_steps ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'email'; -- email | call | linkedin | instagram | task
+ALTER TABLE campaign_steps ADD COLUMN IF NOT EXISTS new_thread BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE campaign_steps ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''; -- what to do, for a task
+CREATE TABLE IF NOT EXISTS step_variants (
+  id SERIAL PRIMARY KEY,
+  step_id INTEGER NOT NULL REFERENCES campaign_steps(id) ON DELETE CASCADE,
+  label TEXT NOT NULL, -- A, B, C, D
+  subject TEXT NOT NULL DEFAULT '',
+  body_text TEXT NOT NULL DEFAULT '',
+  active BOOLEAN NOT NULL DEFAULT TRUE, -- switched off: no longer sent
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), -- when it was last switched on: the even split counts from here
+  removed_at TIMESTAMPTZ, -- taken out after it was sent: kept for the results
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_step_variants_step ON step_variants(step_id);
+ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ; -- this person paused by hand
+ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS last_step_at TIMESTAMPTZ; -- when they last finished a step
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS variant_id INTEGER; -- the A/B variant sent (step_variants.id)
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS body_text TEXT; -- the whole email as sent, for the person's timeline
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS step_id INTEGER; -- the step it was sent for, whatever its number becomes
+CREATE INDEX IF NOT EXISTS idx_messages_cl ON messages(campaign_lead_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_variant ON messages(variant_id) WHERE variant_id IS NOT NULL;
+-- What happened to a person in a cadence besides emails and replies: added, a task done or skipped,
+-- a step skipped, paused, resumed, removed.
+CREATE TABLE IF NOT EXISTS cadence_events (
+  id SERIAL PRIMARY KEY,
+  campaign_lead_id INTEGER NOT NULL REFERENCES campaign_leads(id) ON DELETE CASCADE,
+  step_id INTEGER,
+  step_order INTEGER,
+  kind TEXT NOT NULL,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cadence_events_cl ON cadence_events(campaign_lead_id, created_at);
