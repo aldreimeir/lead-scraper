@@ -1,6 +1,8 @@
 // Optional "Designed" format: a restrained branded layout with no images or tracking.
 // Still multipart (text + HTML) so it degrades cleanly. Expect more Promotions placement.
 import { htmlEscape, textToHtml } from '../utils/text.js';
+import { splitSignOff, hasLink } from './signature.js';
+import { readableOn, safeUrl } from './builder.js';
 
 export const DEFAULT_BRANDING = {
   wordmark: 'HUMAN STUDIOS',
@@ -10,11 +12,21 @@ export const DEFAULT_BRANDING = {
 
 const safeColor = (c, fallback) => (/^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : fallback);
 
-export function renderDesignedHtml({ bodyHtml, bodyText, signature, optOut, unsubscribeUrl, branding = {} }) {
+// booking: { url, label } for the "Book a call" button above the closing line (email/signature.js).
+export function renderDesignedHtml({ bodyHtml, bodyText, signature, optOut, unsubscribeUrl, branding = {}, booking = null }) {
   const b = { ...DEFAULT_BRANDING, ...branding };
   const accent = safeColor(b.accent, DEFAULT_BRANDING.accent);
   const bg = safeColor(b.background, DEFAULT_BRANDING.background);
-  const body = bodyHtml && bodyHtml.trim() ? bodyHtml : textToHtml(bodyText);
+  const ownHtml = Boolean(bodyHtml && bodyHtml.trim());
+  const url = booking?.url && !hasLink(ownHtml ? bodyHtml : bodyText, booking.url) ? safeUrl(booking.url) : '';
+  const button = url
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 18px"><tr><td bgcolor="${accent}" style="background:${accent}"><a href="${htmlEscape(url)}" style="display:inline-block;padding:12px 22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1;color:${readableOn(accent)};text-decoration:none">${htmlEscape(String(booking.label || '').trim() || 'Book a call')}</a></td></tr></table>`
+    : '';
+  // The button sits above the closing line ("Best,"); after the email when it's HTML written by hand.
+  const ending = ownHtml ? null : splitSignOff(bodyText);
+  const body = ownHtml
+    ? `${bodyHtml}${button}`
+    : [ending.main ? textToHtml(ending.main) : '', button, ending.signOff ? textToHtml(ending.signOff) : ''].filter(Boolean).join('\n');
   const sig = htmlEscape(signature || '').replace(/\n/g, '<br>');
   const footer = [
     optOut ? htmlEscape(optOut) : '',

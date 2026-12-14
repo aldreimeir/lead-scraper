@@ -5,7 +5,7 @@
 //  - a plain-text part is always included, and the signature, the Spam Act opt-out line and a working
 //    unsubscribe link are added under the card. No tracking pixels, no rewritten links.
 import { htmlEscape, renderMergeTags, listMergeTags } from '../utils/text.js';
-import { withSignature } from './signature.js';
+import { withSignature, withBookingLine, splitSignOff, hasLink } from './signature.js';
 
 export const BUILDER_FONTS = [
   'Helvetica, Arial, sans-serif',
@@ -30,6 +30,16 @@ const clamp = (v, lo, hi, d) => {
   const n = Number.parseInt(v, 10);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 };
+
+/** Black or white, whichever reads better on this background colour. */
+export function readableOn(hex) {
+  let h = String(hex || '').trim().replace(/^#/, '');
+  if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
+  const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16) / 255);
+  if (![r, g, b].every(Number.isFinite)) return '#ffffff';
+  const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > 0.4 ? '#000000' : '#ffffff';
+}
 
 /**
  * Links: http(s) or mailto only. Images: https only (Gmail proxies them; http images look broken).
@@ -113,10 +123,11 @@ export function builderMergeTags(data) {
 
 /**
  * Renders a builder email for one lead.
- * opts: { mergeData, onMissing, signature, optOut, unsubscribeUrl }
+ * opts: { mergeData, onMissing, signature, optOut, unsubscribeUrl, booking }
+ * booking: { url, label } for the "Book a call" button above the closing line (email/signature.js).
  * Returns { html, text, images, links } (images/links are counts, for the pre-send checks).
  */
-export function renderBuilderEmail(raw, { mergeData = {}, onMissing, signature = '', optOut = '', unsubscribeUrl = '' } = {}) {
+export function renderBuilderEmail(raw, { mergeData = {}, onMissing, signature = '', optOut = '', unsubscribeUrl = '', booking = null } = {}) {
   const d = cleanBuilder(raw);
   if (!d) return null;
   const s = d.style;
@@ -170,7 +181,27 @@ export function renderBuilderEmail(raw, { mergeData = {}, onMissing, signature =
     images += 1;
     innerHtml += `<div style="text-align:center;padding:16px 0 8px"><img src="${htmlEscape(logoSrc)}" alt="${htmlEscape(d.logo.alt || 'Logo')}" style="max-height:60px;max-width:220px;display:inline-block"></div>`;
   }
-  innerHtml += inside.map((b) => renderBlock(b, true)).join('');
+  // The booking button goes above the closing line ("Best,") when the last block ends with one, otherwise
+  // after the blocks, so it sits just above the signature either way. Not when the email links to it already.
+  const bookingUrl = booking?.url && !d.blocks.some((b) => hasLink(`${b.content || ''} ${b.url || ''}`, booking.url)) ? safeUrl(booking.url) : '';
+  const cta = bookingUrl ? { url: bookingUrl, label: String(booking.label || '').trim() || 'Book a call' } : null;
+  const ctaHtml = cta
+    ? `<div style="text-align:left;margin:8px 0 20px"><a href="${htmlEscape(cta.url)}" style="display:inline-block;background:${s.accentColor};color:${readableOn(s.accentColor)};font-family:${s.font};font-size:14px;font-weight:600;padding:12px 22px;border-radius:4px;text-decoration:none;line-height:1">${htmlEscape(cta.label)}</a></div>`
+    : '';
+  if (cta) links += 1;
+  let last = inside.length - 1;
+  while (last >= 0 && (inside[last].type === 'spacer' || inside[last].type === 'divider')) last -= 1;
+  const ending = cta && inside[last]?.type === 'text' ? splitSignOff(inside[last].content) : null;
+  const insideFrom = textParts.length;
+  innerHtml += inside.map((b, i) => {
+    if (!ending?.signOff || i !== last) return renderBlock(b, true);
+    const whole = merge(b.content).trim();
+    if (whole) textParts.push(whole);
+    return `${ending.main ? renderBlock({ ...b, content: ending.main }, false) : ''}${ctaHtml}${renderBlock({ ...b, content: ending.signOff }, false)}`;
+  }).join('');
+  if (cta && !ending?.signOff) innerHtml += ctaHtml;
+  // The plain-text part gets the same line, in the same place.
+  if (cta) textParts.splice(insideFrom, textParts.length - insideFrom, ...[withBookingLine(textParts.slice(insideFrom).join('\n\n'), cta)].filter(Boolean));
   // The sign-off sits in the card, like the end of a letter.
   if (signature.trim()) {
     innerHtml += `<div style="margin-top:18px;font-family:${s.font};font-size:14px;line-height:1.6;color:${s.textColor};opacity:.85">${htmlEscape(signature.trim()).replace(/\n/g, '<br>')}</div>`;

@@ -14,6 +14,12 @@ export const DEFAULT_SETTINGS = {
     // sender's own name and mobile number are added in Settings, never here: this repository is public.
     signature: 'HUMAN STUDIOS\nEMAIL. hello@humanstudios.co\nWEB. www.humanstudios.co',
     reply_to: '', // empty = replies come back to the sending mailbox; otherwise an address on the same domain
+    // "Book a call: <link>" above the closing line of every email (email/signature.js). Plain text, which
+    // email apps turn into a link by themselves: a button would need HTML, which pushes cold email into
+    // Promotions. Empty = no booking line. booking_first_emails = false keeps it to follow-ups.
+    booking_url: 'https://cal.com/human.studios/initial-consultation',
+    booking_label: 'Book a call',
+    booking_first_emails: true,
     // The DKIM selector set up in Google Admin (Gmail → Authenticate email): "google" unless another was chosen.
     dkim_selector: 'google',
   },
@@ -130,6 +136,30 @@ function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
 }
 
+const SHORTENER_HOSTS = /(^|\.)(bit\.ly|tinyurl\.com|goo\.gl|ow\.ly|t\.co|buff\.ly|rebrand\.ly|cutt\.ly|is\.gd|shorturl\.at|tiny\.cc|lnkd\.in)$/i;
+
+/**
+ * The booking link as it will be written in every email: the full https address, without tracking
+ * parameters (utm_… make a link look like marketing). Empty means no booking line. A link shortener
+ * is refused: shortened links are a strong spam signal.
+ */
+export function cleanBookingUrl(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  let url;
+  try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`); } catch { url = null; }
+  if (!url || !/^https?:$/.test(url.protocol) || !url.hostname.includes('.')) {
+    throw badRequest('Enter the whole booking link, like https://cal.com/human.studios/initial-consultation, or leave it empty.');
+  }
+  if (SHORTENER_HOSTS.test(url.hostname)) throw badRequest('Use the full booking link: shortened links (bit.ly and the like) are a strong spam signal.');
+  url.protocol = 'https:';
+  for (const k of [...url.searchParams.keys()]) if (/^utm_/i.test(k)) url.searchParams.delete(k);
+  url.hash = '';
+  const out = url.href;
+  if (out.length > 300) throw badRequest('That booking link is too long for an email. Use the shorter page address your calendar app gives you.');
+  return out;
+}
+
 // Rules that hold whatever was saved: safeguards that can't be switched off, and stored numbers
 // kept inside today's limits (an old daily limit of 500 reads as 100).
 function enforceRules(s) {
@@ -186,6 +216,9 @@ function clampPatch(section, patch) {
       out.dkim_selector = /^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?$/.test(v) ? v : DEFAULT_SETTINGS.sender.dkim_selector;
     }
     if ('signature' in out) out.signature = String(out.signature || '').slice(0, 1000);
+    if ('booking_url' in out) out.booking_url = cleanBookingUrl(out.booking_url);
+    if ('booking_label' in out) out.booking_label = String(out.booking_label || '').replace(/[<>{}\s]+/g, ' ').trim().slice(0, 60);
+    if ('booking_first_emails' in out) out.booking_first_emails = Boolean(out.booking_first_emails);
     if ('first_name' in out) out.first_name = String(out.first_name || '').replace(/[<>{}\r\n]/g, '').trim().slice(0, 40);
   }
   if (section === 'scraper' && 'blocked_domains' in out) {

@@ -235,7 +235,8 @@ async function previewFor(campaign, stepOrder, leadId, draft = null) {
     unsubscribeUrl: unsubscribeUrl(config.unsubscribeBaseUrl, lead.email || 'example@example.com', null),
   });
   const lint = lintEmail({
-    subject: rendered.subject, text: rendered.text, html: rendered.html, format: camp.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing, identity: { domain: config.sender.domain },
+    subject: rendered.subject, text: rendered.text, html: rendered.html, format: camp.format, isFollowUp: step.step_order > 1, missingTags: rendered.missing,
+    identity: { domain: config.sender.domain, signature: settings.sender.signature }, booking: rendered.booking?.url,
   });
   return { step, lead, sender, rendered, lint, previous };
 }

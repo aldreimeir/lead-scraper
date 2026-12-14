@@ -263,7 +263,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     } catch (ex) { setErr(ex.message); } finally { setSendingTest(false); }
   }
 
-  const compliance = { signature: meta?.signature || '', optOut: meta?.opt_out || '', unsubscribe: meta?.unsubscribe_link };
+  const compliance = { signature: meta?.signature || '', optOut: meta?.opt_out || '', unsubscribe: meta?.unsubscribe_link, booking: meta?.booking || null };
   const previewLead = previewLeadId ? byId.get(previewLeadId) : null;
   const previewName = preview?.lead?.business_name || previewLead?.business_name || meta?.sample_lead?.company || 'a sample lead';
   const showServerText = rawMode || step === 2;
@@ -350,7 +350,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
                 {MERGE_TAGS.map((tag) => <MergeTag key={tag} tag={tag} onClick={() => insertTag(tag)} title="Insert at the cursor" />)}
               </div>
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8, lineHeight: 1.5 }}>
-                {'{{first_name|there}}'} uses “there” when a lead has no first name. Your signature and an opt-out line are added below the email.
+                {'{{first_name|there}}'} uses “there” when a lead has no first name. {meta?.booking ? `“${meta.booking.label}” and your booking link go above “Best,”; your signature and an opt-out line below it.` : 'Your signature and an opt-out line are added below the email.'}
               </div>
             </div>
           ) : (

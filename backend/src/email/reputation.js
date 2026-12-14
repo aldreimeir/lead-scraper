@@ -33,6 +33,7 @@ export const CAREFUL_EFFECTS = [
   'Half the usual number of emails a day',
   'Follow-ups wait',
   'First emails go only to leads with a personal line in the email',
+  'First emails go without the booking link',
 ];
 
 const isoDate = (d) => d.toISOString().slice(0, 10);

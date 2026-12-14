@@ -88,6 +88,24 @@ export function mkBlock(type, zone) {
   return { id, type, zone: z };
 }
 
+// The "Book a call" button, placed as the server places it (backend/src/email/builder.js): above the
+// closing line ("Best,") when the last block ends with one, otherwise after the blocks, above the signature.
+const SIGN_OFF = /(?:^|\n)[ \t]*\p{L}[\p{L} '’-]{0,24},[ \t]*$/u;
+function splitSignOff(t) {
+  const text = String(t ?? '').replace(/\s+$/, '');
+  const m = SIGN_OFF.exec(text);
+  return m ? { main: text.slice(0, m.index).replace(/\s+$/, ''), signOff: m[0].trim() } : { main: text, signOff: '' };
+}
+const bareLink = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+function readableOn(hex) {
+  let h = String(hex || '').trim().replace(/^#/, '');
+  if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
+  const rgb = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16) / 255);
+  if (!rgb.every(Number.isFinite)) return '#ffffff';
+  const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]) > 0.4 ? '#000000' : '#ffffff';
+}
+
 // ── LiveEmailPreview ──────────────────────────────────────────────
 // React-rendered email preview with click-to-select and inline text editing
 export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelectBlock, onUpdateBlock, compliance }) {
@@ -101,7 +119,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
   const insideBlocks = allBlocks.filter((b) => !b.zone || b.zone === 'inside');
   const belowBlocks = allBlocks.filter((b) => b.zone === 'below');
 
-  function renderBlock(b) {
+  function renderBlock(b, keySuffix = '') {
     const al = b.align || 'left';
     const isActive = editId === b.id;
     const baseWrap = {
@@ -110,7 +128,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
     };
     function wrap(inner, extra) {
       return (
-        <div key={b.id} style={{ ...baseWrap, ...extra }}
+        <div key={b.id + keySuffix} style={{ ...baseWrap, ...extra }}
           onClick={(e) => {
             e.stopPropagation();
             if (!isActive) onSelectBlock(b.id); // already active → let click land in contentEditable
@@ -179,6 +197,25 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
       </div>
     )
     : null;
+  // The booking button (Settings → Sender & signature), unless the email links to the booking page already.
+  const bk = compliance?.booking;
+  const booking = bk?.url && !allBlocks.some((b) => `${b.content || ''} ${b.url || ''}`.toLowerCase().includes(bareLink(bk.url))) ? bk : null;
+  const ctaEl = booking
+    ? (
+      <div key="booking" style={{ textAlign: 'left', margin: '8px 0 20px' }}>
+        <span title={booking.url} style={{ display: 'inline-block', background: s.accentColor, color: readableOn(s.accentColor), fontFamily: s.font, fontSize: 14, fontWeight: 600, padding: '12px 22px', borderRadius: 4, lineHeight: 1 }}>{booking.label || 'Book a call'}</span>
+      </div>
+    )
+    : null;
+  let lastIdx = insideBlocks.length - 1;
+  while (lastIdx >= 0 && ['spacer', 'divider'].includes(insideBlocks[lastIdx].type)) lastIdx -= 1;
+  const lastBlock = insideBlocks[lastIdx];
+  // While the last block is being edited it shows whole, with the button under it.
+  const ending = booking && lastBlock?.type === 'text' && editId !== lastBlock.id ? splitSignOff(lastBlock.content) : null;
+  const insideEls = insideBlocks.map((b, i) => (ending?.signOff && i === lastIdx
+    ? [ending.main ? renderBlock({ ...b, content: ending.main }, ':main') : null, ctaEl, renderBlock({ ...b, content: ending.signOff }, ':signoff')]
+    : renderBlock(b)));
+  const afterInside = ending?.signOff ? null : ctaEl;
   // The sign-off and the Spam Act footer are added on the server; shown here exactly where they'll go.
   const signatureEl = compliance?.signature
     ? <div style={{ marginTop: 18, fontFamily: s.font, fontSize: 14, lineHeight: 1.6, color: s.textColor, opacity: 0.85, whiteSpace: 'pre-wrap' }}>{compliance.signature}</div>
@@ -202,12 +239,12 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
       {useCard
         ? (
           <div style={{ maxWidth: 600, margin: `${cmt}px auto 0`, background: s.cardColor, borderRadius: cr, padding: `${cp}px ${Math.round(cp * 1.1)}px` }}>
-            {logoEl}{insideBlocks.map((b) => renderBlock(b))}{signatureEl}{footerEl}
+            {logoEl}{insideEls}{afterInside}{signatureEl}{footerEl}
           </div>
         )
         : (
           <div style={{ maxWidth: 600, margin: `${cmt}px auto 0` }}>
-            {logoEl}{insideBlocks.map((b) => renderBlock(b))}{signatureEl}{footerEl}
+            {logoEl}{insideEls}{afterInside}{signatureEl}{footerEl}
           </div>
         )}
       {belowBlocks.length > 0 && (

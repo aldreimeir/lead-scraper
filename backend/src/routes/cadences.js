@@ -18,6 +18,7 @@ import { getSettings } from '../settings.js';
 import { getMailbox } from '../email/mailbox.js';
 import { renderStep, missingTagsFor, SAMPLE_LEAD } from '../email/compose.js';
 import { lintEmail, sameWordingWarning } from '../email/lint.js';
+import { bookingFor } from '../email/signature.js';
 import {
   composeAndSend, senderIdentity, senderStatus, LOCK_KEY,
 } from '../email/sender.js';
@@ -275,6 +276,7 @@ export function lintCadence(steps, settings) {
       const lint = lintEmail({
         subject: v.subject, text: v.body_text, html: '', format: 'plain',
         isFollowUp: order > 1 && !s.new_thread, templateMode: true, identity,
+        booking: bookingFor(settings?.sender, { firstEmail: order === 1 })?.url,
       });
       const where = `Step ${order}${live.length > 1 && v.label ? `, version ${v.label}` : ''}`;
       for (const x of lint.issues) issues.push({ ...x, step: order, version: v.label || null, message: `${where}: ${x.message}` });
@@ -891,7 +893,8 @@ function renderDraft({ steps, index, variantIndex, lead, settings, sender }) {
   const rendered = renderStep({ step: toRender, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
   const lint = lintEmail({
     subject: rendered.subject, text: rendered.text, html: '', format: 'plain',
-    isFollowUp: step.step_order > 1 && !step.new_thread, missingTags: rendered.missing, identity: { domain: config.sender.domain },
+    isFollowUp: step.step_order > 1 && !step.new_thread, missingTags: rendered.missing,
+    identity: { domain: config.sender.domain, signature: settings.sender.signature }, booking: rendered.booking?.url,
   });
   return { step: toRender, version, previous, rendered, lint };
 }

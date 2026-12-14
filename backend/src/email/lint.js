@@ -1,5 +1,6 @@
 // Pre-send content checks. Errors block sending; warnings lower the "inbox readiness" score.
 import { listMergeTags } from '../utils/text.js';
+import { hasLink } from './signature.js';
 
 // Phrases that spam filters and Gmail's Promotions classifier associate with marketing mail.
 const SPAM_PHRASES = [
@@ -38,14 +39,16 @@ function countWords(s) {
 }
 
 /**
- * input: { subject, text, html, format, isFollowUp, missingTags? , templateMode?, identity? }
+ * input: { subject, text, html, format, isFollowUp, missingTags? , templateMode?, identity?, booking? }
  * templateMode = true when linting a template (merge tags unrendered) rather than a final email.
  * identity = { domain, signature? }: check the email says who it's from (Spam Act). A template is
- * judged with the signature that will be added to it.
+ * judged with the signature that will be added to it; the signature's own capitals aren't the writer's.
+ * booking = the "Book a call" link the email gets (Settings → Sender & signature): a template's links
+ * are counted with it and the signature's, as spam filters will see them.
  * Returns { score, level: 'good'|'ok'|'risky', issues: [{ level, code, message }] }.
  */
 export function lintEmail({
-  subject = '', text = '', html = '', format = 'plain', isFollowUp = false, missingTags = [], templateMode = false, identity = null,
+  subject = '', text = '', html = '', format = 'plain', isFollowUp = false, missingTags = [], templateMode = false, identity = null, booking = '',
 }) {
   const issues = [];
   const add = (level, code, message) => issues.push({ level, code, message });
@@ -77,7 +80,10 @@ export function lintEmail({
   // ---- Subject line
   if (subj.length > 70) add('warn', 'long_subject', 'Subject is long. 3–7 words reads like a personal email.');
   if (/[!?]{2,}|!/.test(subj)) add('warn', 'subject_punctuation', 'Avoid exclamation marks in the subject.');
-  const capsWords = (`${subj} ${ownText}`.match(/\b[A-Z]{4,}\b/g) || []).filter((w) => !['HUMAN', 'STUDIOS', 'NSW', 'CBD', 'ASAP', 'NYFW', 'AFW', 'RSVP'].includes(w));
+  // The signature is a design the sender chose once ("DANIEL PROIETTI", "EMAIL."), not shouting.
+  const signature = String(identity?.signature || '').trim();
+  const written = signature ? ownText.split(signature).join(' ') : ownText;
+  const capsWords = (`${subj} ${written}`.match(/\b[A-Z]{4,}\b/g) || []).filter((w) => !['HUMAN', 'STUDIOS', 'NSW', 'CBD', 'ASAP', 'NYFW', 'AFW', 'RSVP'].includes(w));
   if (capsWords.length >= 2) add('warn', 'caps', `Avoid ALL-CAPS words (${capsWords.slice(0, 3).join(', ')}).`);
   if (/\$\d|\d+\s?%|\bAUD\b/.test(subj)) add('warn', 'subject_money', 'Prices or percentages in the subject look promotional.');
 
@@ -87,11 +93,25 @@ export function lintEmail({
   if (hits.length) add('warn', 'spam_words', `Marketing-style phrases: ${hits.slice(0, 5).map((h) => `“${h}”`).join(', ')}. Say it the way you’d say it in person.`);
   if ((ownText.match(/!/g) || []).length > 2) add('warn', 'exclamations', 'Too many exclamation marks.');
 
-  // ---- Links
-  const links = ownText.match(/https?:\/\/[^\s)>\]]+|www\.[^\s)>\]]+/gi) || [];
+  // ---- Links: spam filters count every one, so a template's are counted with the signature's and the
+  // booking link that will be added to it.
+  const LINK = /https?:\/\/[^\s)>\]]+|www\.[^\s)>\]]+/gi;
+  const sigAll = signature.match(LINK) || [];
+  // The signature's links: added to a template's; already in a finished email (counted once, named here).
+  const sigLinks = templateMode ? sigAll : sigAll.filter((l) => ownText.includes(l));
+  const addedBooking = templateMode && booking && !hasLink(ownText, booking) ? [booking] : [];
+  const links = [...(ownText.match(LINK) || []), ...(templateMode ? sigAll : []), ...addedBooking];
+  const counting = [
+    booking && links.some((l) => hasLink(l, booking)) ? 'the booking link' : '',
+    sigLinks.length ? `the ${sigLinks.length > 1 ? 'links' : 'link'} in your signature` : '',
+  ].filter(Boolean).join(' and ');
   if (links.some((l) => SHORTENERS.test(l))) add('error', 'shortener', 'Link shorteners (bit.ly etc.) are a strong spam signal. Use the full link.');
-  if (links.length > 2) add('warn', 'many_links', `${links.length} links. One link (or none) in a first email is best for the Primary inbox.`);
-  else if (links.length === 2 && !isFollowUp) add('info', 'two_links', 'Two links is fine, but one is better for a first email.');
+  if (links.length > 2) add('warn', 'many_links', `${links.length} links${counting ? `, counting ${counting}` : ''}. One link (or none) in a first email is best for the Primary inbox.`);
+  else if (links.length === 2 && !isFollowUp) {
+    add('info', 'two_links', counting.includes('booking')
+      ? `Two links, counting ${counting}. That’s fine, though a first email with one does a little better: Settings → Sender & signature can leave the booking link out of first emails.`
+      : 'Two links is fine, but one is better for a first email.');
+  }
   if (links.some((l) => /[?&]utm_/i.test(l))) add('info', 'utm', 'Tracking parameters (utm_) make links look like marketing.');
 
   // ---- Length

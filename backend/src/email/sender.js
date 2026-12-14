@@ -162,12 +162,12 @@ export function senderIdentity(settings, mailbox) {
  * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered }.
  * Used by the campaign loop, one-off sends and test sends.
  */
-export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '' }) {
+export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false }) {
   const box = mailbox || await getMailbox();
   const sender = senderIdentity(settings, box);
   const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html' || step.builder)
     ? unsubscribeUrl(config.unsubscribeBaseUrl, to, campaignLeadId) : null;
-  const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
+  const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub, careful });
   const lint = lintEmail({
     subject: rendered.subject,
     text: rendered.text,
@@ -175,7 +175,8 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     format: rendered.html ? 'html' : 'plain',
     isFollowUp: step.step_order > 1,
     missingTags: rendered.missing,
-    identity: { domain: config.sender.domain },
+    identity: { domain: config.sender.domain, signature: settings.sender.signature },
+    booking: rendered.booking?.url,
   });
   const errors = lint.issues.filter((i) => i.level === 'error');
   if (errors.length && kind !== 'test') {
@@ -298,7 +299,7 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
   let sent;
   try {
     sent = await composeAndSend({
-      step: toSend, lead, campaign, settings, mailbox, to: item.email, previous, campaignLeadId: item.id,
+      step: toSend, lead, campaign, settings, mailbox, to: item.email, previous, campaignLeadId: item.id, careful,
       threadId: isFollowUp ? item.thread_id : undefined,
       inReplyTo: isFollowUp ? item.last_rfc_message_id : undefined,
       references: isFollowUp && references.length ? [...new Set(references)] : undefined,

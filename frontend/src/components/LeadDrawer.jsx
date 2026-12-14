@@ -52,6 +52,7 @@ export function TagInput({ value, onChange, suggestions = [] }) {
 }
 
 function SendEmailModal({ lead, open, onClose, onSent }) {
+  const { data: meta } = useApi(open ? '/outreach/meta' : null);
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [busy, run] = useAction();
@@ -71,7 +72,7 @@ function SendEmailModal({ lead, open, onClose, onSent }) {
       open={open}
       onClose={onClose}
       title={`Email ${lead.company}`}
-      subtitle={`To ${lead.email} from your Gmail, in plain text. Your signature and opt-out line are added automatically.`}
+      subtitle={`To ${lead.email} from your Gmail, in plain text. Your ${meta?.booking ? 'booking line, ' : ''}signature and opt-out line are added automatically.`}
       wide
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy === 'send'} disabled={!subject.trim() || !body.trim()} onClick={send}><IconMail size={15} /> Send now</Button></>}
     >

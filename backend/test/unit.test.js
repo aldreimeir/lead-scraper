@@ -12,7 +12,8 @@ const { lintEmail, identifiesSender, sameWordingWarning } = await import('../src
 const policy = await import('../src/email/policy.js');
 const { classifyIncoming, ownReplyText } = await import('../src/email/classify.js');
 const { renderStep, missingTagsFor, asciiPunctuation } = await import('../src/email/compose.js');
-const { withSignature, dropSignoffName, dropSignoffNameInDesign } = await import('../src/email/signature.js');
+const { withSignature, dropSignoffName, dropSignoffNameInDesign, withBookingLine, bookingFor, splitSignOff } = await import('../src/email/signature.js');
+const { renderDesignedHtml } = await import('../src/email/template.js');
 const { TEMPLATES } = await import('../src/email/templates.js');
 const { buildMime } = await import('../src/email/mime.js');
 const sydney = await import('../src/scraper/sydney.js');
@@ -24,7 +25,7 @@ const fetcher = await import('../src/scraper/crawl/fetcher.js');
 const text = await import('../src/utils/text.js');
 const crypto = await import('../src/crypto.js');
 const unsub = await import('../src/email/unsubscribe.js');
-const { DEFAULT_SETTINGS, onSenderDomain, validMonthDay } = await import('../src/settings.js');
+const { DEFAULT_SETTINGS, onSenderDomain, validMonthDay, cleanBookingUrl } = await import('../src/settings.js');
 const dnsCheck = await import('../src/email/dns.js');
 const guards = await import('../src/email/guards.js');
 const reputation = await import('../src/email/reputation.js');
@@ -180,8 +181,10 @@ describe('composing plain-text emails', () => {
   it('fills merge tags with fallbacks and adds the signature and opt-out', () => {
     const r = renderStep({ step: { step_order: 1, subject: 'Quick idea for {{company}}', body_text: 'Hi {{first_name|there}},\n\nA thought on {{company}}, from {{sender_first_name|the team}}.\n\nBest,' }, lead, campaign, settings, sender });
     assert.equal(r.subject, 'Quick idea for Goldfield & Banks');
-    // The signature starts with a name, so it goes straight under "Best,", with no "-- " line.
-    assert.ok(r.text.startsWith(`Hi there,\n\nA thought on Goldfield & Banks, from Alex.\n\nBest,\n${settings.sender.signature}\n\n`), r.text);
+    // The booking line sits above "Best,"; the signature starts with a name, so it goes straight under
+    // "Best,", with no "-- " line.
+    const booking = `Book a call: ${settings.sender.booking_url}`;
+    assert.ok(r.text.startsWith(`Hi there,\n\nA thought on Goldfield & Banks, from Alex.\n\n${booking}\n\nBest,\n${settings.sender.signature}\n\n`), r.text);
     assert.ok(!r.text.includes('-- '));
     assert.ok(r.text.trim().endsWith(settings.compliance.opt_out_text));
     assert.equal(r.html, null);
@@ -239,6 +242,100 @@ describe('the signature: straight under “Best,”, starting with the sender’
     assert.match(DEFAULT_SETTINGS.sender.signature, /human\s*studios/i);
     // The repository is public: the sender's own name and mobile number live in Settings, not in the code.
     assert.ok(!/\+61|\b04\d{2}\b|\d{3} \d{3} \d{3}/.test(DEFAULT_SETTINGS.sender.signature));
+  });
+});
+
+describe('the booking link: a plain line above “Best,”, never an HTML button in a plain email', () => {
+  const url = 'https://cal.com/human.studios/initial-consultation';
+  const booking = { url, label: 'Book a call' };
+  const sig = 'ALEX MORGAN\nTEL. +61 400 000 000\nEMAIL. hello@humanstudios.co\nWEB. www.humanstudios.co\n\nhuman studios';
+  const sender = { ...DEFAULT_SETTINGS.sender, signature: sig };
+  const settings = { ...DEFAULT_SETTINGS, sender };
+  const lead = { company: 'Goldfield & Banks', domain: 'goldfieldandbanks.com', vertical: 'fragrance', first_name: null };
+  const from = { name: 'Human Studios', email: 'hello@humanstudios.co', firstName: 'Alex' };
+  const campaign = { format: 'plain', quote_previous: true };
+
+  it('goes above the closing line, or at the end of an email without one', () => {
+    assert.equal(withBookingLine('Hi there,\n\nA thought.\n\nBest,', booking), `Hi there,\n\nA thought.\n\nBook a call: ${url}\n\nBest,`);
+    assert.equal(withBookingLine('Hi there,\n\nJust bringing this back up.\n', booking), `Hi there,\n\nJust bringing this back up.\n\nBook a call: ${url}`);
+    assert.equal(withBookingLine('Best,', booking), `Book a call: ${url}\n\nBest,`);
+    assert.equal(withBookingLine('Hi,\n\nBest,', { url, label: 'Pick a time:' }), `Hi,\n\nPick a time: ${url}\n\nBest,`);
+    // Not twice: an email that already links to the booking page keeps its own wording.
+    assert.equal(withBookingLine('Grab a time at cal.com/human.studios/initial-consultation/\n\nBest,', booking), 'Grab a time at cal.com/human.studios/initial-consultation/\n\nBest,');
+    assert.equal(withBookingLine('Hi,\n\nBest,', null), 'Hi,\n\nBest,');
+    assert.deepEqual(splitSignOff('Hi,\n\nThanks again,'), { main: 'Hi,', signOff: 'Thanks again,' });
+  });
+
+  it('follows Settings: off without a link, optional on first emails, left off first emails in careful mode', () => {
+    assert.deepEqual(bookingFor(sender), booking);
+    assert.equal(bookingFor({ ...sender, booking_url: '' }), null);
+    assert.equal(bookingFor({ ...sender, booking_first_emails: false }), null);
+    assert.deepEqual(bookingFor({ ...sender, booking_first_emails: false }, { firstEmail: false }), booking);
+    assert.equal(bookingFor(sender, { careful: true }), null);
+    assert.deepEqual(bookingFor(sender, { firstEmail: false, careful: true }), booking);
+    assert.equal(bookingFor({ ...sender, signature: `${sig}\nBOOK. ${url}` }), null, 'already in the signature');
+    assert.deepEqual(bookingFor({ ...sender, booking_label: '  ' }), booking);
+  });
+
+  it('is in every plain email: first emails, follow-ups and the quoted thread, with no HTML part', () => {
+    const first = renderStep({ step: { step_order: 1, subject: 'A thought', body_text: 'Hi {{first_name|there}},\n\nA thought.\n\nBest,' }, lead, campaign, settings, sender: from });
+    assert.ok(first.text.startsWith(`Hi there,\n\nA thought.\n\nBook a call: ${url}\n\nBest,\n${sig}\n\n`), first.text);
+    assert.equal(first.html, null);
+    assert.deepEqual(first.booking, booking);
+    const follow = renderStep({
+      step: { step_order: 2, subject: '', body_text: 'Hi there, just bringing this back up.' }, lead, campaign, settings, sender: from,
+      previous: { subject: 'A thought', text: first.text, sentAt: new Date('2026-12-10T23:00:00Z') },
+    });
+    assert.ok(follow.text.startsWith(`Hi there, just bringing this back up.\n\nBook a call: ${url}\n\n${sig}\n\n`), follow.text);
+    // Careful mode: the first email goes without it; follow-ups keep it.
+    const careful = renderStep({ step: { step_order: 1, subject: 'A thought', body_text: 'Hi,\n\nBest,' }, lead, campaign, settings, sender: from, careful: true });
+    assert.ok(!careful.text.includes('cal.com'));
+    assert.equal(careful.booking, null);
+    const none = renderStep({ step: { step_order: 1, subject: 'A thought', body_text: 'Hi,\n\nBest,' }, lead, campaign, settings: { ...settings, sender: { ...sender, booking_url: '' } }, sender: from });
+    assert.ok(none.text.startsWith(`Hi,\n\nBest,\n${sig}`));
+  });
+
+  it('is a flat button above “Best,” in the opt-in HTML emails, with the same line in their plain-text part', () => {
+    const design = { blocks: [{ type: 'text', content: 'Hi {{name}},' }, { type: 'text', content: 'A thought.\n\nBest,' }], style: { accentColor: '#1a1a1a' } };
+    const built = renderStep({ step: { step_order: 1, subject: 'x', body_text: '', builder: design }, lead, campaign, settings, sender: from });
+    const order = ['A thought.', `href="${url}"`, '>Book a call</a>', '>Best,</p>', 'ALEX MORGAN'].map((t) => built.html.indexOf(t));
+    assert.ok(order.every((i, k) => i > -1 && (k === 0 || i > order[k - 1])), built.html);
+    assert.match(built.html, /background:#1a1a1a;color:#ffffff/);
+    assert.ok(built.text.includes(`A thought.\n\nBook a call: ${url}\n\nBest,\n${sig}`), built.text);
+    assert.equal(built.links, 1);
+    // Without a closing line it goes after the blocks, just above the signature; never twice.
+    const plainEnd = renderStep({ step: { step_order: 1, subject: 'x', body_text: '', builder: { blocks: [{ type: 'text', content: 'Hi,' }] } }, lead, campaign, settings, sender: from });
+    assert.ok(plainEnd.html.indexOf('>Book a call</a>') < plainEnd.html.indexOf('ALEX MORGAN'));
+    const linked = renderStep({ step: { step_order: 1, subject: 'x', body_text: '', builder: { blocks: [{ type: 'button', content: 'Book', url }] } }, lead, campaign, settings, sender: from });
+    assert.equal(linked.html.split(`href="${url}"`).length, 2);
+    // The designed format too.
+    const html = renderDesignedHtml({ bodyText: 'Hi,\n\nA thought.\n\nBest,', signature: sig, optOut: 'x', booking });
+    assert.ok(html.indexOf('>Book a call</a>') > html.indexOf('A thought.') && html.indexOf('>Book a call</a>') < html.indexOf('>Best,</p>'));
+  });
+
+  it('counts towards the links the inbox checks see, and the signature’s capitals aren’t flagged', () => {
+    const codes = (r) => r.issues.map((i) => i.code);
+    const identity = { domain: 'humanstudios.co', signature: sig };
+    const sent = `Hi there,\n\nA thought for your next campaign.\n\nBook a call: ${url}\n\nBest,\n${sig}\n\nReply "unsubscribe" to opt out.`;
+    const r = lintEmail({ subject: 'A thought', text: sent, identity, booking: url });
+    assert.deepEqual(codes(r), ['two_links']);
+    assert.match(r.issues[0].message, /booking link/);
+    // A template is counted with what gets added to it: its own link, the signature's and the booking link.
+    const t = lintEmail({ subject: 'A thought', text: 'Hi {{first_name|there}},\n\nOur work: https://humanstudios.co/work\n\nBest,', templateMode: true, identity, booking: url });
+    assert.ok(t.issues.some((i) => i.code === 'many_links' && /^3 links, counting the booking link and the link in your signature/.test(i.message)), JSON.stringify(t.issues));
+    // Capitals written in the email itself are still flagged.
+    assert.ok(codes(lintEmail({ subject: 'A thought', text: `Hi there, AMAZING WORK lately.\n\nBest,\n${sig}`, identity })).includes('caps'));
+  });
+
+  it('is saved as a full https link, without tracking, and never shortened', () => {
+    assert.equal(cleanBookingUrl(''), '');
+    assert.equal(cleanBookingUrl('cal.com/human.studios/initial-consultation'), url);
+    assert.equal(cleanBookingUrl(`${url}?utm_source=email&month=2026-12#x`), `${url}?month=2026-12`);
+    assert.equal(cleanBookingUrl('http://calendly.com/human-studios'), 'https://calendly.com/human-studios');
+    assert.throws(() => cleanBookingUrl('https://bit.ly/abc'), /shortened/);
+    assert.throws(() => cleanBookingUrl('javascript:alert(1)'), /whole booking link/);
+    assert.equal(DEFAULT_SETTINGS.sender.booking_url, url);
+    assert.equal(DEFAULT_SETTINGS.sender.booking_first_emails, true);
   });
 });
 

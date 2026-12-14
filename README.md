@@ -190,6 +190,15 @@ How it sends:
   written-out email and web addresses into links by themselves (phones make the number tap-to-call), and
   there are no fonts, pictures or hidden links to push an email into Promotions. Your name and mobile number
   live in Settings, not in this public repository.
+- **The booking link** (Settings → Sender & signature) goes in every email as a plain line above "Best,":
+  `Book a call: https://cal.com/human.studios/initial-consultation`. Email apps turn it into a link, so it's one tap
+  on a phone. It's a line rather than a designed button on purpose: a button needs HTML, and HTML is what moves cold
+  email into Promotions. Follow-ups carry it just above the signature. Only the opt-in Builder (and the designed
+  format) show it as a flat button, with the same line in their plain-text part. It's always the full link, never
+  shortened and without tracking parameters (Settings refuses a shortener and strips `utm_` tags), and it's added
+  once: an email that already links to the booking page keeps its own wording. A switch leaves it out of first
+  emails, since a first cold email with fewer links reads more like a personal note, and careful mode does that by
+  itself. Change the link or the words before it in Settings, or empty the link to drop the line.
 
 ### The dashboard
 
@@ -229,7 +238,7 @@ Google wants the share of your email that Gmail users report as spam kept under 
 | Opt-outs, "not interested" and complaint replies (last 7 days, after 20+ emails) | half the pause level (2.5%) | 5% (Settings → Sending) |
 
 While careful mode is on, the day's limit is halved, follow-ups wait, and first emails only go to leads that have
-their own personal line (when the first email uses `{{personal_line}}`). It lifts by itself once the signs are more
+their own personal line (when the first email uses `{{personal_line}}`), without the booking link. It lifts by itself once the signs are more
 than a week old. A pause waits for you to press Resume. The Overview, Outreach → History and Settings say which brake
 is on and why.
 
@@ -256,8 +265,10 @@ reputation clean.
   Builder emails are opt-in and always carry a plain-text part alongside the HTML.
 - An **inbox readiness check** on every email. These **block** sending: unfilled merge tags, leftover
   placeholders like `[Name]`, link shorteners, and a fake "Re:" on a first email. These **lower the score**:
-  marketing phrases ("free", "act now", "% off"…), exclamation marks in the subject, ALL CAPS, more than
-  two links, utm tracking, very long emails, images and HTML (Builder emails).
+  marketing phrases ("free", "act now", "% off"…), exclamation marks in the subject, ALL CAPS (in what you write,
+  not your signature's lettering), more than two links, utm tracking, very long emails, images and HTML (Builder
+  emails). Links are counted the way spam filters see them, the booking link and the signature's included; two
+  in a first email get a note.
 - Subjects are kept in plain ASCII punctuation, like a typed email.
 - **Every email names Human Studios** (in the email or its signature), as the Spam Act requires. Sending is
   blocked if it doesn't.

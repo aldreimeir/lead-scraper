@@ -18,6 +18,7 @@ import { renderStep, missingTagsFor, mergeData, asciiPunctuation, SAMPLE_LEAD, M
 import { renderMergeTags } from '../utils/text.js';
 import { cleanBuilder, safeUrl, renderBuilderEmail, builderTemplates } from '../email/builder.js';
 import { lintEmail, sameWordingWarning } from '../email/lint.js';
+import { bookingFor, bookingLine } from '../email/signature.js';
 import { composeAndSend, senderIdentity, senderStatus, sendStats, SENDABLE } from '../email/sender.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { unsubscribeUrl } from '../email/unsubscribe.js';
@@ -157,6 +158,8 @@ r.get('/outreach/meta', async (_req, res) => {
   res.json({
     sender: { name: sender.name, email: sender.email, first_name: settings.sender.first_name || '' },
     signature: settings.sender.signature || '',
+    // The "Book a call" link a first email gets ({ url, label, line }), or null (Settings → Sender & signature).
+    booking: (() => { const b = bookingFor(settings.sender, { firstEmail: true }); return b && { ...b, line: bookingLine(b) }; })(),
     opt_out: settings.compliance.include_opt_out !== false ? settings.compliance.opt_out_text || '' : '',
     unsubscribe_link: Boolean(unsubscribeUrl(config.unsubscribeBaseUrl, 'x@example.com', null)),
     merge_tags: MERGE_TAGS,
@@ -340,6 +343,7 @@ function lintSteps(steps, settings) {
     // Judge the words as written, merge tags and all.
     const lint = lintEmail({
       subject: s.subject, text: stepText(s), html: '', format: s.builder ? 'html' : 'plain', isFollowUp: s.step_order > 1, templateMode: true, identity,
+      booking: bookingFor(settings?.sender, { firstEmail: s.step_order <= 1 })?.url,
     });
     if (s.builder && renderBuilderEmail(s.builder, {}).images) {
       lint.issues.push({ level: 'warn', code: 'images', message: 'Images in a cold email push it towards Promotions/spam.' });
@@ -382,7 +386,8 @@ r.post('/outreach/preview', async (req, res) => {
     format: rendered.html ? 'html' : 'plain',
     isFollowUp: stepOrder > 1,
     missingTags: rendered.missing,
-    identity: { domain: config.sender.domain },
+    identity: { domain: config.sender.domain, signature: settings.sender.signature },
+    booking: rendered.booking?.url,
   });
   res.json({
     from: `${sender.name} <${sender.email}>`, to: lead.email, lead: { id: lead.id, business_name: lead.company, sample: !lead.id },

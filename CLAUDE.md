@@ -96,5 +96,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 - Never commit the sender's own name or mobile number (this repository is public): they live in the signature in
   Settings. The signature goes straight under the closing "Best," with no "-- " line (`src/email/signature.js`),
   so emails end at "Best," rather than with `{{sender_first_name}}`.
+- The booking link ("Book a call: <full link>", `booking_url` in the sender settings) is a plain-text line above
+  "Best," (`withBookingLine` in `src/email/signature.js`), never an HTML button in a plain email; only the Builder and
+  the designed format show it as a button. Keep it the full link, with no shortener or tracking parameters, added
+  once. First emails can leave it out (`booking_first_emails`), and careful mode leaves it out of first emails.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

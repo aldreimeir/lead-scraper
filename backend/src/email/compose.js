@@ -3,7 +3,7 @@ import { VERTICALS } from '../scraper/taxonomy.js';
 import { renderMergeTags, listMergeTags } from '../utils/text.js';
 import { renderDesignedHtml } from './template.js';
 import { renderBuilderEmail, builderTemplates } from './builder.js';
-import { withSignature } from './signature.js';
+import { withSignature, withBookingLine, bookingFor } from './signature.js';
 
 // The RawLeads tags ({{name}}, {{business}}, {{location}}, {{industry}}, {{niche}}, {{ig_handle}} ...)
 // plus the ones only Human Studios leads have (first names found on team pages, personal lines).
@@ -90,10 +90,11 @@ export function quoteText(text) {
 
 /**
  * Renders one step for one lead.
- * ctx: { step, lead, campaign, settings, sender: {name, email}, previous: {text, sentAt, subject}, unsubscribeUrl }
- * Returns { subject, text, html, missing: [tags without data or fallback] }.
+ * ctx: { step, lead, campaign, settings, sender: {name, email}, previous: {text, sentAt, subject}, unsubscribeUrl, careful }
+ * careful: the reputation brakes' careful mode is on (a first email then goes without the booking link).
+ * Returns { subject, text, html, missing: [tags without data or fallback], booking: its booking link ({ url, label }) or null }.
  */
-export function renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl }) {
+export function renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl, careful = false }) {
   const data = mergeData(lead, { senderName: sender?.name, senderFirstName: sender?.firstName });
   const missing = new Set();
   const onMissing = (k) => missing.add(k);
@@ -109,25 +110,30 @@ export function renderStep({ step, lead, campaign, settings, sender, previous, u
   const signature = String(settings.sender?.signature || '').trim();
   const optOut = settings.compliance?.include_opt_out !== false ? String(settings.compliance?.opt_out_text || '').trim() : '';
 
-  let text = [withSignature(body, signature), optOut].filter(Boolean).join('\n\n');
+  // "Book a call: <link>" above the closing line (Settings → Sender & signature), unless the email has it.
+  const booking = bookingFor(settings.sender, { firstEmail: !isFollowUp, careful });
+
+  let text = [withSignature(withBookingLine(body, booking), signature), optOut].filter(Boolean).join('\n\n');
   if (isFollowUp && campaign.quote_previous !== false && previous?.text) {
     text += `\n\n${quoteHeader(previous.sentAt || new Date(), sender?.name, sender?.email, settings.sending?.timezone)}\n${quoteText(previous.text)}`;
   }
 
   // A RawLeads-style builder email (opt-in): its own HTML, with a plain-text part from the same blocks.
-  const built = step.builder ? renderBuilderEmail(step.builder, { mergeData: data, onMissing, signature, optOut, unsubscribeUrl }) : null;
+  const built = step.builder ? renderBuilderEmail(step.builder, { mergeData: data, onMissing, signature, optOut, unsubscribeUrl, booking }) : null;
   if (built) {
     if (!subject && step.builder.subject) subject = asciiPunctuation(renderMergeTags(step.builder.subject, data, { onMissing }).trim());
-    return { subject, text: built.text, html: built.html, missing: [...missing], images: built.images, links: built.links };
+    return {
+      subject, text: built.text, html: built.html, missing: [...missing], images: built.images, links: built.links, booking,
+    };
   }
 
   let html = null;
   if (campaign.format === 'html') {
     const bodyHtml = step.body_html ? renderMergeTags(step.body_html, data, { onMissing }) : null;
-    html = renderDesignedHtml({ bodyHtml, bodyText: body, signature, optOut, unsubscribeUrl, branding: campaign.branding || {} });
+    html = renderDesignedHtml({ bodyHtml, bodyText: body, signature, optOut, unsubscribeUrl, branding: campaign.branding || {}, booking });
   }
 
-  return { subject, text, html, missing: [...missing] };
+  return { subject, text, html, missing: [...missing], booking };
 }
 
 /** Tags used in a step that this lead has no value for (and that have no |fallback). */

@@ -213,10 +213,20 @@ function SendingSettings({ settings, onSaved }) {
   );
 }
 
+// "Book a call: https://…", as the server writes it above "Best," (backend/src/email/signature.js).
+function bookingLineFor(form) {
+  const url = String(form.booking_url || '').trim();
+  const bare = url.toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (!url || (bare && String(form.signature || '').toLowerCase().includes(bare))) return '';
+  const label = String(form.booking_label || '').trim() || 'Book a call';
+  return `${label}${/[:?!.…]$/.test(label) ? ' ' : ': '}${url}`;
+}
+
 function SenderSettings({ settings, meta, onSaved }) {
   const { form, set, dirty, save, saving, reset } = useSection(settings, 'sender', onSaved);
   const { data: gmail } = useApi('/gmail/status');
   const fromName = form.from_name || gmail?.displayName || 'Human Studios';
+  const bookingLine = bookingLineFor(form);
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <Card
@@ -237,6 +247,19 @@ function SenderSettings({ settings, meta, onSaved }) {
           {!/human\s*studios/i.test(form.signature) && !form.signature.toLowerCase().includes(meta.senderDomain) && (
             <Callout tone="warn" title="The signature doesn’t name Human Studios">Emails that don’t say they’re from Human Studios aren’t sent (Spam Act). Without it here, every email you write has to mention Human Studios itself.</Callout>
           )}
+          <Field label="Booking link" hint="Added to every email as a plain line above “Best,”, like “Book a call: https://…”. Email apps turn it into a link, so it’s one tap on a phone. It’s a line rather than a designed button on purpose: buttons need HTML, which moves cold email into Gmail’s Promotions tab. Use the full link, not a shortened one. Leave it empty for no booking line.">
+            <Input value={form.booking_url || ''} onChange={(e) => set({ booking_url: e.target.value })} placeholder="https://cal.com/…" inputMode="url" spellCheck={false} />
+          </Field>
+          <Field label="Words before the link" hint="Short and plain, the way you’d write it yourself.">
+            <Input value={form.booking_label || ''} onChange={(e) => set({ booking_label: e.target.value })} placeholder="Book a call" />
+          </Field>
+          <Toggle
+            checked={form.booking_first_emails !== false}
+            disabled={!String(form.booking_url || '').trim()}
+            onChange={(v) => set({ booking_first_emails: v })}
+            label="Include it in first emails"
+            hint="Fewer links make a first cold email read more like a personal note, which can help it reach Primary. Off: only follow-ups get the booking line. Careful mode (Reputation) leaves it out of first emails by itself."
+          />
           <Field label="Reply-to (optional)" hint={`An address @${meta.senderDomain}, or leave it empty so replies come back to the sending mailbox, where they’re detected automatically.`}>
             <Input value={form.reply_to} onChange={(e) => set({ reply_to: e.target.value })} placeholder={meta.senderEmail} />
           </Field>
@@ -255,9 +278,13 @@ function SenderSettings({ settings, meta, onSaved }) {
             </div>
           </div>
           <div className="mail-paper">
-            {'…\n\nBest,\n'}{linkifyPlain(form.signature.trim(), { textDecoration: 'underline' })}{'\n\n'}<span className="muted">{settings.compliance.opt_out_text}</span>
+            {'…\n\n'}{bookingLine && <>{linkifyPlain(bookingLine, { textDecoration: 'underline' })}{'\n\n'}</>}
+            {'Best,\n'}{linkifyPlain(form.signature.trim(), { textDecoration: 'underline' })}{'\n\n'}<span className="muted">{settings.compliance.opt_out_text}</span>
           </div>
         </div>
+        {bookingLine && form.booking_first_emails === false && (
+          <p className="mt-2 text-[12px] text-cream-500">First emails go without the booking line; follow-ups have it.</p>
+        )}
       </div>
     </div>
   );

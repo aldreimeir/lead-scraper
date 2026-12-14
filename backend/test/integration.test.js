@@ -242,7 +242,11 @@ test('sender: one email per tick, unsubscribe headers, follow-up threads with th
   assert.match(header(firstToA, 'Content-Type'), /^text\/plain; charset=utf-8/i);
   assert.match(header(firstToA, 'List-Unsubscribe'), /<https:\/\/outreach\.example\.test\/u\/[^>]+>, <mailto:hello@humanstudios\.co\?subject=unsubscribe>/);
   assert.equal(header(firstToA, 'List-Unsubscribe-Post'), 'List-Unsubscribe=One-Click');
-  assert.ok(!/https?:\/\//.test(firstToA.body.replace(/=\r\n/g, '').replace(/humanstudios\.co/g, '')), 'no links in the body of a first plain email');
+  // The only links in a first plain email: the website in the signature and the booking line, once.
+  const bookingUrl = mods.settings.DEFAULT_SETTINGS.sender.booking_url;
+  const firstBody = firstToA.body.replace(/=\r\n/g, '');
+  assert.equal(firstBody.split(`Book a call: ${bookingUrl}`).length, 2, 'the booking line, once');
+  assert.ok(!/https?:\/\//.test(firstBody.split(bookingUrl).join('').replace(/humanstudios\.co/g, '')), 'no other links in the body of a first plain email');
 
   const cl = await mods.db.one('SELECT * FROM campaign_leads WHERE lead_id = $1', [leadIds.a]);
   assert.equal(cl.status, 'in_progress');

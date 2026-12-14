@@ -38,3 +38,53 @@ export function dropSignoffNameInDesign(design) {
   if (out.followUp && typeof out.followUp.body === 'string') out.followUp = { ...out.followUp, body: dropSignoffName(out.followUp.body) };
   return out;
 }
+
+// ---- The booking link ("Book a call") ----
+// A plain line above the closing line: "Book a call: https://cal.com/…". Email apps turn a written-out
+// address into a link by themselves, so it's one tap on a phone. A real button needs HTML, and HTML is
+// what moves cold email into Gmail's Promotions tab, so only the opt-in HTML emails (the Builder and the
+// designed format) show it as a button, with this same line in their plain-text part.
+
+/** The link without https:// or a trailing slash, lower-cased, to spot it already in an email. */
+const bareLink = (url) => String(url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+
+/** Does this text already carry the link? */
+export function hasLink(text, url) {
+  const bare = bareLink(url);
+  return Boolean(bare) && String(text || '').toLowerCase().includes(bare);
+}
+
+/**
+ * The booking link for one email, from Settings → Sender & signature: { url, label } or null. None when
+ * no link is set or the signature already has it; none on a first email when it's set for follow-ups
+ * only, or in careful mode (a first email with fewer links reads more like a personal note).
+ */
+export function bookingFor(sender, { firstEmail = true, careful = false } = {}) {
+  const url = String(sender?.booking_url || '').trim();
+  if (!url || hasLink(sender?.signature, url)) return null;
+  if (firstEmail && (sender.booking_first_emails === false || careful)) return null;
+  return { url, label: String(sender.booking_label || '').trim() || 'Book a call' };
+}
+
+/** "Book a call: https://…" */
+export function bookingLine(booking) {
+  if (!booking?.url) return '';
+  const label = String(booking.label || '').trim() || 'Book a call';
+  return `${label}${/[:?!.…]$/.test(label) ? ' ' : ': '}${booking.url}`;
+}
+
+/** The email split at its closing line ("Best,"): { main, signOff }, with signOff '' when it has none. */
+export function splitSignOff(body) {
+  const text = String(body ?? '').replace(/\s+$/, '');
+  const m = SIGN_OFF.exec(text);
+  if (!m) return { main: text, signOff: '' };
+  return { main: text.slice(0, m.index).replace(/\s+$/, ''), signOff: m[0].trim() };
+}
+
+/** The email's own words with the booking line above the closing line, or at the end without one. */
+export function withBookingLine(body, booking) {
+  const text = String(body ?? '').replace(/\s+$/, '');
+  if (!booking?.url || hasLink(text, booking.url)) return text;
+  const { main, signOff } = splitSignOff(text);
+  return [main, bookingLine(booking), signOff].filter(Boolean).join('\n\n');
+}

@@ -78,7 +78,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
   }
 
   const typeColors = { heading: 'var(--signal-glow)', text: 'var(--text)', button: 'var(--done)', image: 'var(--cream-300)', divider: 'var(--muted)', spacer: 'var(--muted)' };
-  const compliance = { signature: meta?.signature || '', optOut: meta?.opt_out || '', unsubscribe: meta?.unsubscribe_link };
+  const compliance = { signature: meta?.signature || '', optOut: meta?.opt_out || '', unsubscribe: meta?.unsubscribe_link, booking: meta?.booking || null };
 
   return (
     <div>
@@ -115,7 +115,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
           <textarea ref={bodyRef} value={rawBody} onChange={(e) => setRawBody(e.target.value)} aria-label="Email body"
             placeholder={'Hi {{first_name|there}},\n\nI’m with Human Studios…'}
             style={{ width: '100%', minHeight: 300, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.6, resize: 'vertical' }} />
-          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>Your signature and an opt-out line are added below every email.</div>
+          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>{meta?.booking ? `Your booking line (“${meta.booking.label}: …”) goes above “Best,”; your signature and an opt-out line are added below every email.` : 'Your signature and an opt-out line are added below every email.'}</div>
         </div>
       ) : (
         <div className="builder-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,540px)', gap: 18, alignItems: 'start' }}>
