@@ -3,6 +3,7 @@ import { VERTICALS } from '../scraper/taxonomy.js';
 import { renderMergeTags, listMergeTags } from '../utils/text.js';
 import { renderDesignedHtml } from './template.js';
 import { renderBuilderEmail, builderTemplates } from './builder.js';
+import { withSignature } from './signature.js';
 
 // The RawLeads tags ({{name}}, {{business}}, {{location}}, {{industry}}, {{niche}}, {{ig_handle}} ...)
 // plus the ones only Human Studios leads have (first names found on team pages, personal lines).
@@ -108,10 +109,7 @@ export function renderStep({ step, lead, campaign, settings, sender, previous, u
   const signature = String(settings.sender?.signature || '').trim();
   const optOut = settings.compliance?.include_opt_out !== false ? String(settings.compliance?.opt_out_text || '').trim() : '';
 
-  const parts = [body];
-  if (signature) parts.push(`-- \n${signature}`);
-  if (optOut) parts.push(optOut);
-  let text = parts.join('\n\n');
+  let text = [withSignature(body, signature), optOut].filter(Boolean).join('\n\n');
   if (isFollowUp && campaign.quote_previous !== false && previous?.text) {
     text += `\n\n${quoteHeader(previous.sentAt || new Date(), sender?.name, sender?.email, settings.sending?.timezone)}\n${quoteText(previous.text)}`;
   }

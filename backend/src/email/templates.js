@@ -17,26 +17,21 @@ I'm with Human Studios, a creative and brand studio here in Sydney. We make camp
 
 Would you be up for a coffee in the next few weeks? I'd bring a few ideas made for {{company}} rather than a generic deck.
 
-Best,
-{{sender_first_name|The Human Studios team}}`,
+Best,`,
       },
       {
         delay_days: 3,
         subject: '',
         body_text: `Hi {{first_name|there}},
 
-Just bringing this back to the top of your inbox. If it's easier, I can send two or three recent projects first so you can see if our style fits {{company}}.
-
-{{sender_first_name|The Human Studios team}}`,
+Just bringing this back to the top of your inbox. If it's easier, I can send two or three recent projects first so you can see if our style fits {{company}}.`,
       },
       {
         delay_days: 5,
         subject: '',
         body_text: `Hi {{first_name|there}},
 
-Last note from me. If content or campaign imagery is on the cards for {{company}} this season, I'd love to show you what we'd do. If the timing's off, no worries at all.
-
-{{sender_first_name|The Human Studios team}}`,
+Last note from me. If content or campaign imagery is on the cards for {{company}} this season, I'd love to show you what we'd do. If the timing's off, no worries at all.`,
       },
     ],
   },
@@ -56,17 +51,14 @@ I'm with Human Studios, a Sydney creative studio. We shoot campaign and product 
 
 Could I come by the store or buy you a coffee and share a few ideas?
 
-Best,
-{{sender_first_name|The Human Studios team}}`,
+Best,`,
       },
       {
         delay_days: 4,
         subject: '',
         body_text: `Hi {{first_name|there}},
 
-Following up on this in case it slipped past. Happy to drop in whenever suits.
-
-{{sender_first_name|The Human Studios team}}`,
+Following up on this in case it slipped past. Happy to drop in whenever suits.`,
       },
     ],
   },
@@ -86,8 +78,7 @@ I'm with Human Studios, a creative and brand studio based in Sydney. We make cam
 
 Is there someone on your marketing or communications team I could meet, or a supplier panel we should register for?
 
-Kind regards,
-{{sender_first_name|The Human Studios team}}`,
+Kind regards,`,
       },
       {
         delay_days: 6,
@@ -96,8 +87,7 @@ Kind regards,
 
 Following up in case this is better suited to someone else on the team. Happy to send our credentials and recent work.
 
-Kind regards,
-{{sender_first_name|The Human Studios team}}`,
+Kind regards,`,
       },
     ],
   },

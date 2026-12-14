@@ -84,17 +84,23 @@ export function ReadingPane({ subject, fromName, fromEmail, to, children, bodySt
   );
 }
 
+// What Gmail turns into links in a plain-text email by itself: web addresses (https://… or www.…) and
+// email addresses. (Phones also make phone numbers tap-to-call; Gmail on a computer doesn't.)
+const AUTO_LINK = /(https?:\/\/[^\s<>()]+[^\s<>().,!?;:'"]|www\.[^\s<>()]+[^\s<>().,!?;:'"]|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;
+export function linkifyPlain(text, linkStyle = { color: '#1a0dab', textDecoration: 'underline' }) {
+  return String(text ?? '').split(AUTO_LINK).map((p, i) => (i % 2 === 1
+    ? <span key={i} style={linkStyle}>{p}</span>
+    : <span key={i}>{p}</span>));
+}
+
 /** A plain-text email exactly as Gmail shows it: dark text on white, links underlined. */
 export function PlainEmailBody({ text, placeholder }) {
   if (!text) {
     return <div style={{ padding: 24, fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 14, color: '#80868b' }}>{placeholder || 'Your email will appear here…'}</div>;
   }
-  const parts = String(text).split(/(https?:\/\/[^\s<>()]+[^\s<>().,!?;:'"])/g);
   return (
     <div style={{ background: '#fff', minHeight: 420, padding: '22px 24px 28px', fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 14, lineHeight: 1.55, color: '#202124', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-      {parts.map((p, i) => (i % 2 === 1
-        ? <span key={i} style={{ color: '#1a0dab', textDecoration: 'underline' }}>{p}</span>
-        : <span key={i}>{p}</span>))}
+      {linkifyPlain(text)}
     </div>
   );
 }

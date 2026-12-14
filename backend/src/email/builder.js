@@ -5,6 +5,7 @@
 //  - a plain-text part is always included, and the signature, the Spam Act opt-out line and a working
 //    unsubscribe link are added under the card. No tracking pixels, no rewritten links.
 import { htmlEscape, renderMergeTags, listMergeTags } from '../utils/text.js';
+import { withSignature } from './signature.js';
 
 export const BUILDER_FONTS = [
   'Helvetica, Arial, sans-serif',
@@ -196,10 +197,6 @@ export function renderBuilderEmail(raw, { mergeData = {}, onMissing, signature =
     : '';
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title></title></head><body style="margin:0;padding:24px;background:${s.bgColor}">${aboveSection}${cardDiv}${belowSection}${complianceHtml}</body></html>`;
 
-  const text = [
-    textParts.join('\n\n'),
-    signature.trim() ? `-- \n${signature.trim()}` : '',
-    optOut || '',
-  ].filter(Boolean).join('\n\n');
+  const text = [withSignature(textParts.join('\n\n'), signature), optOut || ''].filter(Boolean).join('\n\n');
   return { html, text, images, links, body: textParts.join('\n\n') };
 }

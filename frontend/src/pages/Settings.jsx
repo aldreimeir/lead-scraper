@@ -8,6 +8,7 @@ import {
   useAction, useReducedMotion, useTheme,
 } from '../components/ui.jsx';
 import { IconSearch } from '../components/Icons.jsx';
+import { linkifyPlain } from './outreach/parts.jsx';
 import { fmtDate, n, timeAgo } from '../format.js';
 
 // The email connection lives in Outreach → Settings (RawLeads' layout); /settings/email redirects there.
@@ -227,11 +228,11 @@ function SenderSettings({ settings, meta, onSaved }) {
           <Field label="From name" hint={`Shown in the inbox. Leave empty to use your Gmail name (${gmail?.displayName || 'not connected'}). e.g. “Alex at Human Studios”.`}>
             <Input value={form.from_name} onChange={(e) => set({ from_name: e.target.value })} placeholder={gmail?.displayName || 'Alex at Human Studios'} />
           </Field>
-          <Field label="Your first name" hint="Used for {{sender_first_name}} in sign-offs.">
+          <Field label="Your first name" hint="Used for {{sender_first_name}} when an email mentions you by name.">
             <Input value={form.first_name} onChange={(e) => set({ first_name: e.target.value })} placeholder="Alex" />
           </Field>
-          <Field label="Signature" hint="Plain text. Include the business name and website: the Spam Act requires emails to identify who sent them.">
-            <Textarea rows={5} value={form.signature} onChange={(e) => set({ signature: e.target.value })} />
+          <Field label="Signature" hint="Plain text, straight under “Best,”, so start it with your name. Include the business name and website: the Spam Act requires emails to identify who sent them. Written-out addresses (hello@…, www.…) become links by themselves.">
+            <Textarea rows={7} value={form.signature} onChange={(e) => set({ signature: e.target.value })} />
           </Field>
           {!/human\s*studios/i.test(form.signature) && !form.signature.toLowerCase().includes(meta.senderDomain) && (
             <Callout tone="warn" title="The signature doesn’t name Human Studios">Emails that don’t say they’re from Human Studios aren’t sent (Spam Act). Without it here, every email you write has to mention Human Studios itself.</Callout>
@@ -254,7 +255,7 @@ function SenderSettings({ settings, meta, onSaved }) {
             </div>
           </div>
           <div className="mail-paper">
-            {'…\n\nBest,\n'}{form.first_name || '{{sender_first_name}}'}{'\n\n-- \n'}{form.signature}{'\n\n'}<span className="muted">{settings.compliance.opt_out_text}</span>
+            {'…\n\nBest,\n'}{linkifyPlain(form.signature.trim(), { textDecoration: 'underline' })}{'\n\n'}<span className="muted">{settings.compliance.opt_out_text}</span>
           </div>
         </div>
       </div>

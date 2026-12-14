@@ -93,5 +93,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   an email spam; sending pauses at 0.08% or a second such reply; replies calling an email spam stop that address;
   and Gmail's one-click Unsubscribe headers are always on.
 - Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.
+- Never commit the sender's own name or mobile number (this repository is public): they live in the signature in
+  Settings. The signature goes straight under the closing "Best," with no "-- " line (`src/email/signature.js`),
+  so emails end at "Best," rather than with `{{sender_first_name}}`.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

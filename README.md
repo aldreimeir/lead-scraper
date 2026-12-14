@@ -185,6 +185,11 @@ How it sends:
 - Merge tags with fallbacks (`{{first_name|there}}`, `{{business}}`, `{{location}}`, `{{industry}}`,
   `{{website}}`, `{{ig_handle}}`, `{{personal_line}}`, `{{sender_first_name}}` …), filled per lead from
   what the finder learned.
+- **The signature** (Settings → Sender & signature) goes straight under the closing "Best,", so it starts with
+  your name: name, TEL., EMAIL. and WEB. lines, then "human studios". It's plain text: email apps turn the
+  written-out email and web addresses into links by themselves (phones make the number tap-to-call), and
+  there are no fonts, pictures or hidden links to push an email into Promotions. Your name and mobile number
+  live in Settings, not in this public repository.
 
 ### The dashboard
 
@@ -310,7 +315,7 @@ doesn't show which tab or folder real recipients will see.
 - **Consent:** cold email relies on *inferred consent*: the address is conspicuously published by the
   business and the email relates to its role. The finder prefers marketing and general inboxes, and always
   skips sites that say they don't want unsolicited email.
-- **Identify:** emails come from hello@humanstudios.co and carry your signature (Settings → Sender). Every
+- **Identify:** emails come from hello@humanstudios.co and carry your signature (Settings → Sender & signature). Every
   email has to name Human Studios; sending is blocked if it doesn't.
 - **Unsubscribe:** a working opt-out in every email, honoured immediately and permanently (the law allows
   5 working days).

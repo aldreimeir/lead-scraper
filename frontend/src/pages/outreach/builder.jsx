@@ -24,14 +24,11 @@ I'm with Human Studios, a creative and brand studio here in Sydney. We make camp
 
 Would you be up for a coffee in the next few weeks? I'd bring a few ideas made for {{business}} rather than a generic deck.
 
-Best,
-{{sender_first_name|The Human Studios team}}`;
+Best,`;
 
 export const DFLT_FOLLOW_UP = `Hi {{first_name|there}},
 
-Just bringing this back to the top of your inbox. If it's easier, I can send two or three recent projects first so you can see if our style fits {{business}}.
-
-{{sender_first_name|The Human Studios team}}`;
+Just bringing this back to the top of your inbox. If it's easier, I can send two or three recent projects first so you can see if our style fits {{business}}.`;
 
 export const DFLT_OUTREACH = {
   subject: 'A thought for {{business}}',
@@ -50,12 +47,27 @@ export const DFLT_OUTREACH = {
 };
 
 const DRAFT_KEY = 'hs_outreach_draft';
+// 2: emails end at "Best," because the signature under it starts with the sender's name. An older draft
+// loses its last line when that line is only {{sender_first_name}} (as the server does for saved emails).
+const DRAFT_VERSION = 2;
+const TRAILING_SENDER_NAME = /\n[ \t]*\{\{\s*sender_first_name\s*(?:\|[^{}]*)?\}\}\s*$/;
+const dropSignoffName = (t) => (typeof t === 'string' && TRAILING_SENDER_NAME.test(t) ? t.replace(TRAILING_SENDER_NAME, '').replace(/\s+$/, '') : t);
+function upgradeDraft(d) {
+  if (!d || typeof d !== 'object' || (d.v || 1) >= DRAFT_VERSION) return d;
+  return {
+    ...d,
+    rawBody: dropSignoffName(d.rawBody),
+    blocks: Array.isArray(d.blocks) ? d.blocks.map((b) => (b?.type === 'text' ? { ...b, content: dropSignoffName(b.content) } : b)) : d.blocks,
+    followUp: d.followUp ? { ...d.followUp, body: dropSignoffName(d.followUp.body) } : d.followUp,
+    v: DRAFT_VERSION,
+  };
+}
 export function loadOutreachDraft() {
-  try { const s = localStorage.getItem(DRAFT_KEY); if (s) return { ...DFLT_OUTREACH, ...JSON.parse(s) }; } catch { /* private mode */ }
+  try { const s = localStorage.getItem(DRAFT_KEY); if (s) return { ...DFLT_OUTREACH, ...upgradeDraft(JSON.parse(s)) }; } catch { /* private mode */ }
   return DFLT_OUTREACH;
 }
 export function saveOutreachDraft(d) {
-  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch { /* private mode */ }
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...d, v: DRAFT_VERSION })); } catch { /* private mode */ }
 }
 export function clearOutreachDraft() {
   try { localStorage.removeItem(DRAFT_KEY); } catch { /* private mode */ }

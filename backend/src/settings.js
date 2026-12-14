@@ -1,12 +1,18 @@
 import { query } from './db.js';
 import { config } from './config.js';
+import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
+
+// The signature before the Human Studios layout. Kept to recognise one nobody changed.
+const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
 
 // Every tunable lives here with a conservative, deliverability-first default.
 export const DEFAULT_SETTINGS = {
   sender: {
     from_name: '', // empty = use the Gmail account's display name
-    first_name: '', // used for {{sender_first_name}} in sign-offs
-    signature: 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co',
+    first_name: '', // used for {{sender_first_name}} where an email mentions the sender by name
+    // Goes straight under the closing "Best," (see email/signature.js), so it starts with a name. The
+    // sender's own name and mobile number are added in Settings, never here: this repository is public.
+    signature: 'HUMAN STUDIOS\nEMAIL. hello@humanstudios.co\nWEB. www.humanstudios.co',
     reply_to: '', // empty = replies come back to the sending mailbox; otherwise an address on the same domain
     // The DKIM selector set up in Google Admin (Gmail → Authenticate email): "google" unless another was chosen.
     dkim_selector: 'google',
@@ -278,7 +284,49 @@ const SETTINGS_MIGRATIONS = [
       }
     },
   },
+  {
+    // Emails end at "Best," and the signature, which starts with the sender's name, goes straight under it.
+    id: '2026-12-signature-under-sign-off',
+    run: () => moveToSignatureLayout(),
+  },
 ];
+
+/**
+ * Saved emails stop ending with the sender's first name ({{sender_first_name}} after "Best,"), since the
+ * signature under them starts with the full name; a signature nobody changed takes the new layout.
+ */
+export async function moveToSignatureLayout() {
+  await query(
+    `UPDATE settings SET value = jsonb_set(value, '{signature}', to_jsonb($1::text)), updated_at = NOW()
+     WHERE key = 'sender' AND value->>'signature' = $2`,
+    [DEFAULT_SETTINGS.sender.signature, OLD_DEFAULT_SIGNATURE],
+  );
+  const saved = [
+    { table: 'outreach_templates', text: 'body', design: 'builder_json' },
+    { table: 'campaign_steps', text: 'body_text', design: 'builder' },
+    { table: 'step_variants', text: 'body_text', design: null },
+  ];
+  for (const t of saved) {
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await query(
+      `SELECT id, ${t.text} AS text${t.design ? `, ${t.design} AS design` : ''} FROM ${t.table}
+       WHERE ${t.text} LIKE '%sender_first_name%'${t.design ? ` OR ${t.design}::text LIKE '%sender_first_name%'` : ''}`,
+    );
+    for (const row of rows) {
+      const text = dropSignoffName(row.text);
+      const design = t.design && row.design ? dropSignoffNameInDesign(row.design) : null;
+      const designChanged = Boolean(design) && JSON.stringify(design) !== JSON.stringify(row.design);
+      if (text === row.text && !designChanged) continue;
+      // eslint-disable-next-line no-await-in-loop
+      await query(
+        designChanged
+          ? `UPDATE ${t.table} SET ${t.text} = $2, ${t.design} = $3 WHERE id = $1`
+          : `UPDATE ${t.table} SET ${t.text} = $2 WHERE id = $1`,
+        designChanged ? [row.id, text, JSON.stringify(design)] : [row.id, text],
+      );
+    }
+  }
+}
 
 export async function migrateSettings() {
   const done = new Set(await getState('settings_migrations', []));

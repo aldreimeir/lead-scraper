@@ -798,6 +798,42 @@ test('settings saved before the 3% bounce limit move to it once', { skip }, asyn
   assert.equal((await getSettings({ fresh: true })).sending.bounce_pause_rate, 0.05);
 });
 
+test('saved emails stop ending with the sender’s first name; an unchanged signature takes the new layout', { skip }, async () => {
+  const { DEFAULT_SETTINGS, moveToSignatureLayout, getSettings, updateSettings } = mods.settings;
+  const { query, one } = mods.db;
+  const OLD = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
+  const tpl = await one(
+    `INSERT INTO outreach_templates (name, subject, body, builder_json) VALUES ('Old sign-off', 'Hi', $1, $2) RETURNING id`,
+    ['Hi {{first_name|there}},\n\nA thought.\n\nBest,\n{{sender_first_name|The Human Studios team}}',
+      JSON.stringify({ rawMode: true, rawBody: 'Hi,\n\nBest,\n{{sender_first_name}}', blocks: [{ type: 'text', content: 'Kind regards,\n{{sender_first_name}}' }] })],
+  );
+  const camp = await one(`INSERT INTO campaigns (name, origin) VALUES ('Old sign-off', 'cadence') RETURNING id`);
+  const step = await one(
+    `INSERT INTO campaign_steps (campaign_id, step_order, body_text) VALUES ($1, 2, $2) RETURNING id`,
+    [camp.id, 'Hi,\n\nFollowing up.\n\n{{sender_first_name|The Human Studios team}}'],
+  );
+  await query(`INSERT INTO step_variants (step_id, label, body_text) VALUES ($1, 'B', $2)`, [step.id, 'Hi,\n\nBest,\n{{sender_first_name}}']);
+  await updateSettings({ sender: { signature: OLD } });
+
+  await moveToSignatureLayout();
+  const t = await one('SELECT body, builder_json FROM outreach_templates WHERE id = $1', [tpl.id]);
+  assert.equal(t.body, 'Hi {{first_name|there}},\n\nA thought.\n\nBest,');
+  assert.equal(t.builder_json.rawBody, 'Hi,\n\nBest,');
+  assert.equal(t.builder_json.blocks[0].content, 'Kind regards,');
+  assert.equal((await one('SELECT body_text FROM campaign_steps WHERE id = $1', [step.id])).body_text, 'Hi,\n\nFollowing up.');
+  assert.equal((await one('SELECT body_text FROM step_variants WHERE step_id = $1', [step.id])).body_text, 'Hi,\n\nBest,');
+  assert.equal((await getSettings({ fresh: true })).sender.signature, DEFAULT_SETTINGS.sender.signature);
+
+  // A signature someone wrote is theirs: left alone.
+  await updateSettings({ sender: { signature: 'ALEX MORGAN\nEMAIL. hello@humanstudios.co\n\nhuman studios' } });
+  await moveToSignatureLayout();
+  assert.equal((await getSettings({ fresh: true })).sender.signature, 'ALEX MORGAN\nEMAIL. hello@humanstudios.co\n\nhuman studios');
+
+  await query('DELETE FROM outreach_templates WHERE id = $1', [tpl.id]);
+  await query('DELETE FROM campaigns WHERE id = $1', [camp.id]);
+  await updateSettings({ sender: { signature: DEFAULT_SETTINGS.sender.signature } });
+});
+
 after(async () => {
   await smtp?.close();
 });

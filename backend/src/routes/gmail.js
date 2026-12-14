@@ -11,6 +11,7 @@ import {
 import { getMailbox, deliver } from '../email/mailbox.js';
 import { refreshDomainAuth, blocklistStatus } from '../email/guards.js';
 import { buildMime, makeMessageId } from '../email/mime.js';
+import { withSignature } from '../email/signature.js';
 import { senderStatus, senderIdentity } from '../email/sender.js';
 import { syncInbox } from '../email/inbox.js';
 import { completePostmasterConnection, syncPostmaster } from '../email/postmaster.js';
@@ -151,16 +152,15 @@ r.post('/gmail/test', async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ message: 'Enter a valid email address.' });
   const settings = await getSettings();
   const sender = senderIdentity(settings, mailbox);
-  const text = [
+  const text = withSignature([
     'Hi,',
     '',
     `This is a test from the Human Studios outreach app. It was sent from ${sender.email} ${mailbox.kind === 'smtp' ? 'through Gmail (app password)' : 'through the Gmail API'}, exactly like outreach emails.`,
     '',
     'If it landed in your Primary inbox, the connection is working. In Gmail, open the message, click the three dots and "Show original" to confirm SPF, DKIM and DMARC all say PASS.',
     '',
-    '-- ',
-    settings.sender.signature || sender.name,
-  ].join('\n');
+    'Best,',
+  ].join('\n'), settings.sender.signature || sender.name);
   try {
     const messageId = makeMessageId(sender.email.split('@')[1]);
     const raw = await buildMime({

@@ -12,6 +12,8 @@ const { lintEmail, identifiesSender, sameWordingWarning } = await import('../src
 const policy = await import('../src/email/policy.js');
 const { classifyIncoming, ownReplyText } = await import('../src/email/classify.js');
 const { renderStep, missingTagsFor, asciiPunctuation } = await import('../src/email/compose.js');
+const { withSignature, dropSignoffName, dropSignoffNameInDesign } = await import('../src/email/signature.js');
+const { TEMPLATES } = await import('../src/email/templates.js');
 const { buildMime } = await import('../src/email/mime.js');
 const sydney = await import('../src/scraper/sydney.js');
 const extract = await import('../src/scraper/crawl/extract.js');
@@ -176,10 +178,11 @@ describe('composing plain-text emails', () => {
   const campaign = { format: 'plain', quote_previous: true };
 
   it('fills merge tags with fallbacks and adds the signature and opt-out', () => {
-    const r = renderStep({ step: { step_order: 1, subject: 'Quick idea for {{company}}', body_text: 'Hi {{first_name|there}},\n\nA thought on {{company}}.\n\n{{sender_first_name|The team}}' }, lead, campaign, settings, sender });
+    const r = renderStep({ step: { step_order: 1, subject: 'Quick idea for {{company}}', body_text: 'Hi {{first_name|there}},\n\nA thought on {{company}}, from {{sender_first_name|the team}}.\n\nBest,' }, lead, campaign, settings, sender });
     assert.equal(r.subject, 'Quick idea for Goldfield & Banks');
-    assert.ok(r.text.startsWith('Hi there,\n\nA thought on Goldfield & Banks.\n\nAlex'));
-    assert.ok(r.text.includes('-- \nHuman Studios'));
+    // The signature starts with a name, so it goes straight under "Best,", with no "-- " line.
+    assert.ok(r.text.startsWith(`Hi there,\n\nA thought on Goldfield & Banks, from Alex.\n\nBest,\n${settings.sender.signature}\n\n`), r.text);
+    assert.ok(!r.text.includes('-- '));
     assert.ok(r.text.trim().endsWith(settings.compliance.opt_out_text));
     assert.equal(r.html, null);
     assert.deepEqual(r.missing, []);
@@ -198,6 +201,44 @@ describe('composing plain-text emails', () => {
   it('reports tags with no value and keeps subjects in plain ASCII', () => {
     assert.deepEqual(missingTagsFor({ subject: 'Hi {{first_name}}', body_text: '{{company}} {{suburb|Sydney}}' }, lead), ['first_name']);
     assert.equal(asciiPunctuation('It’s – “great”…'), 'It\'s - "great"...');
+  });
+});
+
+describe('the signature: straight under “Best,”, starting with the sender’s name', () => {
+  const sig = 'ALEX MORGAN\nTEL. +61 400 000 000\nEMAIL. hello@humanstudios.co\nWEB. www.humanstudios.co\n\nhuman studios';
+
+  it('sits under a closing line, and after a blank line when the email ends any other way', () => {
+    assert.equal(withSignature('Hi there,\n\nA thought.\n\nBest,', sig), `Hi there,\n\nA thought.\n\nBest,\n${sig}`);
+    assert.equal(withSignature('Hi there,\n\nA thought.\n\nKind regards, \n\n', sig), `Hi there,\n\nA thought.\n\nKind regards,\n${sig}`);
+    assert.equal(withSignature('Hi there,\n\nJust bringing this back up.', sig), `Hi there,\n\nJust bringing this back up.\n\n${sig}`);
+    // A long sentence that happens to end with a comma isn't a sign-off.
+    assert.equal(withSignature('Hi there,\n\nI wanted to share a few ideas from our chat,', sig), `Hi there,\n\nI wanted to share a few ideas from our chat,\n\n${sig}`);
+    assert.equal(withSignature('Hi there,\n\nBest,', '  '), 'Hi there,\n\nBest,');
+  });
+
+  it('drops a last line that only holds the sender’s first name, and nothing else', () => {
+    assert.equal(dropSignoffName('Hi,\n\nA thought.\n\nBest,\n{{sender_first_name|The Human Studios team}}'), 'Hi,\n\nA thought.\n\nBest,');
+    assert.equal(dropSignoffName('Hi,\n\nFollowing up.\n\n{{ sender_first_name }}\n'), 'Hi,\n\nFollowing up.');
+    assert.equal(dropSignoffName("Hi, I'm {{sender_first_name}}.\n\nBest,"), "Hi, I'm {{sender_first_name}}.\n\nBest,");
+    assert.equal(dropSignoffName('Best,\nAlex'), 'Best,\nAlex');
+    const design = dropSignoffNameInDesign({
+      rawBody: 'Hi\n\nBest,\n{{sender_first_name}}',
+      blocks: [{ type: 'text', content: 'Best,\n{{sender_first_name|Alex}}' }, { type: 'button', content: 'See our work' }],
+      followUp: { enabled: true, body: 'Hi\n\n{{sender_first_name}}' },
+    });
+    assert.equal(design.rawBody, 'Hi\n\nBest,');
+    assert.equal(design.blocks[0].content, 'Best,');
+    assert.equal(design.blocks[1].content, 'See our work');
+    assert.equal(design.followUp.body, 'Hi');
+  });
+
+  it('starter emails end at the sign-off; the default signature names Human Studios and holds no phone number', () => {
+    for (const t of TEMPLATES) {
+      for (const st of t.steps) assert.ok(!/sender_first_name/.test(st.body_text), `${t.key}: ${st.body_text.slice(-50)}`);
+    }
+    assert.match(DEFAULT_SETTINGS.sender.signature, /human\s*studios/i);
+    // The repository is public: the sender's own name and mobile number live in Settings, not in the code.
+    assert.ok(!/\+61|\b04\d{2}\b|\d{3} \d{3} \d{3}/.test(DEFAULT_SETTINGS.sender.signature));
   });
 });
 
@@ -532,7 +573,9 @@ describe('RawLeads-style builder emails, made safe to send', () => {
     assert.ok(out.html.includes('href="https://outreach.example.test/u/tok"'));
     assert.ok(!/rawleads/i.test(out.html));
     assert.match(out.text, /See our work: https:\/\/humanstudios\.co\/work/);
-    assert.match(out.text, /-- \nAlex\nHuman Studios/);
+    assert.match(out.text, /See our work: https:\/\/humanstudios\.co\/work/);
+    assert.match(out.text, /· Sydney\n\nAlex\nHuman Studios\n\nNot for you/);
+    assert.ok(!out.text.includes('-- '));
     assert.match(out.text, /Not for you\? Reply "unsubscribe"\.$/);
   });
   it('reports merge tags with no value, including tags inside blocks', () => {
