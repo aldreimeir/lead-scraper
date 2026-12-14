@@ -1,0 +1,16 @@
+{
+  "client_id": "https://cdn.jsdelivr.net/gh/aldreimeir/lead-scraper@main/oauth/shopify-mcp-client.json",
+  "client_name": "Claude Code (Human Studios website)",
+  "redirect_uris": [
+    "http://127.0.0.1:47823/callback",
+    "http://localhost:47823/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none"
+}
