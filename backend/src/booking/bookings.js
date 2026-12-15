@@ -9,7 +9,8 @@ import { randomId } from '../crypto.js';
 import { getSettings, validTimeZone } from '../settings.js';
 import { domainAcceptsMail } from '../email/verify.js';
 import { rootDomain } from '../scraper/filters.js';
-import { candidateSlots, freeSlots, withoutInterval } from './slots.js';
+import { bookingRange, candidateSlots, freeSlots, withoutInterval } from './slots.js';
+import { zonedParts } from '../email/policy.js';
 import {
   calendarConnection, freeBusy, insertEvent, patchEvent, deleteEvent, getEvent, meetUrlOf, noteCalendarResult,
 } from './calendar.js';
@@ -83,11 +84,20 @@ const BUSY_STALE_MS = 10 * 60 * 1000; // up to this old, it's used while a newer
 let busyCache = null; // { at, from, to, others, busy, unreadable }
 let busyGeneration = 0; // moves on when the answer is dropped, so one asked for before then isn't kept
 let busyRefresh = null;
+// Google answers a busy-times question about at most 90 days, so a longer stretch is asked about in parts.
+const GOOGLE_SPAN_MS = 85 * 86400000;
+
+async function busyBetween(from, to, others) {
+  const parts = [];
+  for (let s = from; s < to; s += GOOGLE_SPAN_MS) parts.push([s, Math.min(to, s + GOOGLE_SPAN_MS)]);
+  const answers = await Promise.all(parts.map(([timeMin, timeMax]) => freeBusy({ timeMin, timeMax, others })));
+  return { busy: answers.flatMap((x) => x.busy), unreadable: [...new Set(answers.flatMap((x) => x.unreadable))] };
+}
 
 async function askGoogle(from, to, others, b, { keep = true } = {}) {
   const generation = busyGeneration;
   try {
-    const { busy, unreadable } = await freeBusy({ timeMin: from, timeMax: to, others: b.busy_calendars || [] });
+    const { busy, unreadable } = await busyBetween(from, to, b.busy_calendars || []);
     if (keep && generation === busyGeneration) busyCache = { at: Date.now(), from, to, others, busy, unreadable };
     noteCalendarResult(null).catch(() => {});
     return busy;
@@ -151,14 +161,15 @@ function pageDetails(settings) {
 }
 
 /**
- * The times that can be booked now, for the booking page: { open, reason?, ...details, slots: [ISO] }.
- * `exclude` is a booking being moved: its own time doesn't count as busy. `refresh` asks Google afresh
- * (keepTimesReady does, so that visitors don't have to).
+ * The times that can be booked now, for the booking page: { open, reason?, ...details, until, slots: [ISO] },
+ * `until` being the last date that can be booked (the calendar goes up to its month). `exclude` is a booking
+ * being moved: its own time doesn't count as busy. `refresh` asks Google afresh (keepTimesReady does, so that
+ * visitors don't have to).
  */
 export async function availability({ now = new Date(), exclude = null, refresh = false } = {}) {
   const settings = await getSettings();
   const b = settings.booking;
-  const details = pageDetails(settings);
+  const details = { ...pageDetails(settings), until: bookingRange(b, now).until };
   if (!b.enabled) return { ...details, open: false, reason: 'closed', slots: [] };
   const conn = await calendarConnection();
   if (!conn.connected) return { ...details, open: false, reason: 'not_connected', slots: [] };
@@ -175,8 +186,14 @@ export async function availability({ now = new Date(), exclude = null, refresh =
   }
   if (exclude) busy = withoutInterval(busy, exclude.start_at, exclude.end_at);
   const bookings = await confirmedBetween({ query }, from, to, exclude?.id || 0);
-  const free = freeSlots(candidates, { busy, bookings, buffer_minutes: b.buffer_minutes, max_per_day: b.max_per_day, timezone: b.timezone });
+  const free = freeSlots(candidates, { busy, bookings, buffer_minutes: b.buffer_minutes });
   return { ...details, open: true, slots: free.map((s) => s.start.toISOString()) };
+}
+
+/** The time starting at `start`, if it's one people can book (on its date, under the booking hours, not past). */
+function bookableSlot(b, start, now) {
+  const day = zonedParts(start, b.timezone || 'Australia/Sydney').dateKey;
+  return candidateSlots(b, now, { day }).find((c) => c.start.getTime() === start.getTime()) || null;
 }
 
 /** Is [start, end) free right now, asking Google afresh? (Called with the booking lock held.) */
@@ -186,9 +203,8 @@ async function stillFree(db, slot, b, exclude = null) {
   const to = slot.end.getTime() + pad;
   let busy = await busyTimes(from, to, b, { fresh: true, keep: false });
   if (exclude) busy = withoutInterval(busy, exclude.start_at, exclude.end_at);
-  const dayFrom = slot.start.getTime() - 36 * 3600000; // enough either side to count the local day's calls
-  const bookings = await confirmedBetween(db, Math.min(from, dayFrom), Math.max(to, slot.end.getTime() + 36 * 3600000), exclude?.id || 0);
-  return freeSlots([slot], { busy, bookings, buffer_minutes: b.buffer_minutes, max_per_day: b.max_per_day, timezone: b.timezone }).length === 1;
+  const bookings = await confirmedBetween(db, from, to, exclude?.id || 0);
+  return freeSlots([slot], { busy, bookings, buffer_minutes: b.buffer_minutes }).length === 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +337,7 @@ export async function createBooking(input, { now = new Date(), source = null } =
   const data = cleanBookingInput(input, b);
   if (!b.enabled) throw new BookingError(`Bookings are closed right now. Email ${config.sender.expectedEmail} instead.`, 503, 'closed');
   if (!(await calendarConnection()).connected) throw new BookingError(`Bookings are closed right now. Email ${config.sender.expectedEmail} instead.`, 503, 'not_connected');
-  const slot = candidateSlots(b, now).find((c) => c.start.getTime() === data.start.getTime());
+  const slot = bookableSlot(b, data.start, now);
   if (!slot) throw new BookingError('That time can’t be booked any more. Pick another time.', 409, 'slot_gone');
   const mx = await domainAcceptsMail(data.email.split('@')[1]);
   if (mx.ok === false) throw new BookingError('That email address can’t receive email. Check it and try again.', 400, 'email');
@@ -380,7 +396,7 @@ export async function rescheduleBooking(booking, startInput, { now = new Date() 
   if (new Date(booking.start_at).getTime() <= now.getTime()) throw new BookingError('This call has already started.', 409, 'past');
   const start = new Date(String(startInput || ''));
   if (Number.isNaN(start.getTime())) throw new BookingError('Pick a time.', 400, 'start');
-  const slot = candidateSlots(b, now).find((c) => c.start.getTime() === start.getTime());
+  const slot = bookableSlot(b, start, now);
   if (!slot) throw new BookingError('That time can’t be booked any more. Pick another time.', 409, 'slot_gone');
   try {
     const row = await tx(async (db) => {
@@ -449,7 +465,7 @@ async function doSync() {
   if (!conn.connected) return { checked: 0, changed: 0 };
   const { rows } = await query(
     `SELECT * FROM bookings WHERE status = 'confirmed' AND calendar_event_id IS NOT NULL
-       AND end_at > NOW() - INTERVAL '1 day' AND start_at < NOW() + INTERVAL '120 days'
+       AND end_at > NOW() - INTERVAL '1 day' AND start_at < NOW() + INTERVAL '400 days'
      ORDER BY start_at LIMIT 200`,
   );
   let changed = 0;

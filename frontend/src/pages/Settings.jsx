@@ -644,16 +644,8 @@ function BookingSettings({ settings, onSaved }) {
             </div>
           </Card>
 
-          <Card title="When people can book" subtitle="Times are offered only when your calendar is free. Sydney time, like your sending hours." footer={footer}>
+          <Card title="When people can book" subtitle="Every day is open, up to a year ahead, except days that have passed, NSW public holidays and days with no time left (all booked, or busy in your calendar). Sydney time, like your sending hours." footer={footer}>
             <div className="space-y-5">
-              <div>
-                <div className="flabel">Days</div>
-                <div className="pill-group">
-                  {DAYS.map((d, i) => (
-                    <Chip key={d} active={form.days.includes(i)} onClick={() => set({ days: form.days.includes(i) ? form.days.filter((x) => x !== i) : [...form.days, i].sort() })}>{d}</Chip>
-                  ))}
-                </div>
-              </div>
               <div className="grid gap-4 sm:grid-cols-3">
                 <Field label="First call at"><Input type="time" value={form.start_time} onChange={(e) => set({ start_time: e.target.value })} /></Field>
                 <Field label="Calls end by"><Input type="time" value={form.end_time} onChange={(e) => set({ end_time: e.target.value })} /></Field>
@@ -664,12 +656,9 @@ function BookingSettings({ settings, onSaved }) {
                 </Field>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Notice needed (hours)" hint="No calls sooner than this."><Input type="number" min="0" max="336" value={form.min_notice_hours} onChange={(e) => set({ min_notice_hours: Number(e.target.value) })} /></Field>
-                <Field label="Book up to (days ahead)"><Input type="number" min="1" max="60" value={form.max_days_ahead} onChange={(e) => set({ max_days_ahead: Number(e.target.value) })} /></Field>
                 <Field label="Gap around other meetings (minutes)" hint="Keeps a break before and after anything in your calendar."><Input type="number" min="0" max="120" value={form.buffer_minutes} onChange={(e) => set({ buffer_minutes: Number(e.target.value) })} /></Field>
-                <Field label="Most calls in a day" hint="0 means no limit."><Input type="number" min="0" max="20" value={form.max_per_day} onChange={(e) => set({ max_per_day: Number(e.target.value) })} /></Field>
               </div>
-              <Toggle checked={form.skip_public_holidays} onChange={(v) => set({ skip_public_holidays: v })} label="No calls on NSW public holidays" />
+              <p className="fhint">To keep a day free of calls, put an event on it in Google Calendar and set it to Busy (all-day events are Free unless you change them).</p>
               <Field label="Other calendars to keep free" hint="Their busy times block bookings too: one email address per line. They must be shared with the connected account (free/busy is enough).">
                 <Textarea rows={2} value={busyText} placeholder="name@humanstudios.co" onChange={(e) => setBusyCalendars(e.target.value)} />
               </Field>

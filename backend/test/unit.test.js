@@ -1677,46 +1677,92 @@ const bookingsMod = await import('../src/booking/bookings.js');
 const { bookingOriginAllowed } = await import('../src/routes/booking.js');
 
 describe('booking page: free times', () => {
-  const hours = { ...DEFAULT_SETTINGS.booking }; // Mon-Fri 9am-4pm Sydney, 30 minutes, 12 hours' notice, 21 days
+  const hours = { ...DEFAULT_SETTINGS.booking }; // 9am-4pm Sydney, a 30-minute call every half hour
   const sydney = (d) => policy.zonedParts(d, 'Australia/Sydney');
+  const hhmm = (d) => `${sydney(d).hour}:${String(sydney(d).minute).padStart(2, '0')}`;
+  const HOLIDAYS_2027 = ['2027-01-01', '2027-01-26', '2027-03-26', '2027-03-27', '2027-03-28', '2027-03-29', '2027-04-25', '2027-06-14',
+    '2027-10-04', '2027-12-25', '2027-12-26', '2027-12-27', '2027-12-28'];
 
-  it('offers half-hour starts in Sydney business hours, from the notice on, skipping NSW public holidays', () => {
+  it('opens every date up to the end of the month a year ahead, weekends too, except NSW public holidays', () => {
     const now = new Date('2026-12-14T00:00:00Z'); // Monday 11am in Sydney
     const slots = slotsMod.candidateSlots(hours, now);
-    // The first is Tuesday 9am: Monday's times are inside the 12 hours' notice.
-    assert.equal(slots[0].start.toISOString(), '2026-12-14T22:00:00.000Z');
-    assert.equal(slots[0].dateKey, '2026-12-15');
+    // Today, from the next time that hasn't started: 11am is starting, so 11:30.
+    assert.equal(slots[0].start.toISOString(), '2026-12-14T00:30:00.000Z');
+    assert.equal(slots[0].dateKey, '2026-12-14');
     const days = [...new Set(slots.map((s) => s.dateKey))];
-    // Christmas Day (Fri), the extra Boxing Day holiday (Mon 28th) and New Year's Day are left out.
-    assert.deepEqual(days, ['2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24',
-      '2026-12-29', '2026-12-30', '2026-12-31']);
-    assert.equal(slots.length, days.length * 14, 'fourteen half-hours a day: 9am to the 3:30pm start that ends at 4pm');
+    // Christmas Day, Boxing Day (a Saturday) and its extra day (Monday 28th) and New Year's Day are closed.
+    assert.deepEqual(days.filter((k) => k < '2027-01-04'), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19',
+      '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-27', '2026-12-29', '2026-12-30', '2026-12-31',
+      '2027-01-02', '2027-01-03']);
+    for (const k of HOLIDAYS_2027) assert.ok(!days.includes(k), k);
+    assert.equal(days.at(-1), '2027-12-31', 'up to the end of the month a year ahead');
+    assert.equal(days.length, 383 - 3 - HOLIDAYS_2027.length, 'every date from 14 December 2026 to 31 December 2027 but the holidays');
+    assert.deepEqual([slotsMod.bookingRange(hours, now).from, slotsMod.bookingRange(hours, now).until], ['2026-12-14', '2027-12-31']);
+    assert.equal(slots.filter((s) => s.dateKey === '2026-12-19').length, 14, 'fourteen half-hours on a Saturday: 9am to the 3:30pm start that ends at 4pm');
     const last = slots.filter((s) => s.dateKey === '2026-12-15').at(-1);
     assert.deepEqual([sydney(last.start).hour, sydney(last.start).minute, sydney(last.end).hour], [15, 30, 16]);
     assert.ok(slots.every((s) => s.end - s.start === 30 * 60000));
-    assert.equal(slotsMod.candidateSlots({ ...hours, skip_public_holidays: false }, now).filter((s) => s.dateKey === '2026-12-25').length, 14);
+    // On the hour and half hour in Sydney time, inside the hours, all year: across both changes of the clocks.
+    assert.ok(slots.every((s) => sydney(s.start).minute % 30 === 0 && sydney(s.start).hour >= 9 && sydney(s.end).hour * 60 + sydney(s.end).minute <= 16 * 60));
+    assert.ok(slots.every((s, i) => i === 0 || s.start > slots[i - 1].start), 'in order, none twice');
   });
 
-  it('keeps to Sydney time when daylight saving ends', () => {
-    const now = new Date('2027-04-01T00:00:00Z'); // Thursday 11am AEDT; daylight saving ends on Sunday 4 April
-    const slots = slotsMod.candidateSlots({ ...hours, min_notice_hours: 0, max_days_ahead: 5 }, now);
-    const nineAm = slots.filter((s) => sydney(s.start).hour === 9 && sydney(s.start).minute === 0).map((s) => s.start.toISOString());
-    assert.deepEqual(nineAm, ['2027-04-01T22:00:00.000Z', '2027-04-04T23:00:00.000Z'], 'Friday 9am AEDT (UTC+11), Monday 9am AEST (UTC+10)');
+  it('offers today’s times that haven’t started, and none once the day is over', () => {
+    assert.equal(hhmm(slotsMod.candidateSlots(hours, new Date('2026-12-14T03:00:00Z'))[0].start), '14:30', 'at 2pm, 2pm has started');
+    assert.equal(hhmm(slotsMod.candidateSlots(hours, new Date('2026-12-14T03:00:01Z'))[0].start), '14:30');
+    const evening = slotsMod.candidateSlots(hours, new Date('2026-12-14T06:00:00Z')); // Monday 5pm in Sydney
+    assert.deepEqual([evening[0].dateKey, hhmm(evening[0].start)], ['2026-12-15', '9:00'], 'after the last time, the next morning');
   });
 
-  it('takes out busy times with the buffer around them, and full days', () => {
+  it('checks one date at a time (for a booking)', () => {
     const now = new Date('2026-12-14T00:00:00Z');
-    const slots = slotsMod.candidateSlots({ ...hours, max_days_ahead: 3 }, now); // Tuesday 15 and Wednesday 16
+    const day = (key) => slotsMod.candidateSlots(hours, now, { day: key });
+    assert.equal(day('2026-12-14')[0].start.toISOString(), '2026-12-14T00:30:00.000Z');
+    assert.equal(day('2026-12-20').length, 14, 'a Sunday');
+    assert.equal(day('2027-12-31').length, 14, 'the last date');
+    assert.equal(day('2028-01-01').length, 0, 'past the end');
+    assert.equal(day('2026-12-13').length, 0, 'passed');
+    assert.equal(day('2026-12-25').length, 0, 'Christmas Day');
+    assert.equal(day('not a date').length, 0);
+    assert.equal(day('2026-12').length, 0);
+  });
+
+  it('keeps to Sydney time when daylight saving ends and starts', () => {
+    const now = new Date('2027-04-01T00:00:00Z'); // Thursday 11am AEDT; daylight saving ends on Sunday 4 April
+    const slots = slotsMod.candidateSlots(hours, now);
+    const nineAm = (list) => list.filter((s) => hhmm(s.start) === '9:00').map((s) => s.start.toISOString());
+    assert.deepEqual(nineAm(slots).slice(0, 4), ['2027-04-01T22:00:00.000Z', '2027-04-02T22:00:00.000Z', '2027-04-03T23:00:00.000Z', '2027-04-04T23:00:00.000Z'],
+      'Friday and Saturday 9am AEDT (UTC+11), Sunday and Monday 9am AEST (UTC+10)');
+    // Daylight saving starts on Sunday 3 October.
+    assert.deepEqual(nineAm(slots.filter((s) => ['2027-10-02', '2027-10-03'].includes(s.dateKey))), ['2027-10-01T23:00:00.000Z', '2027-10-02T22:00:00.000Z']);
+    // Hours across the change itself: the clocks skip from 2am to 3am, and no time is offered twice.
+    const night = slotsMod.candidateSlots({ ...hours, start_time: '00:00', end_time: '06:00' }, now, { day: '2027-10-03' });
+    assert.deepEqual(night.map((s) => hhmm(s.start)), ['0:00', '0:30', '1:00', '1:30', '3:00', '3:30', '4:00', '4:30', '5:00', '5:30']);
+  });
+
+  it('takes out busy times with the buffer around them; a date is full only when every time is taken', () => {
+    const now = new Date('2026-12-14T00:00:00Z');
+    const slots = slotsMod.candidateSlots(hours, now).filter((s) => s.dateKey <= '2026-12-16');
     const busy = [{ start: '2026-12-14T23:00:00Z', end: '2026-12-14T23:45:00Z' }]; // Tuesday 10am to 10:45am
     let free = slotsMod.freeSlots(slots, { busy });
-    const tuesday = (list) => list.filter((s) => s.dateKey === '2026-12-15').map((s) => `${sydney(s.start).hour}:${String(sydney(s.start).minute).padStart(2, '0')}`);
+    const tuesday = (list) => list.filter((s) => s.dateKey === '2026-12-15').map((s) => hhmm(s.start));
     assert.deepEqual(tuesday(free).slice(0, 4), ['9:00', '9:30', '11:00', '11:30'], '10:00 and 10:30 overlap the busy time');
     free = slotsMod.freeSlots(slots, { busy, buffer_minutes: 15 });
     assert.deepEqual(tuesday(free).slice(0, 3), ['9:00', '11:00', '11:30'], '9:45 to 11:00 kept free: the busy time and 15 minutes either side');
-    const bookings = [{ start: '2026-12-15T00:00:00Z', end: '2026-12-15T00:30:00Z' }, { start: '2026-12-15T03:00:00Z', end: '2026-12-15T03:30:00Z' }];
-    free = slotsMod.freeSlots(slots, { bookings, max_per_day: 2, timezone: 'Australia/Sydney' });
-    assert.equal(tuesday(free).length, 0, 'two calls booked on Tuesday fill it');
-    assert.equal(free.filter((s) => s.dateKey === '2026-12-16').length, 14);
+    // Calls booked here take only their own times: the rest of the date stays open.
+    const bookings = [{ start: '2026-12-14T22:00:00Z', end: '2026-12-14T22:30:00Z' }, { start: '2026-12-15T03:00:00Z', end: '2026-12-15T03:30:00Z' }];
+    free = slotsMod.freeSlots(slots, { bookings });
+    assert.equal(tuesday(free).length, 12, 'two calls booked, twelve times left');
+    assert.ok(!tuesday(free).includes('9:00') && !tuesday(free).includes('14:00'));
+    // Busy from 8am to 4pm, in pieces that overlap and come in no order: Tuesday has nothing left.
+    const allDay = [{ start: '2026-12-15T01:00:00Z', end: '2026-12-15T05:00:00Z' }, { start: '2026-12-14T21:00:00Z', end: '2026-12-15T00:00:00Z' },
+      { start: '2026-12-14T23:30:00Z', end: '2026-12-15T02:00:00Z' }];
+    free = slotsMod.freeSlots(slots, { busy: allDay });
+    assert.equal(tuesday(free).length, 0);
+    assert.equal(free.filter((s) => s.dateKey === '2026-12-16').length, 14, 'Wednesday is open');
+    // Busy from 8am to 3:30pm leaves the last time, 3:30pm to 4pm.
+    free = slotsMod.freeSlots(slots, { busy: [...allDay.slice(1), { start: '2026-12-15T01:00:00Z', end: '2026-12-15T04:30:00Z' }] });
+    assert.deepEqual(tuesday(free), ['15:30']);
   });
 
   it('a call being moved doesn’t stand in its own way', () => {

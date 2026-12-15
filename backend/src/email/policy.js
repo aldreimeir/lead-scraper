@@ -1,11 +1,25 @@
 // When and how fast to send: Sydney business hours, warm-up ramp, daily/hourly caps and
 // natural spacing between emails. Pure functions (time passed in) so they're easy to test.
 
+// Setting up a formatter costs far more than using one, and the booking page works out thousands of
+// times at once, so each time zone's formatters are made once and kept.
+const formatters = new Map();
+function formatter(kind, timeZone, make) {
+  const key = `${kind} ${timeZone}`;
+  let f = formatters.get(key);
+  if (!f) {
+    if (formatters.size > 100) formatters.clear();
+    f = make();
+    formatters.set(key, f);
+  }
+  return f;
+}
+
 export function zonedParts(date, timeZone) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-AU', {
+  const parts = Object.fromEntries(formatter('parts', timeZone, () => new Intl.DateTimeFormat('en-AU', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
     weekday: 'short', hour12: false,
-  }).formatToParts(date).map((p) => [p.type, p.value]));
+  })).formatToParts(date).map((p) => [p.type, p.value]));
   const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday);
   const hour = Number(parts.hour) % 24;
   return {
@@ -15,8 +29,8 @@ export function zonedParts(date, timeZone) {
 }
 
 function offsetMinutes(date, timeZone) {
-  const name = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' }).formatToParts(date)
-    .find((p) => p.type === 'timeZoneName')?.value || 'GMT';
+  const name = formatter('offset', timeZone, () => new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' }))
+    .formatToParts(date).find((p) => p.type === 'timeZoneName')?.value || 'GMT';
   const m = /GMT([+-])(\d{2}):?(\d{2})?/.exec(name);
   if (!m) return 0;
   return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0));

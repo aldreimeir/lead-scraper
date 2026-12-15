@@ -119,6 +119,10 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
         const q = call.body;
         const lo = new Date(q.timeMin).getTime();
         const hi = new Date(q.timeMax).getTime();
+        // Like Google: at most 90 days in one question.
+        if (hi - lo > 90 * 86400000) {
+          return json(res, 400, { error: { code: 400, message: 'The requested time range is too long.', errors: [{ domain: 'calendar', reason: 'timeRangeTooLong' }] } });
+        }
         const inRange = (x) => new Date(x.end).getTime() > lo && new Date(x.start).getTime() < hi;
         const events = [...c.events.values()].filter((e) => e.status !== 'cancelled')
           .map((e) => ({ start: e.start.dateTime, end: e.end.dateTime }));

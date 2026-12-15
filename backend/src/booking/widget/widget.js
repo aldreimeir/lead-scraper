@@ -247,14 +247,30 @@
     });
   };
 
-  /** The free times grouped by date in the time zone shown. */
+  /**
+   * The free times grouped by date in the time zone shown: worked out once for each answer and time zone.
+   * A year of times is thousands, so a time's date is only looked up afresh once it could be another date:
+   * the dates change at midnight, and the 3 hours either side allow for the clocks changing on the way.
+   */
   Booking.prototype.days = function () {
     var s = this.state;
+    if (this.grouped && this.grouped.data === s.data && this.grouped.tz === s.tz) return this.grouped.days;
     var out = {};
+    var key = null;
+    var from = Infinity;
+    var until = -Infinity;
     ((s.data && s.data.slots) || []).forEach(function (iso) {
-      var k = dayKey(new Date(iso), s.tz);
-      (out[k] = out[k] || []).push(iso);
+      var t = Date.parse(iso);
+      if (!(t >= from && t < until)) {
+        var p = partsOf(new Date(t), s.tz);
+        var into = Number(p.hour) * 60 + Number(p.minute); // minutes since that date's midnight
+        key = p.year + '-' + p.month + '-' + p.day;
+        from = t - (into - 180) * 60000;
+        until = t + (1440 - into - 180) * 60000;
+      }
+      (out[key] = out[key] || []).push(iso);
     });
+    this.grouped = { data: s.data, tz: s.tz, days: out };
     return out;
   };
 
@@ -332,7 +348,8 @@
     var y = s.month.y;
     var m = s.month.m;
     var t = today.split('-').map(Number);
-    var last = (keys[keys.length - 1] || today).split('-').map(Number);
+    // The calendar goes up to the month of the last date that can be booked.
+    var last = [(s.data && s.data.until) || '', keys[keys.length - 1] || '', today].sort().pop().split('-').map(Number);
     var canPrev = y * 12 + m > t[0] * 12 + t[1];
     var canNext = y * 12 + m < last[0] * 12 + last[1];
     var firstDow = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7; // Monday first
@@ -357,7 +374,7 @@
     var s = this.state;
     var days = this.days();
     if (!Object.keys(days).length) {
-      return '<div class="hsb__empty"><p class="hsb__when">no times are free in the next few weeks.</p><p class="hsb__text">email '
+      return '<div class="hsb__empty"><p class="hsb__when">no times are free right now.</p><p class="hsb__text">email '
         + mailLink(this.email()) + ' and we’ll find a time that suits you.</p></div>';
     }
     var list = (s.day && days[s.day]) || [];

@@ -41,6 +41,8 @@ export function calendarAuthUrl({ clientId, redirectUri, state }) {
 }
 
 let memToken = null; // { token, expiresAt }
+let pendingToken = null; // a new token on its way: calls made at the same moment share it
+let tokenGeneration = 0; // moves on when the account changes, so a token asked for before then isn't kept
 
 const granted = (tokens) => new Set(String(tokens.scope || '').split(/\s+/).filter(Boolean));
 
@@ -56,6 +58,8 @@ export async function completeCalendarConnection(tokens) {
     connected_at: new Date().toISOString(),
   };
   await setState(ACCOUNT_KEY, account);
+  tokenGeneration += 1;
+  pendingToken = null;
   memToken = tokens.access_token ? { token: tokens.access_token, expiresAt: Date.now() + ((Number(tokens.expires_in) || 3600) - 60) * 1000 } : null;
   const settings = await getSettings({ fresh: true });
   const check = await checkCalendar({ others: settings.booking.busy_calendars });
@@ -68,6 +72,8 @@ export async function disconnectCalendar() {
   if (refresh) {
     await fetch(`${config.google.revokeUrl}?token=${encodeURIComponent(refresh)}`, { method: 'POST', signal: AbortSignal.timeout(10000) }).catch(() => {});
   }
+  tokenGeneration += 1;
+  pendingToken = null;
   memToken = null;
   await setState(ACCOUNT_KEY, null);
   await setState(CHECK_KEY, null);
@@ -84,8 +90,16 @@ export async function calendarConnection() {
   };
 }
 
-async function accessToken() {
-  if (memToken && memToken.expiresAt > Date.now()) return memToken.token;
+function accessToken() {
+  if (memToken && memToken.expiresAt > Date.now()) return Promise.resolve(memToken.token);
+  if (!pendingToken) {
+    const request = newAccessToken(tokenGeneration).finally(() => { if (pendingToken === request) pendingToken = null; });
+    pendingToken = request;
+  }
+  return pendingToken;
+}
+
+async function newAccessToken(generation) {
   const account = await getState(ACCOUNT_KEY);
   const refresh = account?.refresh_token_enc ? decrypt(account.refresh_token_enc) : null;
   if (!refresh) throw new CalendarError('Google Calendar isn’t connected.', { kind: 'not_connected' });
@@ -95,7 +109,7 @@ async function accessToken() {
     const json = await tokenRequest({
       client_id: client.clientId, client_secret: client.clientSecret, refresh_token: refresh, grant_type: 'refresh_token',
     });
-    memToken = { token: json.access_token, expiresAt: Date.now() + ((Number(json.expires_in) || 3600) - 60) * 1000 };
+    if (generation === tokenGeneration) memToken = { token: json.access_token, expiresAt: Date.now() + ((Number(json.expires_in) || 3600) - 60) * 1000 };
     return json.access_token;
   } catch (err) {
     if (err.reconnect) throw new CalendarError('Google stopped the app’s access to the calendar (the permission was removed or ran out). Connect it again in Settings → Booking.', { kind: 'reconnect' });

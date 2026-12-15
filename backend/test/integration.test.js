@@ -1829,21 +1829,32 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   const stored = await db.one(`SELECT value FROM settings WHERE key = 'state:calendar_account'`);
   assert.ok(!JSON.stringify(stored.value).includes('rt-cal'), 'the lasting permission is stored encrypted');
 
-  // Booking hours: bad ones are refused. For this test, every day 9am to 5pm with no notice, so it
-  // doesn't depend on when it runs.
+  // Booking hours: bad ones are refused. 9am to 5pm for this test. The old limits (weekdays, notice,
+  // days ahead, calls a day, the holiday switch) are gone: every date is open but past ones, holidays and
+  // full ones, so whatever is sent for them is dropped.
   for (const bad of [{ end_time: '09:15' }, { locations: [] }, { locations: ['in_person'] }, { busy_calendars: 'not a calendar' }, { timezone: 'Mars/Base' }]) {
     assert.equal((await api('PUT', '/api/settings', { booking: bad })).status, 400, JSON.stringify(bad));
   }
-  r = await api('PUT', '/api/settings', { booking: { days: [0, 1, 2, 3, 4, 5, 6], start_time: '09:00', end_time: '17:00', min_notice_hours: 0, max_days_ahead: 14, skip_public_holidays: false, title: 'Initial consultation <b>' } });
+  r = await api('PUT', '/api/settings', { booking: { start_time: '09:00', end_time: '17:00', title: 'Initial consultation <b>', days: [1], min_notice_hours: 48, max_days_ahead: 3, max_per_day: 1, skip_public_holidays: false } });
   assert.equal(r.status, 200);
   assert.equal(r.data.settings.booking.title, 'Initial consultation b');
+  for (const k of ['days', 'min_notice_hours', 'max_days_ahead', 'max_per_day', 'skip_public_holidays']) assert.ok(!(k in r.data.settings.booking), k);
 
   r = await api('GET', '/api/public/booking', null, { headers: site });
   assert.equal(r.data.open, true);
   assert.equal(r.data.duration, 30);
   assert.deepEqual(r.data.locations.map((l) => [l.key, l.label]), [['meet', 'Video call'], ['phone', 'Phone call']]);
+  // Every date up to the end of the month a year ahead, weekends too, from the next time that hasn't started.
+  const sydneyDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(t));
+  const [ty, tm] = sydneyDay(Date.now()).split('-').map(Number);
+  assert.equal(r.data.until, new Date(Date.UTC(ty, tm + 12, 0)).toISOString().slice(0, 10));
+  assert.equal(sydneyDay(r.data.slots.at(-1)).slice(0, 7), r.data.until.slice(0, 7), 'times right up to that month');
+  assert.ok(Date.parse(r.data.slots[0]) > Date.now() && Date.parse(r.data.slots[0]) < Date.now() + 7 * 86400000, 'no notice needed');
+  const weekdays = new Set(r.data.slots.slice(0, 200).map((x) => new Date(x).toLocaleDateString('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short' })));
+  assert.ok(weekdays.has('Sat') && weekdays.has('Sun'), [...weekdays].join(' '));
+  assert.ok(!r.data.slots.some((x) => sydneyDay(x).endsWith('-12-25')), 'Christmas Day is a public holiday');
+  assert.ok(r.data.slots.length > 4000, `${r.data.slots.length} free times`);
   const later = r.data.slots.filter((x) => Date.parse(x) > Date.now() + 2 * 86400000);
-  assert.ok(later.length > 100, `${later.length} free times`);
   // Something already on the calendar takes its time out.
   const busyStart = later[5];
   mock.state.calendar.busy = [{ start: busyStart, end: new Date(Date.parse(busyStart) + 30 * 60000).toISOString() }];
@@ -1852,13 +1863,20 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.ok(!r.data.slots.includes(busyStart));
   assert.ok(r.data.slots.includes(later[6]));
 
-  // The times are kept ready (every minute), so a visitor never waits for Google.
-  const asks = () => mock.state.calendar.calls.filter((x) => x.path === 'freeBusy').length;
-  const asked = asks();
+  // The times are kept ready (every minute), so a visitor never waits for Google. A year is asked about in
+  // parts: Google answers about 90 days at a time at most (the stand-in refuses more, like Google).
+  const busyCalls = () => mock.state.calendar.calls.filter((x) => x.path === 'freeBusy');
+  const asks = () => busyCalls().length;
+  let asked = asks();
   assert.equal((await bookings.keepTimesReady()).open, true);
-  assert.equal(asks(), asked + 1, 'getting the times ready asks Google afresh');
+  const parts = asks() - asked;
+  assert.ok(parts >= 5, `${parts} parts`);
+  const spans = busyCalls().slice(-parts).map((c) => [Date.parse(c.body.timeMin), Date.parse(c.body.timeMax)]);
+  assert.ok(spans.every(([lo, hi]) => hi - lo <= 90 * 86400000));
+  assert.ok(spans.every(([lo], i) => i === 0 || lo === spans[i - 1][1]), 'the parts follow on from each other');
+  asked = asks();
   r = await api('GET', '/api/public/booking', null, { headers: site });
-  assert.equal(asks(), asked + 1, 'a visitor gets the times kept ready');
+  assert.equal(asks(), asked, 'a visitor gets the times kept ready');
   assert.ok(!r.data.slots.includes(busyStart));
   // An older answer is shown at once while a newer one comes: here the busy time was removed in Google Calendar.
   const busyThen = mock.state.calendar.busy;
@@ -1871,13 +1889,13 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
     r = await api('GET', '/api/public/booking', null, { headers: site });
   }
   assert.ok(r.data.slots.includes(busyStart), 'the newer answer comes in the background');
-  assert.equal(asks(), asked + 2);
+  assert.equal(asks(), asked + parts);
   // Ten minutes old is too old to show: the visitor waits for Google.
   mock.state.calendar.busy = busyThen;
   bookings.ageBusyTimes(11 * 60 * 1000);
   r = await api('GET', '/api/public/booking', null, { headers: site });
   assert.ok(!r.data.slots.includes(busyStart));
-  assert.equal(asks(), asked + 3);
+  assert.equal(asks(), asked + 2 * parts);
 
   // A lead that was emailed, with a follow-up still to come.
   for (const d of ['booktest.com.au', 'other.example', 'gmail.com']) {
