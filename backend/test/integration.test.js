@@ -1782,7 +1782,8 @@ test('importing an Apollo export fills in leads you already have instead of skip
   });
   await mods.db.query("UPDATE leads SET status = 'contacted', last_contacted_at = NOW() WHERE id = $1", [contacted]);
   const named = await insertLead(mods.db, {
-    company: 'Imptest Named', domain: 'imptest-named.com.au', email: 'chloe@imptest-named.com.au', email_role: 'personal', first_name: 'Chloe', source: 'overture',
+    company: 'Imptest Named', domain: 'imptest-named.com.au', email: 'chloe@imptest-named.com.au', email_role: 'personal', first_name: 'Chloe',
+    contact_name: 'Chloe', source: 'overture', // the name the finder guessed from the address
   });
   const variant = await insertLead(mods.db, { company: 'Imptest Variant', domain: 'imptest-variant.com.au', source: 'overture' });
   await addSuppression({ email: 'jack@imptest-optout.com.au', reason: 'unsubscribed', source: 'test' });

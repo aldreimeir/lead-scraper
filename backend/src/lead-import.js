@@ -250,9 +250,11 @@ async function mergeInto(lead, c, entries, { tag, createdHere, out }) {
       if (['other', 'third_party'].includes(mainRole) && e.role !== mainRole) { set.email_role = e.role; mainRole = e.role; }
       if (e.name && e.role === 'personal') mainIsPerson = true;
       if (e.name && !lead.first_name && c.firstName) set.first_name = c.firstName;
-      // Name them, or add their role to a name found earlier ("Sophie Lee" becomes "Sophie Lee, Founder").
+      // Name them, add their role to a name found earlier ("Sophie Lee" becomes "Sophie Lee, Founder"), or replace a
+      // name only guessed from the address ("Tom" from tom@). A name typed by hand stays.
       const label = e.name ? personLabel(c) : null;
-      if (label && label !== lead.contact_name && (!lead.contact_name || lc(label).startsWith(lc(lead.contact_name)))) set.contact_name = label;
+      if (label && label !== lead.contact_name && (!lead.contact_name || lc(label).startsWith(lc(lead.contact_name))
+        || lead.contact_name === classifyEmail(lead.email).contactName)) set.contact_name = label;
     }
     const have = byEmail.get(e.email);
     if (have) {
