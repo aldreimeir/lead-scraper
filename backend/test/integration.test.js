@@ -1720,3 +1720,167 @@ test('cadences: steps and tasks, A/B versions split evenly, each person’s prog
   assert.deepEqual(r.data.steps.map((s) => s.variants.map((v) => [v.label, v.active])), [[['A', true], ['B', true]], [['A', true]]]);
   assert.equal((await api('DELETE', `/api/cadences/${r.data.cadence.id}`)).status, 200, 'a cadence that never sent can be deleted');
 });
+
+test('importing an Apollo export fills in leads you already have instead of skipping them', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const { addSuppression } = await import('../src/email/suppress.js');
+  const lead = async (id) => (await mods.db.query('SELECT * FROM leads WHERE id = $1', [id])).rows[0];
+  const byDomain = async (domain) => (await mods.db.query('SELECT * FROM leads WHERE domain = $1', [domain])).rows[0];
+  // Leads the finder found earlier (all made up).
+  const hello = await insertLead(mods.db, {
+    company: 'Imptest Hello', domain: 'imptest-hello.com.au', website_url: 'https://imptest-hello.com.au/', vertical: 'fashion',
+    email: 'hello@imptest-hello.com.au', email_role: 'general', email_status: 'mx_ok', source: 'overture',
+    emails: [{ email: 'hello@imptest-hello.com.au', role: 'general', source_url: 'https://imptest-hello.com.au/contact' }],
+  });
+  await mods.db.query("UPDATE leads SET notes = 'Met at the fair', personal_line = 'Loved the show.', tags = '{vip}' WHERE id = $1", [hello]);
+  const contacted = await insertLead(mods.db, {
+    company: 'Imptest Contacted', domain: 'imptest-contacted.com.au', email: 'info@imptest-contacted.com.au', email_role: 'general', source: 'overture',
+  });
+  await mods.db.query("UPDATE leads SET status = 'contacted', last_contacted_at = NOW() WHERE id = $1", [contacted]);
+  const named = await insertLead(mods.db, {
+    company: 'Imptest Named', domain: 'imptest-named.com.au', email: 'chloe@imptest-named.com.au', email_role: 'personal', first_name: 'Chloe', source: 'overture',
+  });
+  const variant = await insertLead(mods.db, { company: 'Imptest Variant', domain: 'imptest-variant.com.au', source: 'overture' });
+  await addSuppression({ email: 'jack@imptest-optout.com.au', reason: 'unsubscribed', source: 'test' });
+
+  const header = ['First Name', 'Last Name', 'Title', 'Company Name', 'Company Name for Emails', 'Email', 'Email Status', 'Corporate Phone',
+    'Person Linkedin Url', 'Website', 'Company Linkedin Url', 'City', 'State', 'Country', 'Company City', 'Company State', 'Company Country',
+    'Industry', 'Email Bounced', 'Apollo Contact Id', 'Apollo Account Id'];
+  const person = (first, last, title, company, email, status, website, extra = {}) => ({
+    'First Name': first, 'Last Name': last, Title: title, 'Company Name': company, 'Company Name for Emails': company, Email: email,
+    'Email Status': status, 'Corporate Phone': '+61 2 9000 0000', 'Person Linkedin Url': `http://www.linkedin.com/in/${first.toLowerCase()}-test`,
+    Website: website, 'Company Linkedin Url': `http://www.linkedin.com/company/${company.toLowerCase().replace(/\s+/g, '-')}`, City: 'Sydney',
+    State: 'New South Wales', Country: 'Australia', 'Company City': 'Sydney', 'Company State': 'New South Wales', 'Company Country': 'Australia',
+    Industry: 'apparel & fashion', 'Email Bounced': 'false', 'Apollo Contact Id': `c-${first}`, 'Apollo Account Id': `a-${company}`, ...extra,
+  });
+  const rows = [
+    person('Ava', 'Stone', 'Founder', 'Imptest Hello', 'ava@imptest-hello.com.au', 'Verified', 'http://www.imptest-hello.com.au'),
+    person('Ben', 'Cole', 'Marketing Manager', 'Imptest Contacted', 'ben@imptest-contacted.com.au', 'Verified', 'http://www.imptest-contacted.com.au'),
+    person('Chloe', 'Park', 'Creative Director', 'Imptest Named', 'chloe@imptest-named.com.au', 'Verified', 'http://www.imptest-named.com.au'),
+    person('Dan', 'Wu', 'Head of Brand', 'Imptest Named', 'dan.wu@imptest-named.com.au', 'Verified', 'http://www.imptest-named.com.au'),
+    // Their website is the .com, the lead the finder made is the .com.au.
+    person('Eve', 'Hart', 'Owner', 'Imptest Variant', 'eve@imptest-variant.com.au', 'Verified', 'http://www.imptest-variant.com'),
+    person('Fay', 'Moss', 'Owner', 'Imptest Atelier', 'fay@imptest-new.com.au', 'Verified', 'http://www.imptest-new.com.au',
+      { 'Company City': 'Paddington', Industry: 'luxury goods & jewelry' }),
+    person('Gus', 'Hale', 'Studio Manager', 'Imptest Atelier', 'gus@imptest-new.com.au', 'Unverified', 'http://www.imptest-new.com.au'),
+    person('Hana', 'Ito', 'Director', 'Imptest Unverified', 'hana@imptest-unverified.com.au', 'Unverified', 'http://www.imptest-unverified.com.au'),
+    person('Ivy', 'Lane', 'Founder', 'Imptest Bounce', 'ivy@imptest-bounce.com.au', 'Verified', 'http://www.imptest-bounce.com.au', { 'Email Bounced': 'true' }),
+    person('Jack', 'Reed', 'Founder', 'Imptest Optout', 'jack@imptest-optout.com.au', 'Verified', 'http://www.imptest-optout.com.au'),
+    person('Kim', 'Ray', 'Founder', 'Imptest Melbourne', 'kim@imptest-melb.com.au', 'Verified', 'http://www.imptest-melb.com.au',
+      { City: 'Melbourne', State: 'Victoria', 'Company City': 'Melbourne', 'Company State': 'Victoria' }),
+    person('Leo', 'Grant', 'Founder', 'Imptest Noreply', 'noreply@imptest-noreply.com.au', 'Verified', 'http://www.imptest-noreply.com.au'),
+  ];
+  const quote = (v) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const csv = (cols, list) => [cols.map(quote).join(','), ...list.map((r) => cols.map((k) => quote(String(r[k] ?? ''))).join(','))].join('\n');
+  const upload = async (text) => {
+    const form = new FormData();
+    form.append('file', new Blob([text], { type: 'text/csv' }), 'apollo-contacts-export.csv');
+    return api('POST', '/api/leads/import', form, { raw: true });
+  };
+  const made = [];
+  try {
+    const first = await upload(csv(header, rows));
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.deepEqual(first.data, {
+      total: 12, added: 5, updated: 4, unchanged: 0, contacts_added: 7, emails_set: 2, unverified: 2, source: 'Apollo',
+      skipped: { 'outside Sydney': 1 },
+      held: { 'bounced or invalid in Apollo': 1, 'unsubscribed or bounced here before': 1, 'no-reply or similar': 1 },
+    });
+
+    // A general inbox that's never been emailed gives way to the named person; notes, personal line and tags stay.
+    const h = await lead(hello);
+    assert.equal(h.email, 'ava@imptest-hello.com.au');
+    assert.equal(h.email_role, 'personal');
+    assert.equal(h.email_status, 'unchecked');
+    assert.equal(h.first_name, 'Ava');
+    assert.equal(h.contact_name, 'Ava Stone, Founder');
+    assert.equal(h.notes, 'Met at the fair');
+    assert.equal(h.personal_line, 'Loved the show.');
+    assert.equal(h.vertical, 'fashion');
+    assert.equal(h.phone, '+61 2 9000 0000');
+    assert.equal(h.linkedin, 'http://www.linkedin.com/company/imptest-hello');
+    assert.deepEqual(h.tags, ['vip', 'apollo']);
+    assert.deepEqual(h.emails.map((e) => e.email), ['hello@imptest-hello.com.au', 'ava@imptest-hello.com.au'], 'hello@ kept as another address');
+    assert.deepEqual(h.emails[1], {
+      email: 'ava@imptest-hello.com.au', role: 'personal', name: 'Ava Stone', title: 'Founder',
+      linkedin: 'http://www.linkedin.com/in/ava-test', source: 'apollo', verified: true,
+    });
+
+    // A lead that's been emailed keeps its address; the person is saved beside it.
+    const c = await lead(contacted);
+    assert.equal(c.email, 'info@imptest-contacted.com.au');
+    assert.equal(c.status, 'contacted');
+    assert.equal(c.first_name, null);
+    assert.deepEqual(c.emails.map((e) => [e.email, e.name, e.title]), [['ben@imptest-contacted.com.au', 'Ben Cole', 'Marketing Manager']]);
+
+    // A lead that already goes to a person keeps them, and learns their surname and role; a colleague is saved too.
+    const n = await lead(named);
+    assert.equal(n.email, 'chloe@imptest-named.com.au');
+    assert.equal(n.first_name, 'Chloe');
+    assert.equal(n.contact_name, 'Chloe Park, Creative Director');
+    assert.deepEqual(n.emails.map((e) => [e.email, e.role, e.name]), [
+      ['chloe@imptest-named.com.au', 'personal', 'Chloe Park'], // the main address's person, kept in the list too
+      ['dan.wu@imptest-named.com.au', 'personal', 'Dan Wu'],
+    ]);
+
+    // Found under the .com.au though the file says .com; a lead with no address gets this one.
+    const v = await lead(variant);
+    assert.equal(v.email, 'eve@imptest-variant.com.au');
+    assert.equal(v.first_name, 'Eve');
+    assert.equal(await byDomain('imptest-variant.com'), undefined, 'no second lead for the .com');
+
+    // New businesses: the verified person is who outreach goes to; an unverified colleague is kept, not emailed.
+    const f = await byDomain('imptest-new.com.au');
+    made.push(f.id);
+    assert.equal(f.company, 'Imptest Atelier');
+    assert.equal(f.email, 'fay@imptest-new.com.au');
+    assert.equal(f.first_name, 'Fay');
+    assert.equal(f.contact_name, 'Fay Moss, Owner');
+    assert.equal(f.suburb, 'Paddington');
+    assert.equal(f.vertical, 'luxury');
+    assert.equal(f.category, 'Luxury goods & jewelry');
+    assert.equal(f.source, 'import');
+    assert.equal(f.city, 'Sydney');
+    assert.deepEqual(f.tags, ['apollo']);
+    assert.deepEqual(f.emails.map((e) => [e.email, e.verified]), [['fay@imptest-new.com.au', true], ['gus@imptest-new.com.au', false]]);
+    const u = await byDomain('imptest-unverified.com.au');
+    made.push(u.id);
+    assert.equal(u.email, null, 'an unverified address is never made the one outreach goes to');
+    assert.equal(u.contact_name, null);
+    assert.deepEqual(u.emails.map((e) => [e.email, e.name, e.verified]), [['hana@imptest-unverified.com.au', 'Hana Ito', false]]);
+    for (const domain of ['imptest-bounce.com.au', 'imptest-optout.com.au', 'imptest-noreply.com.au']) {
+      const l = await byDomain(domain);
+      made.push(l.id);
+      assert.equal(l.email, null, domain);
+      assert.deepEqual(l.emails, [], domain);
+    }
+    assert.equal(await byDomain('imptest-melb.com.au'), undefined, 'not meetable in Sydney');
+
+    // The same file again: nothing new, so nothing changes.
+    const again = await upload(csv(header, rows));
+    assert.deepEqual(again.data, {
+      total: 12, added: 0, updated: 0, unchanged: 11, contacts_added: 0, emails_set: 0, unverified: 0, source: 'Apollo',
+      skipped: { 'outside Sydney': 1 },
+      held: { 'bounced or invalid in Apollo': 1, 'unsubscribed or bounced here before': 1, 'no-reply or similar': 1 },
+    });
+    assert.deepEqual((await lead(hello)).emails, h.emails);
+
+    // A file with the app's own columns merges the same way: the new address is saved on the lead it belongs to.
+    const own = await upload('company,email,website,notes\nImptest Hello,press@imptest-hello.com.au,imptest-hello.com.au,From a list\n');
+    assert.equal(own.data.source, null);
+    assert.equal(own.data.updated, 1);
+    assert.equal(own.data.added, 0);
+    const h2 = await lead(hello);
+    assert.equal(h2.email, 'ava@imptest-hello.com.au', 'a named person isn’t swapped for press@');
+    assert.equal(h2.notes, 'Met at the fair', 'notes are never overwritten');
+    assert.deepEqual(h2.emails.at(-1), { email: 'press@imptest-hello.com.au', role: 'marketing', source: 'import', verified: true });
+
+    // No file: a clear message.
+    const empty = await api('POST', '/api/leads/import', null);
+    assert.equal(empty.status, 400);
+  } finally {
+    await mods.db.query('DELETE FROM leads WHERE id = ANY($1)', [[hello, contacted, named, variant, ...made]]);
+    await mods.db.query("DELETE FROM suppressions WHERE email = 'jack@imptest-optout.com.au'");
+  }
+});

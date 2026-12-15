@@ -10,7 +10,7 @@ import {
   Badge, Button, Checkbox, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, Modal, Progress, Select, StatusBadge, Tabs, useAction, useToast, cx,
 } from '../components/ui.jsx';
 import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconTask, IconUpload, IconUsers } from '../components/Icons.jsx';
-import { hostname, n, ROLE_LABEL, TIER_LABEL } from '../format.js';
+import { hostname, n, plural, ROLE_LABEL, TIER_LABEL } from '../format.js';
 
 const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'email_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
 
@@ -64,36 +64,74 @@ function TagModal({ open, onClose, leadIds, tags, onDone }) {
   );
 }
 
+// What an import did, line by line: new leads, leads it filled in, and why any rows or addresses were left out.
+function ImportResult({ r }) {
+  const list = (o) => Object.entries(o || {}).map(([why, count]) => `${n(count)} ${why}`).join(', ');
+  const done = [
+    r.added > 0 && `${plural(r.added, 'new lead')}`,
+    r.updated > 0 && `${plural(r.updated, 'lead')} you already had, filled in with what was new`,
+    r.contacts_added > 0 && `${plural(r.contacts_added, 'contact')} saved on their leads`,
+    r.emails_set > 0 && `${plural(r.emails_set, 'lead')} now emailed by name instead of a general inbox`,
+    r.unchanged > 0 && `${plural(r.unchanged, 'row')} with nothing new`,
+  ].filter(Boolean);
+  return (
+    <div className="space-y-3 text-[13px]">
+      <p className="cap">{r.source ? `${r.source} export` : 'CSV'} · {plural(r.total, 'row')}</p>
+      {r.added || r.updated
+        ? <ul className="space-y-1.5">{done.map((line) => <li key={line} className="text-cream-100">{line}</li>)}</ul>
+        : <p className="text-cream-100">Nothing new: {r.unchanged ? `${r.unchanged === r.total ? 'every row matches' : `${plural(r.unchanged, 'row')} match`} a lead you already have, with the same details.` : 'no row could be added.'}</p>}
+      {r.unverified > 0 && (
+        <p className="sub">
+          {plural(r.unverified, 'address', 'addresses')} {r.unverified === 1 ? 'isn’t' : 'aren’t'} verified{r.source ? ` in ${r.source}` : ''}. {r.unverified === 1 ? 'It’s' : 'They’re'} saved
+          on the lead but only emailed if you pick {r.unverified === 1 ? 'it' : 'one'} in the lead’s panel, because guessed addresses bounce.
+        </p>
+      )}
+      {Object.keys(r.skipped || {}).length > 0 && <p className="sub">Rows skipped: {list(r.skipped)}.</p>}
+      {Object.keys(r.held || {}).length > 0 && <p className="sub">Addresses left out: {list(r.held)}.</p>}
+    </div>
+  );
+}
+
 function ImportModal({ open, onClose, onDone }) {
   const [file, setFile] = useState(null);
+  const [result, setResult] = useState(null);
   const [busy, run] = useAction();
-  const toast = useToast();
+  const reset = () => { setFile(null); setResult(null); };
+  const close = () => { reset(); onClose(); };
   const upload = () => run('import', async () => {
     const form = new FormData();
     form.append('file', file);
-    const r = await api('/leads/import', { method: 'POST', form });
-    const skipped = Object.entries(r.skipped || {}).map(([why, count]) => `${count} ${why}`).join(', ');
-    toast(`Imported ${r.added} of ${r.total} rows.${skipped ? ` Skipped: ${skipped}.` : ''}`);
+    setResult(await api('/leads/import', { method: 'POST', form }));
     onDone();
-    onClose();
   });
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={close}
       title="Import leads from CSV"
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!file} loading={busy === 'import'} onClick={upload}>Import</Button></>}
+      footer={result
+        ? <><Button onClick={reset}>Import another</Button><Button variant="primary" onClick={close}>Done</Button></>
+        : <><Button onClick={close}>Cancel</Button><Button variant="primary" disabled={!file} loading={busy === 'import'} onClick={upload}>Import</Button></>}
     >
-      <p className="sub mb-4">
-        Columns are matched by name: <span className="kbd">company</span> <span className="kbd">email</span> <span className="kbd">website</span> <span className="kbd">first_name</span>{' '}
-        <span className="kbd">suburb</span> <span className="kbd">vertical</span> <span className="kbd">instagram</span> <span className="kbd">notes</span>. Duplicates (same website) are skipped.
-      </p>
-      <label className="copy-field cursor-pointer !py-2">
-        <span className="kbtn pointer-events-none">Choose file</span>
-        <span className="min-w-0 flex-1 truncate text-[13px] text-cream-300">{file ? file.name : 'No file chosen (.csv)'}</span>
-        <input type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] || null)} className="sr-only" />
-      </label>
-      <p className="fhint mt-3">Only import contacts you’re allowed to email: under the Spam Act, the address must be published for business enquiries or you must have consent.</p>
+      {result ? <ImportResult r={result} /> : (
+        <>
+          <p className="sub mb-3">
+            Apollo exports work as they are: names, job titles, verified emails, phone numbers, LinkedIn and industry each go in the right place.
+            Other files are matched by column name: <span className="kbd">company</span> <span className="kbd">email</span> <span className="kbd">website</span>{' '}
+            <span className="kbd">first_name</span> <span className="kbd">suburb</span> <span className="kbd">vertical</span> <span className="kbd">instagram</span> <span className="kbd">notes</span>.
+          </p>
+          <p className="sub mb-4">
+            A row for a business you already have adds its new contacts and details to that lead. A lead that hasn’t been emailed yet switches from
+            a general inbox (hello@, info@) to the named person. Notes, personal lines and statuses are never overwritten.
+          </p>
+          <label className="copy-field cursor-pointer !py-2">
+            <span className="kbtn pointer-events-none">Choose file</span>
+            <span className="min-w-0 flex-1 truncate text-[13px] text-cream-300">{file ? file.name : 'No file chosen (.csv)'}</span>
+            <input type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] || null)} className="sr-only" />
+          </label>
+          <p className="fhint mt-3">Only import contacts you’re allowed to email: under the Spam Act, the address must be published for business enquiries or you must have consent.</p>
+        </>
+      )}
     </Modal>
   );
 }

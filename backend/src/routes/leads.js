@@ -14,6 +14,7 @@ import { composeAndSend } from '../email/sender.js';
 import { domainAuth, blocklistGuard } from '../email/guards.js';
 import { googleSpamGuard, complaintReplyGuard } from '../email/reputation.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
+import { importLeads } from '../lead-import.js';
 
 const r = Router();
 r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
@@ -139,10 +140,13 @@ r.patch('/leads/:id', async (req, res) => {
       const v = await verifyEmail(fields.email);
       if (!v.email) return res.status(400).json({ message: 'That email address isn’t valid.' });
       if (v.status === 'no_mx') return res.status(400).json({ message: `That domain can’t receive email (${v.detail}).` });
-      const lead = await one('SELECT domain FROM leads WHERE id = $1', [req.params.id]);
+      const lead = await one('SELECT domain, emails FROM leads WHERE id = $1', [req.params.id]);
       const c = classifyEmail(v.email, lead?.domain);
+      // One of the lead's own saved addresses keeps the kind it was saved as (an imported person at the company's
+      // other domain stays a person, not "another company").
+      const saved = (lead?.emails || []).find((e) => e.email === v.email && e.role && e.role !== 'blocked');
       fields.email = v.email;
-      fields.email_role = c.role;
+      fields.email_role = saved ? saved.role : c.role;
       fields.email_status = v.status === 'ok' ? 'mx_ok' : 'unchecked';
       fields.email_source_url = null;
       if (!('first_name' in fields) && c.firstName) fields.first_name = c.firstName;
@@ -203,6 +207,8 @@ r.post('/leads', async (req, res) => {
   res.status(201).json({ lead: await one('SELECT * FROM leads WHERE id = $1', [result.id]) });
 });
 
+// A CSV of leads: the app's own columns, or an export from Apollo or a similar tool. A row for a business that's
+// already a lead adds its new people and details to that lead (lead-import.js) instead of being skipped.
 r.post('/leads/import', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ message: 'Upload a CSV file.' });
   let rows;
@@ -211,27 +217,8 @@ r.post('/leads/import', upload.single('file'), async (req, res) => {
   } catch (err) {
     return res.status(400).json({ message: `Couldn’t read that CSV: ${err.message}` });
   }
-  let added = 0;
-  const skipped = {};
-  for (const row of rows.slice(0, 5000)) {
-    // eslint-disable-next-line no-await-in-loop
-    const result = await upsertManualLead({
-      company: row.company || row.company_name || row.business_name || row.name,
-      email: row.email || row.email_address,
-      website: row.website || row.url || row.domain,
-      first_name: row.first_name || row.firstname,
-      contact_name: row.contact_name || row.contact,
-      phone: row.phone,
-      suburb: row.suburb || row.city,
-      vertical: row.vertical || row.sector,
-      category: row.category,
-      instagram: row.instagram,
-      notes: row.notes,
-    }, 'import');
-    if (result.id) added += 1;
-    else skipped[result.skipped] = (skipped[result.skipped] || 0) + 1;
-  }
-  res.json({ added, skipped, total: rows.length });
+  if (!rows.length) return res.status(400).json({ message: 'That CSV has no rows under its header.' });
+  res.json(await importLeads(rows));
 });
 
 // One-off email to a single lead (counts towards the daily cap; same compliance checks).

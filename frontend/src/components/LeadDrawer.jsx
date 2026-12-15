@@ -202,12 +202,25 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
               {lead.phone && <div className="jrow !grid text-[13px]" style={{ gridTemplateColumns: 'auto minmax(0,1fr)' }}><IconPhone className="text-cream-500" />{lead.phone}</div>}
               {(lead.emails || []).filter((e) => e.email !== lead.email).length > 0 && (
                 <div className="jrow !block">
-                  <div className="cap mb-2">Other addresses on their site</div>
+                  <div className="cap mb-2">Other addresses</div>
                   <ul className="space-y-1.5">
                     {lead.emails.filter((e) => e.email !== lead.email).map((e) => (
                       <li key={e.email} className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
-                        <span className="text-cream-100">{e.email} <span className="text-cream-500">· {ROLE_LABEL[e.role] || e.role}</span></span>
-                        <button type="button" className="kbtn" onClick={() => setForm({ ...form, email: e.email })}>Use this one</button>
+                        <span className="min-w-0 text-cream-100">
+                          {e.email}
+                          <span className="text-cream-500">
+                            {e.name ? ` · ${[e.name, e.title].filter(Boolean).join(', ')}` : ''} · {ROLE_LABEL[e.role] || e.role}
+                            {e.verified === false ? ' · not verified' : ''}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="kbtn"
+                          // Someone named in an import: greet them and name them too.
+                          onClick={() => setForm({ ...form, email: e.email, ...(e.name ? { first_name: e.name.split(/\s+/)[0], contact_name: [e.name, e.title].filter(Boolean).join(', ') } : {}) })}
+                        >
+                          Use this one
+                        </button>
                       </li>
                     ))}
                   </ul>

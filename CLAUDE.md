@@ -36,6 +36,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   night and keeps going until its `deadline_at`: a search with a `deadline_at` has no number of leads to reach
   (`searchPlan` in `src/scraper/pipeline.js`). A search's `origin`, `deadline_at` and first log lines are set by
   `enqueueJob`'s options, never copied from another search's row.
+  CSV imports go through `src/lead-import.js`: it recognises Apollo exports by their columns, and a row for a business
+  that's already a lead merges into it (new people and blank fields only; never notes, personal lines or statuses). Only
+  addresses the file marks verified become a lead's main email, and only on a lead that hasn't been emailed.
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').

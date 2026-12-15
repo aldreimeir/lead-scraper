@@ -119,6 +119,17 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   Sydney check, why now, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with
   those leads picked), CSV import and export, a detail panel with the Sydney evidence and the why-now signs,
   a personal line per lead, and a one-off plain-text email.
+- **CSV import that fills in what you have.** Apollo exports work as they are, recognised by their columns:
+  each person's name, job title, verified email and LinkedIn, and the company's phone, address, LinkedIn,
+  Facebook and industry (matched to a sector where it clearly fits) go into the right fields, tagged `apollo`.
+  Other files are matched by column name (company, email, website, first_name, suburb, vertical, instagram,
+  notes and common variants). A row for a business that's already a lead (the same website, or the same
+  company email domain, .com and .com.au alike) adds its new people and details to that lead instead of
+  being skipped; notes, personal lines, statuses and details already there are never overwritten. A lead
+  that hasn't been emailed yet moves from a general inbox (hello@, info@) to the named person; one that has
+  keeps its address. Only addresses the file marks verified are emailed: the rest are saved on the lead, to
+  pick by hand. Addresses that bounced, opted out or are no-reply are left out, rows outside Sydney are
+  skipped, and importing the same file again changes nothing. The dialog then lists what happened.
 
 ### Outreach: sends email that reads like a person wrote it
 

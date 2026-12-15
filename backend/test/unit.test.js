@@ -39,6 +39,7 @@ const { VERTICALS } = await import('../src/scraper/taxonomy.js');
 const sectorRules = await import('../src/scraper/sector-rules.js');
 const refresh = await import('../src/scraper/refresh.js');
 const { evaluateCrawl, Rejection } = await import('../src/scraper/evaluate.js');
+const leadImport = await import('../src/lead-import.js');
 
 const codes = (r) => r.issues.map((i) => i.code);
 const SENDING = { days: [1, 2, 3, 4, 5], start_time: '08:30', end_time: '17:00', timezone: 'Australia/Sydney' };
@@ -1662,5 +1663,82 @@ describe('cadences: steps, versions and A/B results', async () => {
     v = abVerdict([{ label: 'A', sent: 5, replies: 0, live: false }, { label: 'B', sent: 40, replies: 1, live: true }, { label: 'C', sent: 40, replies: 9, live: true }]);
     assert.equal(v.state, 'winner');
     assert.equal(v.leader, 'C');
+  });
+});
+
+describe('importing leads: Apollo exports and other CSVs', () => {
+  // Made-up people and businesses, laid out the way Apollo exports them.
+  const apolloRow = {
+    'First Name': 'Sophie', 'Last Name': 'Lee', Title: 'Founder & Creative Director', 'Company Name': 'Maison Testlabel',
+    'Company Name for Emails': 'Maison Testlabel', Email: 's.lee@maisontestlabel.com.au', 'Email Status': 'Verified',
+    'Primary Email Catch-all Status': 'Not Catch-all', 'Corporate Phone': '+61 2 9000 0000',
+    'Person Linkedin Url': 'http://www.linkedin.com/in/sophie-lee-testlabel', Website: 'http://www.maisontestlabel.com',
+    'Company Linkedin Url': 'http://www.linkedin.com/company/maison-testlabel', 'Facebook Url': 'https://facebook.com/maisontestlabel',
+    City: 'Sydney', State: 'New South Wales', Country: 'Australia', 'Company Address': '1 Test Lane, Alexandria NSW 2015',
+    'Company City': 'Alexandria', 'Company State': 'New South Wales', 'Company Country': 'Australia', Industry: 'apparel & fashion',
+    'Email Bounced': 'false', Lists: 'Spring list; Sydney', 'Apollo Contact Id': 'c1', 'Apollo Account Id': 'a1',
+    'Secondary Email': 'hello@maisontestlabel.com.au', 'Secondary Email Status': 'Unverified',
+  };
+
+  it('recognises an Apollo export by its columns, and nothing else', () => {
+    assert.deepEqual(leadImport.detectSource(Object.keys(apolloRow)), { name: 'Apollo', tag: 'apollo' });
+    assert.deepEqual(leadImport.detectSource(['Company Name for Emails', 'Email Status', 'Email']), { name: 'Apollo', tag: 'apollo' });
+    assert.deepEqual(leadImport.detectSource(['company', 'email', 'website']), { name: null, tag: null });
+  });
+
+  it('reads the person, the business and each address from an Apollo row', () => {
+    const c = leadImport.readRow(apolloRow);
+    assert.equal(c.company, 'Maison Testlabel');
+    assert.equal(c.website, 'http://www.maisontestlabel.com');
+    assert.equal(c.firstName, 'Sophie');
+    assert.equal(c.name, 'Sophie Lee');
+    assert.equal(c.title, 'Founder & Creative Director');
+    assert.equal(c.companyPhone, '+61 2 9000 0000');
+    assert.equal(c.personLinkedin, 'http://www.linkedin.com/in/sophie-lee-testlabel');
+    assert.equal(c.companyLinkedin, 'http://www.linkedin.com/company/maison-testlabel');
+    assert.equal(c.facebook, 'https://facebook.com/maisontestlabel');
+    assert.equal(c.address, '1 Test Lane, Alexandria NSW 2015');
+    assert.equal(c.suburb, 'Alexandria', 'a suburb in the city column, not "Sydney"');
+    assert.equal(c.category, 'Apparel & fashion');
+    assert.equal(c.vertical, 'fashion');
+    assert.deepEqual(c.tags, ['spring list', 'sydney']);
+    assert.deepEqual(c.emails, [
+      { email: 's.lee@maisontestlabel.com.au', primary: true, verdict: 'ok' },
+      { email: 'hello@maisontestlabel.com.au', verdict: 'unverified' },
+    ]);
+  });
+
+  it('reads the app’s own columns as before, and tells a company "name" from a person’s', () => {
+    const own = leadImport.readRow({ company: 'Atelier Test', email: 'hello@ateliertest.com.au', website: 'ateliertest.com.au', first_name: 'Mia', suburb: 'Surry Hills', vertical: 'Beauty', notes: 'From the fair' });
+    assert.equal(own.company, 'Atelier Test');
+    assert.equal(own.firstName, 'Mia');
+    assert.equal(own.suburb, 'Surry Hills');
+    assert.equal(own.vertical, 'beauty', 'a sector by its name, any case');
+    assert.equal(own.notes, 'From the fair');
+    assert.deepEqual(own.emails, [{ email: 'hello@ateliertest.com.au', primary: true, verdict: 'ok' }], 'no status column: taken as checked');
+    assert.equal(leadImport.readRow({ name: 'Studio Test', email: 'hi@studiotest.com.au' }).company, 'Studio Test');
+    const both = leadImport.readRow({ name: 'Mia Chen', company: 'Studio Test', email: 'mia@studiotest.com.au' });
+    assert.equal(both.company, 'Studio Test');
+    assert.equal(both.name, 'Mia Chen');
+  });
+
+  it('emails only addresses the file vouches for', () => {
+    const v = (s, o) => leadImport.emailVerdict(s, o);
+    for (const s of ['Verified', 'valid', 'Deliverable', 'Likely to engage']) assert.equal(v(s, { hasStatusColumn: true }), 'ok', s);
+    for (const s of ['Unverified', 'Guessed', 'Unavailable', 'Catch-all', '']) assert.equal(v(s, { hasStatusColumn: true }), 'unverified', s || '(blank)');
+    for (const s of ['Bounced', 'Invalid', 'Undeliverable', 'Unsubscribed']) assert.equal(v(s, { hasStatusColumn: true }), 'bad', s);
+    assert.equal(v('Verified', { hasStatusColumn: true, bounced: true }), 'bad', 'Apollo’s "Email Bounced" wins');
+    assert.equal(v(''), 'ok', 'a file with no status column');
+  });
+
+  it('keeps leads meetable in Sydney, going by the row’s own location columns', () => {
+    const where = (c) => leadImport.locationVerdict(c);
+    assert.equal(where({ city: 'Sydney', state: 'New South Wales', country: 'Australia' }), null);
+    assert.equal(where({ companyCity: 'Alexandria', companyState: 'NSW' }), null);
+    assert.equal(where({ city: 'Sydney', companyCity: 'Melbourne', companyState: 'Victoria' }), null, 'the person is in Sydney');
+    assert.equal(where({ city: 'Melbourne', state: 'Victoria', companyCity: 'Melbourne', companyState: 'Victoria' }), 'outside Sydney');
+    assert.equal(where({ city: 'Brisbane' }), 'outside Sydney');
+    assert.equal(where({ city: 'London', country: 'United Kingdom' }), 'outside Australia');
+    assert.equal(where({}), null, 'no location: the person importing vouches for it');
   });
 });
