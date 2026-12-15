@@ -107,7 +107,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   so emails end at "Best," rather than with `{{sender_first_name}}`.
 - The booking link ("Book a call: <full link>", `booking_url` in the sender settings) is a plain-text line above
   "Best," (`withBookingLine` in `src/email/signature.js`), never an HTML button in a plain email; only the Builder and
-  the designed format show it as a button. Keep it the full link, with no shortener or tracking parameters, added
+  the designed format show it as a button. It starts as the cal.com link and moves to the booking page on
+  humanstudios.co, once, the first time Google Calendar works for it (`useBookingPageLink` in `src/settings.js`). Keep it the full link, with no shortener or tracking parameters, added
   once. First emails can leave it out (`booking_first_emails`), and careful mode leaves it out of first emails.
 - The booking page carries no booking service's name, logo or link: it's this app's own scheduler, in the site's
   look. Don't bring back an embedded third-party scheduler. Booking tokens are stored only as hashes, the public

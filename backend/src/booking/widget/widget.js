@@ -17,7 +17,7 @@
 
   var CSS = [
     '.hsb{--hsb-fg:var(--hs-booking-text,#000);--hsb-bg:var(--hs-booking-background,#fafafa);--hsb-fill:var(--hs-booking-fill,#ededed);',
-    '--hsb-muted:var(--hs-booking-muted,#8c8c8c);--hsb-accent:var(--hs-booking-accent,#000);--hsb-on-accent:var(--hs-booking-on-accent,#fafafa);',
+    '--hsb-muted:var(--hs-booking-muted,#6e6e6e);--hsb-accent:var(--hs-booking-accent,#000);--hsb-on-accent:var(--hs-booking-on-accent,#fafafa);',
     'color:var(--hsb-fg);font-family:inherit;font-size:16px;line-height:1.5;-webkit-font-smoothing:antialiased}',
     '.hsb *,.hsb *::before,.hsb *::after{box-sizing:border-box}',
     '.hsb :where(button){font:inherit;color:inherit;background:none;border:0;border-radius:0;margin:0;padding:0;cursor:pointer;text-transform:none;letter-spacing:inherit;box-shadow:none;min-height:0;-webkit-tap-highlight-color:transparent}',
@@ -520,10 +520,32 @@
     } catch (e) { /* the address bar stays as it was */ }
   };
 
+  // How far down a header that the website keeps on top of the page (sticky or fixed, like the one on
+  // humanstudios.co) reaches, counting one that is hidden for now and comes back on scrolling up.
+  function headerCover() {
+    var cover = 0;
+    var all = document.querySelectorAll('body *');
+    for (var i = 0; i < all.length && i < 4000; i += 1) {
+      var pos = window.getComputedStyle(all[i]).position;
+      if (pos !== 'fixed' && pos !== 'sticky') continue;
+      var r = all[i].getBoundingClientRect();
+      if (r.width < window.innerWidth / 2 || r.height > window.innerHeight / 3) continue; // not a header bar
+      if (r.top > 1 || r.bottom < -r.height) continue; // not at the top of the window
+      cover = Math.max(cover, r.height);
+    }
+    return cover;
+  }
+
+  // After booking, moving or cancelling: the answer gets the focus, and comes into view below the site's header.
   Booking.prototype.focusResult = function () {
     var el = this.root.querySelector('[data-focus]');
-    if (el) el.focus({ preventScroll: false });
-    if (this.root.scrollIntoView && this.root.getBoundingClientRect().top < 0) this.root.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (el) el.focus({ preventScroll: true });
+    var cover = headerCover();
+    if (this.root.scrollIntoView && this.root.getBoundingClientRect().top < cover + 8) {
+      var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      this.root.style.scrollMarginTop = Math.round(cover + 24) + 'px';
+      this.root.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+    }
   };
 
   Booking.prototype.onSubmit = function (e) {

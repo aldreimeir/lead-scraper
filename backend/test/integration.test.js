@@ -804,21 +804,45 @@ test('settings saved before the 3% bounce limit move to it once', { skip }, asyn
   assert.equal((await getSettings({ fresh: true })).sending.bounce_pause_rate, 0.05);
 });
 
-test('a saved booking link that is still the cal.com one can move to the booking page', { skip }, async () => {
-  const { DEFAULT_SETTINGS, CAL_BOOKING_URL, BOOKING_PAGE_URL, moveToBookingPage, getSettings, updateSettings } = mods.settings;
+test('the emails’ booking link moves from cal.com to the booking page once, when Google Calendar works', { skip }, async () => {
+  const { DEFAULT_SETTINGS, CAL_BOOKING_URL, BOOKING_PAGE_URL, useBookingPageLink, getSettings, updateSettings } = mods.settings;
+  const { query, one } = mods.db;
   const saved = async () => (await getSettings({ fresh: true })).sender.booking_url;
+  const notYet = () => query(`DELETE FROM settings WHERE key = 'state:booking_page_link'`);
   for (const link of [CAL_BOOKING_URL, `${CAL_BOOKING_URL}/`, 'http://www.cal.com/Human.Studios/initial-consultation']) {
+    await notYet();
     await updateSettings({ sender: { booking_url: link } });
-    await moveToBookingPage();
+    assert.equal(await useBookingPageLink(), true, link);
     assert.equal(await saved(), BOOKING_PAGE_URL, link);
   }
+  // Once only: a cal.com link chosen afterwards is left alone.
+  await updateSettings({ sender: { booking_url: CAL_BOOKING_URL } });
+  assert.equal(await useBookingPageLink(), false);
+  assert.equal(await saved(), CAL_BOOKING_URL);
   // Another link someone chose is theirs, and an empty one (no booking line) stays empty.
   for (const link of ['https://calendly.com/human-studios', `${CAL_BOOKING_URL}?month=2026-12`, '']) {
+    await notYet();
     await updateSettings({ sender: { booking_url: link } });
-    await moveToBookingPage();
+    assert.equal(await useBookingPageLink(), false, link);
     assert.equal(await saved(), link);
   }
-  await updateSettings({ sender: { booking_url: DEFAULT_SETTINGS.sender.booking_url } });
+  // The default moves too, from saved sender settings without a booking link (the rest of them stay)
+  // and with no sender settings saved at all.
+  await notYet();
+  await updateSettings({ sender: { booking_url: CAL_BOOKING_URL, signature: 'HUMAN STUDIOS\nWEB. www.humanstudios.co' } });
+  const before = (await one(`SELECT value FROM settings WHERE key = 'sender'`)).value;
+  await query(`UPDATE settings SET value = value - 'booking_url' WHERE key = 'sender'`);
+  assert.equal(await saved(), DEFAULT_SETTINGS.sender.booking_url);
+  assert.equal(await useBookingPageLink(), true);
+  assert.deepEqual([await saved(), (await getSettings({ fresh: true })).sender.signature], [BOOKING_PAGE_URL, 'HUMAN STUDIOS\nWEB. www.humanstudios.co']);
+  await notYet();
+  await query(`DELETE FROM settings WHERE key = 'sender'`);
+  assert.equal(await useBookingPageLink(), true);
+  assert.deepEqual((await one(`SELECT value FROM settings WHERE key = 'sender'`)).value, { booking_url: BOOKING_PAGE_URL });
+  // Back as it was, for the tests after this one (connecting Google Calendar moves it again).
+  await notYet();
+  await query(`UPDATE settings SET value = $1::jsonb WHERE key = 'sender'`, [JSON.stringify({ ...before, booking_url: CAL_BOOKING_URL })]);
+  await getSettings({ fresh: true });
 });
 
 test('saved emails stop ending with the sender’s first name; an unchanged signature takes the new layout', { skip }, async () => {
@@ -1795,10 +1819,13 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.equal(cb.status, 302);
   assert.match(cb.headers.get('location'), /^\/settings\/booking\?calendar=error/, 'a sign-in without the calendar permission is refused');
   url = await signIn();
+  const bookingLink = async () => (await api('GET', '/api/settings')).data.settings.sender.booking_url;
+  assert.equal(await bookingLink(), mods.settings.CAL_BOOKING_URL, 'emails keep the cal.com link until the calendar works');
   cb = await api('GET', `/api/gmail/oauth/callback?code=cal-code&state=${encodeURIComponent(url.searchParams.get('state'))}`);
   assert.equal(cb.headers.get('location'), '/settings/booking?calendar=connected&email=studio%40humanstudios.co');
   setup = (await api('GET', '/api/booking/setup')).data;
   assert.deepEqual([setup.calendar.connected, setup.calendar.email, setup.calendar.check.ok], [true, 'studio@humanstudios.co', true]);
+  assert.equal(await bookingLink(), mods.settings.BOOKING_PAGE_URL, 'from now on, emails link to the booking page');
   const stored = await db.one(`SELECT value FROM settings WHERE key = 'state:calendar_account'`);
   assert.ok(!JSON.stringify(stored.value).includes('rt-cal'), 'the lasting permission is stored encrypted');
 

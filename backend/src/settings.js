@@ -5,9 +5,9 @@ import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
 // The signature before the Human Studios layout. Kept to recognise one nobody changed.
 const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
 
-// The booking link. Emails link to the cal.com calendar itself for now (CAL_BOOKING_URL). The booking
-// page on humanstudios.co (BOOKING_PAGE_URL) embeds the same calendar; once it's live, emails link there
-// and a saved link that is still the cal.com one moves with them (moveToBookingPage).
+// The booking link. Emails link to the cal.com calendar (CAL_BOOKING_URL) until the studio's own scheduler can
+// take bookings: the first time Google Calendar works for the booking page on humanstudios.co
+// (BOOKING_PAGE_URL), useBookingPageLink moves a cal.com link there, once.
 export const CAL_BOOKING_URL = 'https://cal.com/human.studios/initial-consultation';
 export const BOOKING_PAGE_URL = 'https://www.humanstudios.co/pages/book-a-call';
 
@@ -196,7 +196,7 @@ export function cleanBookingUrl(v) {
   let url;
   try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`); } catch { url = null; }
   if (!url || !/^https?:$/.test(url.protocol) || !url.hostname.includes('.')) {
-    throw badRequest('Enter the whole booking link, like https://cal.com/human.studios/initial-consultation, or leave it empty.');
+    throw badRequest('Enter the whole booking link, like https://www.humanstudios.co/pages/book-a-call, or leave it empty.');
   }
   if (SHORTENER_HOSTS.test(url.hostname)) throw badRequest('Use the full booking link: shortened links (bit.ly and the like) are a strong spam signal.');
   url.protocol = 'https:';
@@ -427,18 +427,32 @@ const SETTINGS_MIGRATIONS = [
   },
 ];
 
+const sameLink = (a, b) => {
+  const bare = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');
+  return bare(a) === bare(b);
+};
+
 /**
- * A saved booking link that is still the cal.com one becomes the booking page. Saving the sender settings
- * stores the whole section, so the cal.com link lives on in the database even for someone who never
- * changed it. Any other link someone chose is theirs, and an empty one (no booking line) stays empty.
+ * The first time Google Calendar works for the booking page (connected and checked in Settings → Booking),
+ * emails stop linking to the cal.com calendar and link to the booking page on humanstudios.co instead.
+ * Only a link that is still the cal.com one moves, saved or the default (saving the sender settings stores
+ * the whole section, so it often lives on in the database): a link someone chose is theirs, and an empty
+ * one (no booking line) stays empty. It happens once, so a link chosen afterwards is left alone.
  */
-export async function moveToBookingPage() {
-  await query(
-    `UPDATE settings SET value = jsonb_set(value, '{booking_url}', to_jsonb($1::text)), updated_at = NOW()
-     WHERE key = 'sender' AND value ? 'booking_url'
-       AND regexp_replace(lower(value->>'booking_url'), '^https?://(www\\.)?|/+$', '', 'g') = $2`,
-    [BOOKING_PAGE_URL, CAL_BOOKING_URL.replace(/^https:\/\//, '')],
-  );
+export async function useBookingPageLink() {
+  if (await getState('booking_page_link')) return false;
+  const current = await getSettings({ fresh: true });
+  const moved = sameLink(current.sender.booking_url, CAL_BOOKING_URL);
+  if (moved) {
+    await query(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('sender', jsonb_build_object('booking_url', $1::text), NOW())
+       ON CONFLICT (key) DO UPDATE SET value = settings.value || jsonb_build_object('booking_url', $1::text), updated_at = NOW()`,
+      [BOOKING_PAGE_URL],
+    );
+    cache = null;
+  }
+  await setState('booking_page_link', { at: new Date().toISOString(), moved });
+  return moved;
 }
 
 /**

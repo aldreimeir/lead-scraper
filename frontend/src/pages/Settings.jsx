@@ -248,8 +248,8 @@ function SenderSettings({ settings, meta, onSaved }) {
           {!/human\s*studios/i.test(form.signature) && !form.signature.toLowerCase().includes(meta.senderDomain) && (
             <Callout tone="warn" title="The signature doesn’t name Human Studios">Emails that don’t say they’re from Human Studios aren’t sent (Spam Act). Without it here, every email you write has to mention Human Studios itself.</Callout>
           )}
-          <Field label="Booking link" hint="Added to every email as a plain line above “Best,”, like “Book a call: https://…”. Email apps turn it into a link, so it’s one tap on a phone. It’s a line rather than a designed button on purpose: buttons need HTML, which moves cold email into Gmail’s Promotions tab. Use the full link, not a shortened one. Leave it empty for no booking line.">
-            <Input value={form.booking_url || ''} onChange={(e) => set({ booking_url: e.target.value })} placeholder="https://cal.com/…" inputMode="url" spellCheck={false} />
+          <Field label="Booking link" hint="Added to every email as a plain line above “Best,”, like “Book a call: https://…”. Email apps turn it into a link, so it’s one tap on a phone. It’s a line rather than a designed button on purpose: buttons need HTML, which moves cold email into Gmail’s Promotions tab. Use the full link, not a shortened one. Leave it empty for no booking line. A cal.com link here becomes the booking page on humanstudios.co by itself once Google Calendar works (Settings → Booking).">
+            <Input value={form.booking_url || ''} onChange={(e) => set({ booking_url: e.target.value })} placeholder="https://www.humanstudios.co/pages/book-a-call" inputMode="url" spellCheck={false} />
           </Field>
           <Field label="Words before the link" hint="Short and plain, the way you’d write it yourself.">
             <Input value={form.booking_label || ''} onChange={(e) => set({ booking_label: e.target.value })} placeholder="Book a call" />

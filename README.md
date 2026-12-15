@@ -191,8 +191,10 @@ How it sends:
   there are no fonts, pictures or hidden links to push an email into Promotions. Your name and mobile number
   live in Settings, not in this public repository.
 - **The booking link** (Settings → Sender & signature) goes in every email as a plain line above "Best,":
-  `Book a call: https://cal.com/human.studios/initial-consultation`. Email apps turn it into a link, so it's one tap
-  on a phone. It's a line rather than a designed button on purpose: a button needs HTML, and HTML is what moves cold
+  `Book a call: https://www.humanstudios.co/pages/book-a-call`. Email apps turn it into a link, so it's one tap
+  on a phone. It starts as the cal.com calendar, and moves to the booking page on humanstudios.co by itself the first
+  time Google Calendar works for it (connected and checked in Settings → Booking), so no email links to a booking page
+  that can't take bookings yet. That happens once, and a link you chose yourself stays. It's a line rather than a designed button on purpose: a button needs HTML, and HTML is what moves cold
   email into Promotions. Follow-ups carry it just above the signature. Only the opt-in Builder (and the designed
   format) show it as a flat button, with the same line in their plain-text part. It's always the full link, never
   shortened and without tracking parameters (Settings refuses a shortener and strips `utm_` tags), and it's added

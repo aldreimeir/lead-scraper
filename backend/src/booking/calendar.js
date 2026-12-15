@@ -5,7 +5,7 @@
 // permission (refresh token) is stored encrypted, like Gmail's.
 import { config } from '../config.js';
 import { encrypt, decrypt } from '../crypto.js';
-import { getSettings, getState, setState } from '../settings.js';
+import { getSettings, getState, setState, useBookingPageLink } from '../settings.js';
 import { getOAuthClient, tokenRequest } from '../email/gmail.js';
 import { emailFromIdToken } from '../email/postmaster.js';
 
@@ -228,14 +228,27 @@ export async function checkCalendar({ others = [] } = {}) {
     check = { ok: false, at, error: err.message, errorKind: err.kind || 'other' };
   }
   await setState(CHECK_KEY, check);
+  if (check.ok) await bookingPageReady();
   return check;
+}
+
+// The booking page can show free times: from now on emails link there (once; see useBookingPageLink).
+async function bookingPageReady() {
+  try {
+    await useBookingPageLink();
+  } catch (err) {
+    console.error('[booking] moving the emails’ booking link to the booking page:', err.message);
+  }
 }
 
 /** Remembers that a call to Google failed (shown in Settings → Booking), or that one worked again. */
 export async function noteCalendarResult(err) {
   const prev = await getState(CHECK_KEY);
   if (!err) {
-    if (prev && !prev.ok) await setState(CHECK_KEY, { ok: true, at: new Date().toISOString(), unreadable: prev.unreadable || [] });
+    if (prev && !prev.ok) {
+      await setState(CHECK_KEY, { ok: true, at: new Date().toISOString(), unreadable: prev.unreadable || [] });
+      await bookingPageReady();
+    }
     return;
   }
   await setState(CHECK_KEY, { ok: false, at: new Date().toISOString(), error: err.message, errorKind: err.kind || 'other' });
