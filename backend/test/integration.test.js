@@ -1855,13 +1855,23 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.ok(!r.data.slots.some((x) => sydneyDay(x).endsWith('-12-25')), 'Christmas Day is a public holiday');
   assert.ok(r.data.slots.length > 4000, `${r.data.slots.length} free times`);
   const later = r.data.slots.filter((x) => Date.parse(x) > Date.now() + 2 * 86400000);
-  // Something already on the calendar takes its time out.
+  // Something already on the calendar takes its time out, this week or months ahead (another of Google's
+  // 90-day parts), and a whole day of busy leaves that date with no time at all.
   const busyStart = later[5];
-  mock.state.calendar.busy = [{ start: busyStart, end: new Date(Date.parse(busyStart) + 30 * 60000).toISOString() }];
+  const farStart = r.data.slots.find((x) => Date.parse(x) > Date.now() + 200 * 86400000);
+  const fullDay = sydneyDay(r.data.slots.find((x) => Date.parse(x) > Date.now() + 300 * 86400000));
+  const onFullDay = r.data.slots.filter((x) => sydneyDay(x) === fullDay);
+  assert.ok(onFullDay.length >= 10, `${onFullDay.length} times on ${fullDay}`);
+  const halfHourFrom = (x) => ({ start: x, end: new Date(Date.parse(x) + 30 * 60000).toISOString() });
+  mock.state.calendar.busy = [halfHourFrom(busyStart), halfHourFrom(farStart),
+    { start: onFullDay[0], end: new Date(Date.parse(onFullDay.at(-1)) + 30 * 60000).toISOString() }];
   fresh();
   r = await api('GET', '/api/public/booking', null, { headers: site });
   assert.ok(!r.data.slots.includes(busyStart));
   assert.ok(r.data.slots.includes(later[6]));
+  assert.ok(!r.data.slots.includes(farStart), 'a busy time months ahead');
+  assert.ok(!r.data.slots.some((x) => sydneyDay(x) === fullDay), 'a date with every time busy is closed');
+  assert.ok(r.data.slots.some((x) => sydneyDay(x) > fullDay), 'and the dates after it stay open');
 
   // The times are kept ready (every minute), so a visitor never waits for Google. A year is asked about in
   // parts: Google answers about 90 days at a time at most (the stand-in refuses more, like Google).
