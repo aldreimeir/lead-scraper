@@ -463,8 +463,7 @@
     }
     if (a === 'slot') {
       this.set({ slot: el.getAttribute('data-slot'), view: s.mode === 'move' ? 'confirm-move' : 'form', note: '', tone: '' });
-      var first = this.root.querySelector(s.mode === 'move' ? '[data-action="move"]' : 'input[name="name"]');
-      if (first) first.focus();
+      this.reveal(this.root.querySelector(s.mode === 'move' ? '[data-action="move"]' : 'input[name="name"]'));
       return undefined;
     }
     if (a === 'back') {
@@ -536,16 +535,22 @@
     return cover;
   }
 
-  // After booking, moving or cancelling: the answer gets the focus, and comes into view below the site's header.
-  Booking.prototype.focusResult = function () {
-    var el = this.root.querySelector('[data-focus]');
-    if (el) el.focus({ preventScroll: true });
+  // A new step replaces what was on screen (the form once a time is picked, or the answer after booking):
+  // it opens from its top, just below the site's header, with the focus in it. On a phone the visitor may
+  // have scrolled far down the list of times, and the form would otherwise open half-way down, under the header.
+  Booking.prototype.reveal = function (focusEl) {
+    if (focusEl) focusEl.focus({ preventScroll: true });
     var cover = headerCover();
     if (this.root.scrollIntoView && this.root.getBoundingClientRect().top < cover + 8) {
       var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       this.root.style.scrollMarginTop = Math.round(cover + 24) + 'px';
       this.root.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
     }
+  };
+
+  // After booking, moving or cancelling: the answer gets the focus, and comes into view below the site's header.
+  Booking.prototype.focusResult = function () {
+    this.reveal(this.root.querySelector('[data-focus]'));
   };
 
   Booking.prototype.onSubmit = function (e) {
