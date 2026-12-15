@@ -208,6 +208,9 @@ How it sends:
   month calendar, the free times, and a short form (name, email, company, website, a note, and a video or phone
   call). No booking service's name, logo or link appears on it. The page loads one small script from this app
   (`/book/widget.js`); the app also serves its own copy of the page at `/book`.
+- The times are there as soon as the page is: the app keeps them ready (it reads the calendar every minute, so a
+  visitor never waits for Google), and the page asks for them while the script loads. Until they arrive, the
+  calendar's frame shows, never a "loading" line. A booking always checks the calendar afresh first.
 - Free times come from Google Calendar: the days and hours in Settings → Booking, minus anything busy in the
   connected calendar (and any other calendars you list), with notice, a gap around meetings, a daily limit and NSW
   public holidays. Visitors see times in their own time zone, with Sydney time one click away.

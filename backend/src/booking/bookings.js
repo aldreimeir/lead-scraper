@@ -74,23 +74,21 @@ export function cleanBookingInput(input = {}, b) {
 }
 
 // ---------------------------------------------------------------------------
-// Busy times: Google is asked at most once a minute for the page (and afresh before every booking).
+// Busy times. The booking page never waits for Google: the answer is kept ready (asked again every
+// minute while booking is open, by keepTimesReady below), and a visitor gets the last answer while a
+// newer one comes. Booking or moving a call always asks Google afresh first.
 // ---------------------------------------------------------------------------
+const BUSY_FRESH_MS = 90 * 1000; // an answer this recent is used as it is
+const BUSY_STALE_MS = 10 * 60 * 1000; // up to this old, it's used while a newer one is fetched
 let busyCache = null; // { at, from, to, others, busy, unreadable }
+let busyGeneration = 0; // moves on when the answer is dropped, so one asked for before then isn't kept
+let busyRefresh = null;
 
-async function busyTimes(from, to, b, { fresh = false } = {}) {
-  const others = (b.busy_calendars || []).join(',');
-  const f = new Date(from).getTime();
-  const t = new Date(to).getTime();
-  if (!fresh && busyCache && Date.now() - busyCache.at < 60000 && busyCache.others === others && busyCache.from <= f && busyCache.to >= t) {
-    return busyCache.busy;
-  }
-  // Ask for a little more than needed, so the next visits in the minute reuse the answer.
-  const from2 = Math.floor(f / 3600000) * 3600000;
-  const to2 = t + 86400000;
+async function askGoogle(from, to, others, b, { keep = true } = {}) {
+  const generation = busyGeneration;
   try {
-    const { busy, unreadable } = await freeBusy({ timeMin: from2, timeMax: to2, others: b.busy_calendars || [] });
-    busyCache = { at: Date.now(), from: from2, to: to2, others, busy, unreadable };
+    const { busy, unreadable } = await freeBusy({ timeMin: from, timeMax: to, others: b.busy_calendars || [] });
+    if (keep && generation === busyGeneration) busyCache = { at: Date.now(), from, to, others, busy, unreadable };
     noteCalendarResult(null).catch(() => {});
     return busy;
   } catch (err) {
@@ -99,7 +97,35 @@ async function busyTimes(from, to, b, { fresh = false } = {}) {
   }
 }
 
-export function forgetBusyTimes() { busyCache = null; }
+/** `keep: false` for a check of a single time (before booking): it doesn't replace the page's answer. */
+async function busyTimes(from, to, b, { fresh = false, keep = true } = {}) {
+  const others = (b.busy_calendars || []).join(',');
+  const f = new Date(from).getTime();
+  const t = new Date(to).getTime();
+  const c = busyCache;
+  const age = c && c.others === others && c.from <= f && c.to >= t ? Date.now() - c.at : Infinity;
+  if (!fresh && age < BUSY_FRESH_MS) return c.busy;
+  // Ask for a little more than needed, so the next visits reuse the answer.
+  const from2 = Math.floor(f / 3600000) * 3600000;
+  const to2 = t + 86400000;
+  if (!fresh && age < BUSY_STALE_MS) {
+    busyRefresh ||= askGoogle(from2, to2, others, b)
+      .catch((err) => console.error('[booking] couldn’t refresh the calendar’s busy times:', err.message))
+      .finally(() => { busyRefresh = null; });
+    return c.busy;
+  }
+  return askGoogle(from2, to2, others, b, { keep });
+}
+
+export function forgetBusyTimes() {
+  busyCache = null;
+  busyGeneration += 1;
+}
+
+/** For tests: makes the answer kept look older. */
+export function ageBusyTimes(ms) {
+  if (busyCache) busyCache.at -= ms;
+}
 
 const confirmedBetween = (db, from, to, exceptId = 0) => db.query(
   `SELECT id, start_at AS start, end_at AS "end" FROM bookings
@@ -126,9 +152,10 @@ function pageDetails(settings) {
 
 /**
  * The times that can be booked now, for the booking page: { open, reason?, ...details, slots: [ISO] }.
- * `exclude` is a booking being moved: its own time doesn't count as busy.
+ * `exclude` is a booking being moved: its own time doesn't count as busy. `refresh` asks Google afresh
+ * (keepTimesReady does, so that visitors don't have to).
  */
-export async function availability({ now = new Date(), exclude = null } = {}) {
+export async function availability({ now = new Date(), exclude = null, refresh = false } = {}) {
   const settings = await getSettings();
   const b = settings.booking;
   const details = pageDetails(settings);
@@ -141,7 +168,7 @@ export async function availability({ now = new Date(), exclude = null } = {}) {
   const to = candidates.at(-1).end.getTime() + b.buffer_minutes * 60000;
   let busy;
   try {
-    busy = await busyTimes(from, to, b);
+    busy = await busyTimes(from, to, b, { fresh: refresh });
   } catch (err) {
     console.error('[booking] couldn’t read the calendar’s busy times:', err.message);
     return { ...details, open: false, reason: 'calendar_error', slots: [] };
@@ -157,7 +184,7 @@ async function stillFree(db, slot, b, exclude = null) {
   const pad = b.buffer_minutes * 60000;
   const from = slot.start.getTime() - pad;
   const to = slot.end.getTime() + pad;
-  let busy = await busyTimes(from, to, b, { fresh: true });
+  let busy = await busyTimes(from, to, b, { fresh: true, keep: false });
   if (exclude) busy = withoutInterval(busy, exclude.start_at, exclude.end_at);
   const dayFrom = slot.start.getTime() - 36 * 3600000; // enough either side to count the local day's calls
   const bookings = await confirmedBetween(db, Math.min(from, dayFrom), Math.max(to, slot.end.getTime() + 36 * 3600000), exclude?.id || 0);
@@ -465,11 +492,41 @@ async function doSync() {
   return { checked: rows.length, changed };
 }
 
+// ---------------------------------------------------------------------------
+// The booking page's free times, kept ready: asked for every minute while booking is open, so the page
+// shows them as soon as it loads. While Google is failing (Settings → Booking says why), every ten minutes.
+// ---------------------------------------------------------------------------
+const READY_EVERY_MS = 60 * 1000;
+let readySkips = 0;
+
+export async function keepTimesReady() {
+  if (readySkips > 0) {
+    readySkips -= 1;
+    return null;
+  }
+  try {
+    const times = await availability({ refresh: true });
+    if (times.reason === 'calendar_error') readySkips = 9;
+    return times;
+  } catch (err) {
+    readySkips = 9;
+    console.error('[booking] getting the free times ready failed:', err.message);
+    return null;
+  }
+}
+
 let timer = null;
+let readyTimer = null;
 export function startBookingSync() {
   const run = () => syncBookings().catch((err) => console.error('[booking] sync failed:', err.message));
   setTimeout(run, 60 * 1000).unref();
   timer = setInterval(run, 10 * 60 * 1000);
   timer.unref();
+  setTimeout(keepTimesReady, 5 * 1000).unref();
+  readyTimer = setInterval(keepTimesReady, READY_EVERY_MS);
+  readyTimer.unref();
 }
-export function stopBookingSync() { clearInterval(timer); }
+export function stopBookingSync() {
+  clearInterval(timer);
+  clearInterval(readyTimer);
+}

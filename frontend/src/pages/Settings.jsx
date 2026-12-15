@@ -611,7 +611,7 @@ function BookingSettings({ settings, onSaved }) {
     if (has && form.locations.length === 1) return;
     set({ locations: has ? form.locations.filter((x) => x !== key) : CALL_LOCATIONS.map((l) => l.key).filter((k) => k === key || form.locations.includes(k)) });
   };
-  const snippet = setup ? `<div data-hs-booking data-email="hello@humanstudios.co"></div>\n<script src="${setup.widget.scriptUrl}" defer></script>` : '';
+  const snippet = setup ? `<div data-hs-booking data-email="hello@humanstudios.co"></div>\n<script src="${setup.widget.scriptUrl}" async crossorigin="anonymous"></script>` : '';
   const footer = <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => { reset(); setBusyText((settings.booking.busy_calendars || []).join('\n')); }} />;
 
   return (

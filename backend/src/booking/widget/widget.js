@@ -2,10 +2,13 @@
  * Human Studios booking widget.
  * Served by the outreach app at /book/widget.js and shown by the booking page on humanstudios.co:
  *   <div data-hs-booking></div>
- *   <script src="https://<outreach app>/book/widget.js" defer></script>
+ *   <script src="https://<outreach app>/book/widget.js" async crossorigin="anonymous"></script>
  * It shows the free times from the app's public booking API (/api/public/booking on the same server
  * as this script), books a call, and changes or cancels one from the private link in the calendar
  * invitation (?booking=…). No cookies, no tracking, no other company's name or logo.
+ * The page can ask for the free times itself while this script loads, so the calendar shows them as soon
+ * as it appears: window.hsBookingTimes = { api: '<the API's address>', promise: <fetch resolving to its
+ * JSON, or null if it failed> }. Until the times come, the calendar's frame is shown, never "loading".
  * Styled like humanstudios.co: Helvetica, black on #fafafa, lowercase headings, square corners.
  */
 (function () {
@@ -77,9 +80,14 @@
     '.hsb__note{min-height:1.5em;margin:18px 0 0;font-size:14px}',
     '.hsb__note[data-tone="error"]{color:#b3261e}',
     '.hsb__empty{max-width:420px;color:var(--hsb-fg)}',
+    '.hsb__wait .hsb__bar{color:transparent}',
+    '.hsb__wait .hsb__arrow{opacity:.25;cursor:default}',
+    '.hsb__sr{position:absolute!important;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}',
+    '.hsb__fill{animation:hsb-fill .2s ease-out}',
+    '@keyframes hsb-fill{from{opacity:0}to{opacity:1}}',
     '.hsb__fade{animation:hsb-fade .2s ease-out}',
     '@keyframes hsb-fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}',
-    '@media (prefers-reduced-motion:reduce){.hsb__fade{animation:none}}',
+    '@media (prefers-reduced-motion:reduce){.hsb__fade,.hsb__fill{animation:none}}',
     '@media (max-width:749px){.hsb__grid{grid-template-columns:minmax(0,1fr);gap:36px}.hsb__tz{margin-inline-start:0}',
     '.hsb__cal,.hsb__slots{max-width:none}.hsb__big{font-size:34px}.hsb__when{font-size:22px}}',
   ].join('');
@@ -168,6 +176,20 @@
     });
   }
 
+  // The times the booking page asked for while this script loaded (see the top): used once, for the first
+  // look, if they're for this API. If that request failed, the times are asked for again.
+  function earlyTimes(api) {
+    var early = window.hsBookingTimes;
+    var same = function (a) { return String(a || '').replace(/\/+$/, ''); };
+    if (!early || early.used || !early.promise || same(early.api) !== same(api)) return null;
+    early.used = true;
+    return Promise.resolve(early.promise).then(function (data) {
+      return data && typeof data === 'object' && Array.isArray(data.slots) ? data : request(api, '');
+    }, function () { return request(api, ''); });
+  }
+
+  var WEEK = '<div class="hsb__week" aria-hidden="true"><span>mon</span><span>tue</span><span>wed</span><span>thu</span><span>fri</span><span>sat</span><span>sun</span></div>';
+
   // ---- The widget ----------------------------------------------------------------------------
   function Booking(root) {
     this.root = root;
@@ -205,8 +227,8 @@
 
   Booking.prototype.load = function (note, tone) {
     var self = this;
-    this.set({ view: 'loading', mode: 'new', slot: null });
-    request(this.api, '').then(function (data) {
+    this.set({ view: 'loading', waiting: 'times', mode: 'new', slot: null });
+    (earlyTimes(this.api) || request(this.api, '')).then(function (data) {
       self.useTimes(data);
       self.set({ view: data.open ? 'pick' : 'closed', note: note || '', tone: tone || '' });
     }).catch(function () {
@@ -216,7 +238,7 @@
 
   Booking.prototype.openBooking = function (token) {
     var self = this;
-    this.set({ view: 'loading', token: token });
+    this.set({ view: 'loading', waiting: 'booking', token: token });
     request(this.api, '/' + encodeURIComponent(token)).then(function (data) {
       if (data.slots) self.useTimes(data); else self.state.data = data;
       self.set({ view: data.booking.status === 'cancelled' ? 'cancelled' : 'manage', booking: data.booking, canChange: data.canChange, data: data });
@@ -242,7 +264,10 @@
   Booking.prototype.render = function () {
     var s = this.state;
     var html = '';
-    if (s.view === 'loading') html = '<p class="hsb__note">loading times…</p>';
+    // A new view fades in; picking a day or a time within one just updates it. When the times come after
+    // the calendar's frame has been on screen a moment, the calendar stays put and only the times fade in.
+    this.filling = s.view === 'pick' && this.shownView === 'loading' && Date.now() - this.waitSince > 120;
+    if (s.view === 'loading') html = s.waiting === 'booking' ? '<p class="hsb__sr" role="status">loading your booking…</p>' : this.waitView();
     else if (s.view === 'error') html = this.messageView('the calendar didn’t load.', 'check your connection and <button type="button" class="hsb__link" data-action="retry">try again</button>, or email ' + mailLink(this.email()) + ' and we’ll find a time.');
     else if (s.view === 'closed') html = this.messageView('booking online isn’t open right now.', 'email ' + mailLink(this.email()) + ' and we’ll find a time that suits you.');
     else if (s.view === 'badlink') html = this.messageView('this link doesn’t match a booking.', (s.note ? esc(s.note) + ' ' : 'check it’s the whole link from your calendar invitation. ') + '<button type="button" class="hsb__link" data-action="new">book a new call</button> or email ' + mailLink(this.email()) + '.');
@@ -253,10 +278,30 @@
     else if (s.view === 'manage') html = this.manageView();
     else if (s.view === 'cancel') html = this.cancelView();
     else if (s.view === 'cancelled') html = this.cancelledView();
-    // A new view fades in; picking a day or a time within one just updates it.
-    var fade = s.view !== this.shownView;
+    var fade = s.view !== this.shownView && !this.filling;
+    if (s.view === 'loading' && this.shownView !== 'loading') this.waitSince = Date.now();
     this.shownView = s.view;
     this.root.innerHTML = '<div' + (fade ? ' class="hsb__fade"' : '') + '>' + html + '</div>';
+    this.filling = false;
+  };
+
+  // While the times load: the calendar's frame (this month, nothing to pick yet) and quiet blocks where the
+  // times go, so the page has its shape at once and nothing says "loading".
+  Booking.prototype.waitView = function () {
+    var tz = this.state.tz || localTz() || this.home();
+    var t = dayKey(new Date(), tz).split('-').map(Number);
+    var firstDow = (new Date(Date.UTC(t[0], t[1] - 1, 1)).getUTCDay() + 6) % 7; // Monday first
+    var count = new Date(Date.UTC(t[0], t[1], 0)).getUTCDate();
+    var cells = '';
+    for (var i = 0; i < firstDow; i += 1) cells += '<span></span>';
+    for (var d = 1; d <= count; d += 1) cells += '<span class="hsb__day"' + (d === t[2] ? ' data-today' : '') + '>' + d + '</span>';
+    var slots = '';
+    for (var k = 0; k < 8; k += 1) slots += '<span class="hsb__slot">&nbsp;</span>';
+    return '<p class="hsb__sr" role="status">finding the free times…</p><div class="hsb__wait" aria-hidden="true">'
+      + '<div class="hsb__bar"><span class="hsb__label">&nbsp;</span></div><div class="hsb__grid"><div class="hsb__cal">'
+      + '<div class="hsb__month"><span>' + esc(monthLabel(t[0], t[1])) + '</span><span class="hsb__nav"><span class="hsb__arrow">&larr;</span>'
+      + '<span class="hsb__arrow">&rarr;</span></span></div>' + WEEK + '<div class="hsb__days">' + cells + '</div></div>'
+      + '<div class="hsb__times"><p class="hsb__label">&nbsp;</p><div class="hsb__slots">' + slots + '</div></div></div></div>';
   };
 
   Booking.prototype.messageView = function (title, body) {
@@ -305,8 +350,7 @@
     return '<div class="hsb__cal"><div class="hsb__month"><span aria-live="polite">' + esc(monthLabel(y, m)) + '</span><span class="hsb__nav">'
       + '<button type="button" class="hsb__arrow" data-action="month" data-step="-1" aria-label="Previous month"' + (canPrev ? '' : ' disabled') + '>&larr;</button>'
       + '<button type="button" class="hsb__arrow" data-action="month" data-step="1" aria-label="Next month"' + (canNext ? '' : ' disabled') + '>&rarr;</button>'
-      + '</span></div><div class="hsb__week" aria-hidden="true"><span>mon</span><span>tue</span><span>wed</span><span>thu</span><span>fri</span><span>sat</span><span>sun</span></div>'
-      + '<div class="hsb__days">' + cells + '</div></div>';
+      + '</span></div>' + WEEK + '<div class="hsb__days">' + cells + '</div></div>';
   };
 
   Booking.prototype.timesHtml = function () {
@@ -336,7 +380,9 @@
     var head = s.mode === 'move'
       ? '<p class="hsb__text">choose a new time for your call. <button type="button" class="hsb__link" data-action="manage">keep the current time</button></p>'
       : '';
-    return head + this.barHtml() + '<div class="hsb__grid">' + this.calendarHtml() + '<div class="hsb__times">' + this.timesHtml() + '</div></div>' + this.noteHtml();
+    var fill = this.filling ? ' hsb__fill' : '';
+    return head + this.barHtml().replace('class="hsb__bar"', 'class="hsb__bar' + fill + '"') + '<div class="hsb__grid">' + this.calendarHtml()
+      + '<div class="hsb__times' + fill + '">' + this.timesHtml() + '</div></div>' + this.noteHtml();
   };
 
   Booking.prototype.whenHtml = function (startIso, endIso, label) {
@@ -473,7 +519,7 @@
     if (a === 'manage') return this.set({ view: 'manage', mode: 'new', note: '', tone: '' });
     if (a === 'reschedule') {
       var self = this;
-      this.set({ view: 'loading' });
+      this.set({ view: 'loading', waiting: 'times' });
       return request(this.api, '/' + encodeURIComponent(this.state.token)).then(function (data) {
         self.useTimes(data);
         self.set({ view: data.open ? 'pick' : 'closed', mode: 'move', booking: data.booking, slot: null });
@@ -653,5 +699,8 @@
       if (!root.__hsBooking) root.__hsBooking = new Booking(root);
     });
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  // The page loads this script after the scheduler's place: it starts at once (the times may already be on
+  // their way), and again once the page has loaded, for a place further down.
+  start();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
 }());

@@ -1852,6 +1852,33 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.ok(!r.data.slots.includes(busyStart));
   assert.ok(r.data.slots.includes(later[6]));
 
+  // The times are kept ready (every minute), so a visitor never waits for Google.
+  const asks = () => mock.state.calendar.calls.filter((x) => x.path === 'freeBusy').length;
+  const asked = asks();
+  assert.equal((await bookings.keepTimesReady()).open, true);
+  assert.equal(asks(), asked + 1, 'getting the times ready asks Google afresh');
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.equal(asks(), asked + 1, 'a visitor gets the times kept ready');
+  assert.ok(!r.data.slots.includes(busyStart));
+  // An older answer is shown at once while a newer one comes: here the busy time was removed in Google Calendar.
+  const busyThen = mock.state.calendar.busy;
+  mock.state.calendar.busy = [];
+  bookings.ageBusyTimes(2 * 60 * 1000);
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(!r.data.slots.includes(busyStart), 'the answer kept is shown without waiting');
+  for (let i = 0; i < 50 && !r.data.slots.includes(busyStart); i += 1) {
+    await new Promise((done) => { setTimeout(done, 20); });
+    r = await api('GET', '/api/public/booking', null, { headers: site });
+  }
+  assert.ok(r.data.slots.includes(busyStart), 'the newer answer comes in the background');
+  assert.equal(asks(), asked + 2);
+  // Ten minutes old is too old to show: the visitor waits for Google.
+  mock.state.calendar.busy = busyThen;
+  bookings.ageBusyTimes(11 * 60 * 1000);
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(!r.data.slots.includes(busyStart));
+  assert.equal(asks(), asked + 3);
+
   // A lead that was emailed, with a follow-up still to come.
   for (const d of ['booktest.com.au', 'other.example', 'gmail.com']) {
     await db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [d]);

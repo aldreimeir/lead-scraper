@@ -46,7 +46,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `bookings.js` books, moves, cancels and keeps up with changes made in the calendar, and `widget/widget.js` is the
   browser script humanstudios.co loads from `/book/widget.js` (`page.js` is the app's own `/book` page). Its public
   API is `/api/public/booking` (`src/routes/booking.js`, before the login, for allowed origins only); settings are
-  the `booking` section. A booking marks its lead `booked` (`booked_at`), which stops queued emails like a reply.
+  the `booking` section. The free times are kept ready (`keepTimesReady` reads the calendar every minute; a visitor
+  gets the last answer, never waits for Google), the theme's `sections/hs-booking.liquid` asks for them while the
+  script loads (`window.hsBookingTimes`, read by `earlyTimes` in widget.js), and the script shows the calendar's
+  frame until they come; keep the page free of a "loading" line. A booking marks its lead `booked` (`booked_at`), which stops queued emails like a reply.
   `src/routes/admin.js` feeds the Admin page (`/admin`).
   In production it also serves `frontend/dist`.
 - `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`. The look follows
