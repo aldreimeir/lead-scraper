@@ -263,6 +263,10 @@ describe('the booking link: a plain line above “Best,”, never an HTML button
     assert.equal(withBookingLine('Hi,\n\nBest,', { url, label: 'Pick a time:' }), `Hi,\n\nPick a time: ${url}\n\nBest,`);
     // Not twice: an email that already links to the booking page keeps its own wording.
     assert.equal(withBookingLine('Grab a time at cal.com/human.studios/initial-consultation/\n\nBest,', booking), 'Grab a time at cal.com/human.studios/initial-consultation/\n\nBest,');
+    // With or without www.
+    const page = { url: 'https://www.humanstudios.co/pages/book-a-call', label: 'Book a call' };
+    assert.equal(withBookingLine('Grab a time at humanstudios.co/pages/book-a-call/\n\nBest,', page), 'Grab a time at humanstudios.co/pages/book-a-call/\n\nBest,');
+    assert.equal(withBookingLine('Grab a time: HTTPS://WWW.humanstudios.co/pages/book-a-call\n\nBest,', { ...page, url: 'https://humanstudios.co/pages/book-a-call' }), 'Grab a time: HTTPS://WWW.humanstudios.co/pages/book-a-call\n\nBest,');
     assert.equal(withBookingLine('Hi,\n\nBest,', null), 'Hi,\n\nBest,');
     assert.deepEqual(splitSignOff('Hi,\n\nThanks again,'), { main: 'Hi,', signOff: 'Thanks again,' });
   });
@@ -1740,5 +1744,163 @@ describe('importing leads: Apollo exports and other CSVs', () => {
     assert.equal(where({ city: 'Brisbane' }), 'outside Sydney');
     assert.equal(where({ city: 'London', country: 'United Kingdom' }), 'outside Australia');
     assert.equal(where({}), null, 'no location: the person importing vouches for it');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The booking page (src/booking/): free times, the booking form, which websites may use it
+// ---------------------------------------------------------------------------
+const slotsMod = await import('../src/booking/slots.js');
+const bookingsMod = await import('../src/booking/bookings.js');
+const { bookingOriginAllowed } = await import('../src/routes/booking.js');
+
+describe('booking page: free times', () => {
+  const hours = { ...DEFAULT_SETTINGS.booking }; // 9am-4pm Sydney, a 30-minute call every half hour
+  const sydney = (d) => policy.zonedParts(d, 'Australia/Sydney');
+  const hhmm = (d) => `${sydney(d).hour}:${String(sydney(d).minute).padStart(2, '0')}`;
+  const HOLIDAYS_2027 = ['2027-01-01', '2027-01-26', '2027-03-26', '2027-03-27', '2027-03-28', '2027-03-29', '2027-04-25', '2027-06-14',
+    '2027-10-04', '2027-12-25', '2027-12-26', '2027-12-27', '2027-12-28'];
+
+  it('opens every weekday up to the end of the month a year ahead, except NSW public holidays', () => {
+    const now = new Date('2026-12-14T00:00:00Z'); // Monday 11am in Sydney
+    const slots = slotsMod.candidateSlots(hours, now);
+    // Today, from the next time that hasn't started: 11am is starting, so 11:30.
+    assert.equal(slots[0].start.toISOString(), '2026-12-14T00:30:00.000Z');
+    assert.equal(slots[0].dateKey, '2026-12-14');
+    const days = [...new Set(slots.map((s) => s.dateKey))];
+    // Saturdays and Sundays are closed, and so are Christmas Day (Friday), Boxing Day's extra day (Monday 28th,
+    // as Boxing Day is a Saturday) and New Year's Day (Friday).
+    assert.deepEqual(days.filter((k) => k < '2027-01-04'), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18',
+      '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-29', '2026-12-30', '2026-12-31']);
+    const weekdays = [];
+    for (let t = Date.UTC(2026, 11, 14); t <= Date.UTC(2027, 11, 31); t += 86400000) {
+      const d = new Date(t);
+      if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) weekdays.push(d.toISOString().slice(0, 10));
+    }
+    const holidays = ['2026-12-25', '2026-12-26', '2026-12-28', ...HOLIDAYS_2027];
+    assert.deepEqual(days, weekdays.filter((k) => !holidays.includes(k)), 'Monday to Friday, 14 December 2026 to 31 December 2027, but the holidays');
+    assert.equal(days.length, 265);
+    assert.equal(days.at(-1), '2027-12-31', 'up to the end of the month a year ahead');
+    assert.deepEqual([slotsMod.bookingRange(hours, now).from, slotsMod.bookingRange(hours, now).until], ['2026-12-14', '2027-12-31']);
+    assert.equal(slots.filter((s) => s.dateKey === '2026-12-17').length, 14, 'fourteen half-hours on a Thursday: 9am to the 3:30pm start that ends at 4pm');
+    const last = slots.filter((s) => s.dateKey === '2026-12-15').at(-1);
+    assert.deepEqual([sydney(last.start).hour, sydney(last.start).minute, sydney(last.end).hour], [15, 30, 16]);
+    assert.ok(slots.every((s) => s.end - s.start === 30 * 60000));
+    // On the hour and half hour in Sydney time, inside the hours, all year: across both changes of the clocks.
+    assert.ok(slots.every((s) => sydney(s.start).minute % 30 === 0 && sydney(s.start).hour >= 9 && sydney(s.end).hour * 60 + sydney(s.end).minute <= 16 * 60));
+    assert.ok(slots.every((s, i) => i === 0 || s.start > slots[i - 1].start), 'in order, none twice');
+  });
+
+  it('offers today’s times that haven’t started, and none once the day is over', () => {
+    assert.equal(hhmm(slotsMod.candidateSlots(hours, new Date('2026-12-14T03:00:00Z'))[0].start), '14:30', 'at 2pm, 2pm has started');
+    assert.equal(hhmm(slotsMod.candidateSlots(hours, new Date('2026-12-14T03:00:01Z'))[0].start), '14:30');
+    const evening = slotsMod.candidateSlots(hours, new Date('2026-12-14T06:00:00Z')); // Monday 5pm in Sydney
+    assert.deepEqual([evening[0].dateKey, hhmm(evening[0].start)], ['2026-12-15', '9:00'], 'after the last time, the next morning');
+    const friday = slotsMod.candidateSlots(hours, new Date('2026-12-18T06:00:00Z')); // Friday 5pm in Sydney
+    assert.deepEqual([friday[0].dateKey, hhmm(friday[0].start)], ['2026-12-21', '9:00'], 'after Friday, Monday morning');
+  });
+
+  it('checks one date at a time (for a booking)', () => {
+    const now = new Date('2026-12-14T00:00:00Z');
+    const day = (key) => slotsMod.candidateSlots(hours, now, { day: key });
+    assert.equal(day('2026-12-14')[0].start.toISOString(), '2026-12-14T00:30:00.000Z');
+    assert.equal(day('2026-12-19').length, 0, 'a Saturday');
+    assert.equal(day('2026-12-20').length, 0, 'a Sunday');
+    assert.equal(day('2026-12-21').length, 14, 'a Monday');
+    assert.equal(day('2027-12-31').length, 14, 'the last date');
+    assert.equal(day('2028-01-01').length, 0, 'past the end');
+    assert.equal(day('2026-12-13').length, 0, 'passed');
+    assert.equal(day('2026-12-25').length, 0, 'Christmas Day');
+    assert.equal(day('not a date').length, 0);
+    assert.equal(day('2026-12').length, 0);
+  });
+
+  it('keeps to Sydney time when daylight saving ends and starts', () => {
+    const now = new Date('2027-04-01T00:00:00Z'); // Thursday 11am AEDT; daylight saving ends on Sunday 4 April
+    const slots = slotsMod.candidateSlots(hours, now);
+    const nineAm = (list) => list.filter((s) => hhmm(s.start) === '9:00').map((s) => s.start.toISOString());
+    assert.deepEqual(nineAm(slots).slice(0, 4), ['2027-04-01T22:00:00.000Z', '2027-04-04T23:00:00.000Z', '2027-04-05T23:00:00.000Z', '2027-04-06T23:00:00.000Z'],
+      'Friday 9am AEDT (UTC+11); from Monday, 9am AEST (UTC+10)');
+    // Daylight saving starts on Sunday 3 October: Friday 1st is AEST, Tuesday 5th AEDT (Monday 4th is Labour Day).
+    assert.deepEqual(nineAm(slots.filter((s) => s.dateKey >= '2027-10-01' && s.dateKey <= '2027-10-05')), ['2027-09-30T23:00:00.000Z', '2027-10-04T22:00:00.000Z']);
+    // Hours across a change of the clocks. Sydney's clocks change on a Sunday, which is closed, but the booking
+    // time zone is a setting: Jerusalem's go from 2am to 3am on a Friday. No time is offered twice.
+    const jerusalem = { ...hours, timezone: 'Asia/Jerusalem', start_time: '00:00', end_time: '06:00' };
+    const night = slotsMod.candidateSlots(jerusalem, now, { day: '2028-03-24' });
+    const local = (d) => new Intl.DateTimeFormat('en-AU', { timeZone: 'Asia/Jerusalem', hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }).format(d);
+    assert.deepEqual(night.map((s) => local(s.start)), ['00:00', '00:30', '01:00', '01:30', '03:00', '03:30', '04:00', '04:30', '05:00', '05:30']);
+    assert.ok(night.every((s, i) => i === 0 || s.start - night[i - 1].start === 30 * 60000), 'half an hour apart in real time');
+  });
+
+  it('takes out busy times with the buffer around them; a date is full only when every time is taken', () => {
+    const now = new Date('2026-12-14T00:00:00Z');
+    const slots = slotsMod.candidateSlots(hours, now).filter((s) => s.dateKey <= '2026-12-16');
+    const busy = [{ start: '2026-12-14T23:00:00Z', end: '2026-12-14T23:45:00Z' }]; // Tuesday 10am to 10:45am
+    let free = slotsMod.freeSlots(slots, { busy });
+    const tuesday = (list) => list.filter((s) => s.dateKey === '2026-12-15').map((s) => hhmm(s.start));
+    assert.deepEqual(tuesday(free).slice(0, 4), ['9:00', '9:30', '11:00', '11:30'], '10:00 and 10:30 overlap the busy time');
+    free = slotsMod.freeSlots(slots, { busy, buffer_minutes: 15 });
+    assert.deepEqual(tuesday(free).slice(0, 3), ['9:00', '11:00', '11:30'], '9:45 to 11:00 kept free: the busy time and 15 minutes either side');
+    // Calls booked here take only their own times: the rest of the date stays open.
+    const bookings = [{ start: '2026-12-14T22:00:00Z', end: '2026-12-14T22:30:00Z' }, { start: '2026-12-15T03:00:00Z', end: '2026-12-15T03:30:00Z' }];
+    free = slotsMod.freeSlots(slots, { bookings });
+    assert.equal(tuesday(free).length, 12, 'two calls booked, twelve times left');
+    assert.ok(!tuesday(free).includes('9:00') && !tuesday(free).includes('14:00'));
+    // Busy from 8am to 4pm, in pieces that overlap and come in no order: Tuesday has nothing left.
+    const allDay = [{ start: '2026-12-15T01:00:00Z', end: '2026-12-15T05:00:00Z' }, { start: '2026-12-14T21:00:00Z', end: '2026-12-15T00:00:00Z' },
+      { start: '2026-12-14T23:30:00Z', end: '2026-12-15T02:00:00Z' }];
+    free = slotsMod.freeSlots(slots, { busy: allDay });
+    assert.equal(tuesday(free).length, 0);
+    assert.equal(free.filter((s) => s.dateKey === '2026-12-16').length, 14, 'Wednesday is open');
+    // Busy from 8am to 3:30pm leaves the last time, 3:30pm to 4pm.
+    free = slotsMod.freeSlots(slots, { busy: [...allDay.slice(1), { start: '2026-12-15T01:00:00Z', end: '2026-12-15T04:30:00Z' }] });
+    assert.deepEqual(tuesday(free), ['15:30']);
+  });
+
+  it('a call being moved doesn’t stand in its own way', () => {
+    const busy = [{ start: '2026-12-15T00:00:00Z', end: '2026-12-15T01:30:00Z' }];
+    assert.deepEqual(slotsMod.withoutInterval(busy, '2026-12-15T00:30:00Z', '2026-12-15T01:00:00Z'), [
+      { start: '2026-12-15T00:00:00.000Z', end: '2026-12-15T00:30:00.000Z' },
+      { start: '2026-12-15T01:00:00.000Z', end: '2026-12-15T01:30:00.000Z' },
+    ]);
+    assert.deepEqual(slotsMod.withoutInterval(busy, '2026-12-16T00:00:00Z', '2026-12-16T00:30:00Z'), busy);
+  });
+});
+
+describe('booking page: the form and who may use it', () => {
+  const b = DEFAULT_SETTINGS.booking;
+  const ok = { name: '  Jane   Doe ', email: ' Jane@Brand.com.au ', start: '2026-12-15T00:00:00.000Z', location: 'meet', time_zone: 'Australia/Sydney' };
+
+  it('tidies the form and names the field to fix', () => {
+    const data = bookingsMod.cleanBookingInput({ ...ok, notes: 'Hello <b>there</b>', website: 'https://www.brand.com.au/about' }, b);
+    assert.equal(data.name, 'Jane Doe');
+    assert.equal(data.email, 'jane@brand.com.au');
+    assert.equal(data.notes, 'Hello bthere/b');
+    assert.equal(data.website, 'https://www.brand.com.au/about');
+    assert.equal(data.timeZone, 'Australia/Sydney');
+    const code = (input) => { try { bookingsMod.cleanBookingInput(input, b); return null; } catch (err) { return err.code; } };
+    assert.equal(code({ ...ok, name: ' ' }), 'name');
+    assert.equal(code({ ...ok, email: 'jane@brand' }), 'email');
+    assert.equal(code({ ...ok, location: 'phone' }), 'phone', 'a phone call needs a number');
+    assert.equal(code({ ...ok, location: 'phone', phone: '+61 2 9000 0000' }), null);
+    assert.equal(code({ ...ok, start: 'soon' }), 'start');
+    assert.equal(bookingsMod.cleanBookingInput({ ...ok, location: 'teleport' }, b).location, 'meet', 'an unknown way to meet becomes the first one offered');
+    assert.equal(bookingsMod.cleanBookingInput({ ...ok, website: 'not a site', time_zone: 'Mars/Base' }, b).website, '');
+    assert.equal(bookingsMod.cleanBookingInput({ ...ok, time_zone: 'Mars/Base' }, b).timeZone, null);
+  });
+
+  it('answers humanstudios.co, its Shopify addresses and the app itself, not other websites', () => {
+    const req = { protocol: 'https', headers: {}, get: () => 'outreach.example.test' };
+    for (const o of ['https://www.humanstudios.co', 'https://humanstudios.co', 'https://human-studios.myshopify.com', 'https://abc123.shopifypreview.com', 'https://outreach.example.test', undefined]) {
+      assert.equal(bookingOriginAllowed(o, req), true, String(o));
+    }
+    for (const o of ['https://evil.example', 'http://www.humanstudios.co', 'https://humanstudios.co.evil.example', 'https://x.myshopify.com.evil.example']) {
+      assert.equal(bookingOriginAllowed(o, req), false, o);
+    }
+  });
+
+  it('the private link goes to the booking page with the booking’s key', () => {
+    assert.equal(bookingsMod.manageUrl(b, 'abc_DEF-123'), 'https://www.humanstudios.co/pages/book-a-call?booking=abc_DEF-123');
+    assert.equal(bookingsMod.hashToken('x').length, 64);
   });
 });

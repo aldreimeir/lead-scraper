@@ -395,7 +395,7 @@ export function Tabs({ tabs, value, onChange, className }) {
   );
 }
 
-export function CopyField({ value, className }) {
+export function CopyField({ value, className, multiline }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -412,7 +412,7 @@ export function CopyField({ value, className }) {
     setTimeout(() => setCopied(false), 1600);
   };
   return (
-    <div className={cx('copy-field', className)}>
+    <div className={cx('copy-field', multiline && 'multiline', className)}>
       <code>{value}</code>
       <button type="button" onClick={copy} className={cx('kbtn', copied && 'lit-key')}>{copied ? 'Copied' : 'Copy'}</button>
     </div>

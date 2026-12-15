@@ -184,6 +184,8 @@ textarea { line-height: 1.6; resize: vertical; }
 /* Copy field */
 .copy-field { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: var(--r-field); background: var(--surface); border: 1px solid var(--line); }
 .copy-field code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; color: var(--text); user-select: all; }
+.copy-field.multiline { align-items: flex-start; }
+.copy-field.multiline code { padding: 5px 0; white-space: pre-wrap; word-break: break-all; font-size: 11.5px; line-height: 1.6; }
 
 /* Keyboard hint */
 .kbd { display: inline-block; padding: 0 5px; border-radius: 2px; font-family: var(--mono); font-size: 11px; color: var(--cream-300);
@@ -353,6 +355,8 @@ textarea { line-height: 1.6; resize: vertical; }
 .viz-dot.bad { fill: var(--viz-bad); }
 .viz-bar { fill: var(--viz-bar); }
 .viz-bar.on { fill: var(--viz-ink); }
+.viz-bar.lift { fill: var(--viz-ink-2); }
+.viz-bar.on.lift { fill: var(--viz-ink); opacity: .8; }
 .viz-cross { stroke: var(--viz-ink-2); stroke-width: 1; shape-rendering: crispEdges; opacity: .7; }
 .viz-strip-title { font-size: 10px; font-weight: 400; letter-spacing: .14em; text-transform: uppercase; fill: var(--viz-ink-2); }
 .viz-empty { font-size: 13px; fill: var(--viz-ink-2); }

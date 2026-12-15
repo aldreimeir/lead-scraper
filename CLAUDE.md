@@ -15,7 +15,9 @@ The owner doesn't want to do anything by hand to see a change live. When you've 
 
 The rest is automatic (`.github/workflows/ci.yml`). GitHub Actions runs the full test suite and builds the
 dashboard. When that passes on a `claude/*` branch, `main` moves to the tested commit (or the branch is
-merged, if `main` has moved on). Railway deploys `main`, so the live site updates a few minutes after the push.
+merged, if `main` has moved on). Railway deploys `claude/sleepy-cori-ymo29z` (the repository's default branch), and
+the same release moves that branch to `main` (`DEPLOY_BRANCH` in ci.yml), so the live site updates a few minutes
+after the push. Don't commit to that branch yourself.
 
 If the release fails (failing tests, or a merge conflict with `main`), the site keeps running the previous
 version. Fix it on your branch and push again. For a conflict, merge `origin/main` into your branch first.
@@ -42,6 +44,20 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
+  The booking page's scheduler is in `src/booking/`: `calendar.js` talks to Google Calendar (the same OAuth client
+  as Gmail; purpose 'calendar' in the shared callback in `src/routes/gmail.js`), `slots.js` works out free times,
+  `bookings.js` books, moves, cancels and keeps up with changes made in the calendar (it asks Google for busy times
+  in parts of at most 90 days, Google's limit), and `widget/widget.js` is the browser script humanstudios.co loads
+  from `/book/widget.js` (`page.js` is the app's own `/book` page). By the owner's choice, every weekday (Monday to
+  Friday, Sydney dates) is open up to the end of the month a year ahead, except past dates, NSW public holidays and
+  dates with every time taken (booked or busy in Google Calendar); Saturdays and Sundays are closed. There are no
+  weekday, notice, days-ahead or calls-a-day settings. Its public
+  API is `/api/public/booking` (`src/routes/booking.js`, before the login, for allowed origins only); settings are
+  the `booking` section. The free times are kept ready (`keepTimesReady` reads the calendar every minute; a visitor
+  gets the last answer, never waits for Google), the theme's `sections/hs-booking.liquid` asks for them while the
+  script loads (`window.hsBookingTimes`, read by `earlyTimes` in widget.js), and the script shows the calendar's
+  frame until they come; keep the page free of a "loading" line. A booking marks its lead `booked` (`booked_at`), which stops queued emails like a reply.
+  `src/routes/admin.js` feeds the Admin page (`/admin`).
   In production it also serves `frontend/dist`.
 - `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`. The look follows
   humanstudios.co's flat style: `src/instrument.css` (the base; it keeps RawLeads' class names and layout) and
@@ -52,7 +68,7 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   red, green, gold and blue are kept for status. Don't bring back RawLeads' orange or its instrument-panel effects.
   Helvetica comes from the computer: don't commit Helvetica, Braun Linear or any other font files that aren't openly
   licensed, as this repository is public.
-  Nav: Overview, Find, Leads, Outreach, Reputation, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
+  Nav: Overview, Find, Leads, Outreach, Reputation, Admin, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
   RawLeads' Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
   The Cadences tab between them is this app's own (`pages/outreach/OutreachCadences.jsx`, `CadencePage.jsx`; API in
   `src/routes/cadences.js`): Salesloft-style sequences of email steps, sent by the paced sender, with A/B versions
@@ -63,6 +79,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `pages/Reputation.jsx` charts Google Postmaster Tools' spam rate (`src/email/postmaster.js` reads it, with the same
   Google OAuth client as Gmail) and shows the brakes from `src/email/reputation.js`; `components/ReputationAlert.jsx`
   is the warning pop-up on every other page.
+  `pages/Admin.jsx` tracks leads to booked calls (weekly charts in `components/WeeklyCharts.jsx`, one small chart per
+  measure); Settings → Booking connects Google Calendar and sets the hours.
 - Tests: `backend/test/unit.test.js` (no database) and `backend/test/integration.test.js` (fakes Google's
   OAuth, Gmail and Postmaster Tools APIs, plus a local SMTP and IMAP server from `test/helpers/mockMail.js`).
 
@@ -101,7 +119,12 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   so emails end at "Best," rather than with `{{sender_first_name}}`.
 - The booking link ("Book a call: <full link>", `booking_url` in the sender settings) is a plain-text line above
   "Best," (`withBookingLine` in `src/email/signature.js`), never an HTML button in a plain email; only the Builder and
-  the designed format show it as a button. Keep it the full link, with no shortener or tracking parameters, added
+  the designed format show it as a button. It starts as the cal.com link and moves to the booking page on
+  humanstudios.co, once, the first time Google Calendar works for it (`useBookingPageLink` in `src/settings.js`). Keep it the full link, with no shortener or tracking parameters, added
   once. First emails can leave it out (`booking_first_emails`), and careful mode leaves it out of first emails.
+- The booking page carries no booking service's name, logo or link: it's this app's own scheduler, in the site's
+  look. Don't bring back an embedded third-party scheduler. Booking tokens are stored only as hashes, the public
+  booking API answers only allowed origins (`BOOKING_ORIGINS`), and a booked lead is never emailed by a sequence.
+- The Admin page and everything else count replies and booked calls, never opens or clicks.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

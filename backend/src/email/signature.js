@@ -40,13 +40,14 @@ export function dropSignoffNameInDesign(design) {
 }
 
 // ---- The booking link ("Book a call") ----
-// A plain line above the closing line: "Book a call: https://cal.com/…". Email apps turn a written-out
-// address into a link by themselves, so it's one tap on a phone. A real button needs HTML, and HTML is
-// what moves cold email into Gmail's Promotions tab, so only the opt-in HTML emails (the Builder and the
-// designed format) show it as a button, with this same line in their plain-text part.
+// A plain line above the closing line: "Book a call: https://www.humanstudios.co/pages/book-a-call".
+// Email apps turn a written-out address into a link by themselves, so it's one tap on a phone. A real
+// button needs HTML, and HTML is what moves cold email into Gmail's Promotions tab, so only the opt-in
+// HTML emails (the Builder and the designed format) show it as a button, with this same line in their
+// plain-text part.
 
-/** The link without https:// or a trailing slash, lower-cased, to spot it already in an email. */
-const bareLink = (url) => String(url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+/** The link without https://, www. or a trailing slash, lower-cased, to spot it already in an email. */
+const bareLink = (url) => String(url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
 
 /** Does this text already carry the link? */
 export function hasLink(text, url) {

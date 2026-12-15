@@ -250,7 +250,7 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Status">
                     <Select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-                      {['new', 'contacted', 'replied', 'bounced', 'unsubscribed'].map((s) => <option key={s} value={s}>{label(s)}</option>)}
+                      {['new', 'contacted', 'replied', 'booked', 'bounced', 'unsubscribed'].map((s) => <option key={s} value={s}>{label(s)}</option>)}
                     </Select>
                   </Field>
                   <Field label="Tags" hint="Your own labels, e.g. “met at event”. Filter by them on the Leads page.">

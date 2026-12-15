@@ -60,6 +60,7 @@ before(async () => {
     GOOGLE_TOKEN_URL: `${mock.base}/token`,
     GOOGLE_REVOKE_URL: `${mock.base}/revoke`,
     POSTMASTER_API_BASE: mock.base,
+    CALENDAR_API_BASE: mock.base,
     GOOGLE_CLIENT_ID: '',
     GOOGLE_CLIENT_SECRET: '',
   });
@@ -74,6 +75,7 @@ before(async () => {
     inbox: await import('../src/email/inbox.js'),
     settings: await import('../src/settings.js'),
     guards: await import('../src/email/guards.js'),
+    bookings: await import('../src/booking/bookings.js'),
   };
   // The sender checks humanstudios.co's real DNS (SPF, DKIM, Spamhaus) before sending. Start from a
   // recent passing check so the tests don't depend on the live records; the guard test sets others.
@@ -800,6 +802,47 @@ test('settings saved before the 3% bounce limit move to it once', { skip }, asyn
   await api('PUT', '/api/settings', { sending: { bounce_pause_rate: 0.05 } });
   await migrateSettings();
   assert.equal((await getSettings({ fresh: true })).sending.bounce_pause_rate, 0.05);
+});
+
+test('the emails’ booking link moves from cal.com to the booking page once, when Google Calendar works', { skip }, async () => {
+  const { DEFAULT_SETTINGS, CAL_BOOKING_URL, BOOKING_PAGE_URL, useBookingPageLink, getSettings, updateSettings } = mods.settings;
+  const { query, one } = mods.db;
+  const saved = async () => (await getSettings({ fresh: true })).sender.booking_url;
+  const notYet = () => query(`DELETE FROM settings WHERE key = 'state:booking_page_link'`);
+  for (const link of [CAL_BOOKING_URL, `${CAL_BOOKING_URL}/`, 'http://www.cal.com/Human.Studios/initial-consultation']) {
+    await notYet();
+    await updateSettings({ sender: { booking_url: link } });
+    assert.equal(await useBookingPageLink(), true, link);
+    assert.equal(await saved(), BOOKING_PAGE_URL, link);
+  }
+  // Once only: a cal.com link chosen afterwards is left alone.
+  await updateSettings({ sender: { booking_url: CAL_BOOKING_URL } });
+  assert.equal(await useBookingPageLink(), false);
+  assert.equal(await saved(), CAL_BOOKING_URL);
+  // Another link someone chose is theirs, and an empty one (no booking line) stays empty.
+  for (const link of ['https://calendly.com/human-studios', `${CAL_BOOKING_URL}?month=2026-12`, '']) {
+    await notYet();
+    await updateSettings({ sender: { booking_url: link } });
+    assert.equal(await useBookingPageLink(), false, link);
+    assert.equal(await saved(), link);
+  }
+  // The default moves too, from saved sender settings without a booking link (the rest of them stay)
+  // and with no sender settings saved at all.
+  await notYet();
+  await updateSettings({ sender: { booking_url: CAL_BOOKING_URL, signature: 'HUMAN STUDIOS\nWEB. www.humanstudios.co' } });
+  const before = (await one(`SELECT value FROM settings WHERE key = 'sender'`)).value;
+  await query(`UPDATE settings SET value = value - 'booking_url' WHERE key = 'sender'`);
+  assert.equal(await saved(), DEFAULT_SETTINGS.sender.booking_url);
+  assert.equal(await useBookingPageLink(), true);
+  assert.deepEqual([await saved(), (await getSettings({ fresh: true })).sender.signature], [BOOKING_PAGE_URL, 'HUMAN STUDIOS\nWEB. www.humanstudios.co']);
+  await notYet();
+  await query(`DELETE FROM settings WHERE key = 'sender'`);
+  assert.equal(await useBookingPageLink(), true);
+  assert.deepEqual((await one(`SELECT value FROM settings WHERE key = 'sender'`)).value, { booking_url: BOOKING_PAGE_URL });
+  // Back as it was, for the tests after this one (connecting Google Calendar moves it again).
+  await notYet();
+  await query(`UPDATE settings SET value = $1::jsonb WHERE key = 'sender'`, [JSON.stringify({ ...before, booking_url: CAL_BOOKING_URL })]);
+  await getSettings({ fresh: true });
 });
 
 test('saved emails stop ending with the sender’s first name; an unchanged signature takes the new layout', { skip }, async () => {
@@ -1883,4 +1926,307 @@ test('importing an Apollo export fills in leads you already have instead of skip
     await mods.db.query('DELETE FROM leads WHERE id = ANY($1)', [[hello, contacted, named, variant, ...made]]);
     await mods.db.query("DELETE FROM suppressions WHERE email = 'jack@imptest-optout.com.au'");
   }
+});
+
+test('booking page: connect Google Calendar, free times, book, move, cancel, and changes made in the calendar', { skip }, async () => {
+  const { db, bookings } = mods;
+  const site = { Origin: 'https://www.humanstudios.co' };
+  const from = (ip) => ({ ...site, 'X-Forwarded-For': ip }); // each visitor has their own limit
+  const fresh = () => bookings.forgetBusyTimes(); // Google is asked at most once a minute for the page
+  // Signed in, with the Google OAuth client saved (as the Gmail walkthrough leaves it).
+  assert.equal((await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' })).status, 200);
+  if (!(await api('GET', '/api/gmail/status')).data.clientConfigured) {
+    assert.equal((await api('POST', '/api/gmail/client', { client_id: mock.state.clientId, client_secret: mock.state.clientSecret })).status, 200);
+  }
+
+  // Before the calendar is connected, the page says booking isn't open (and gives the email address).
+  let r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('access-control-allow-origin'), 'https://www.humanstudios.co');
+  assert.equal(r.headers.get('cross-origin-resource-policy'), 'cross-origin');
+  assert.deepEqual([r.data.open, r.data.reason, r.data.email], [false, 'not_connected', 'hello@humanstudios.co']);
+  // Other websites are turned away; the browser's preflight check is answered.
+  assert.equal((await api('GET', '/api/public/booking', null, { headers: { Origin: 'https://evil.example' } })).status, 403);
+  r = await api('OPTIONS', '/api/public/booking', null, { headers: { ...site, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } });
+  assert.equal(r.status, 204);
+  assert.match(r.headers.get('access-control-allow-methods'), /POST/);
+  assert.match(r.headers.get('access-control-allow-headers'), /Content-Type/i);
+
+  // The scheduler script the booking page loads, and the app's own copy of the page: no other company's name.
+  r = await api('GET', '/book/widget.js');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /javascript/);
+  assert.equal(r.headers.get('cross-origin-resource-policy'), 'cross-origin');
+  assert.match(r.data, /data-hs-booking/);
+  r = await api('GET', '/book');
+  assert.equal(r.status, 200);
+  assert.match(r.data, /<div data-hs-booking/);
+  assert.match(r.data, /noindex/);
+  for (const text of [(await api('GET', '/book/widget.js')).data, r.data]) assert.doesNotMatch(text, /cal\.com|calendly/i);
+
+  // Settings → Booking: connect Google Calendar with the same OAuth client as Gmail.
+  let setup = (await api('GET', '/api/booking/setup')).data;
+  assert.deepEqual([setup.calendar.connected, setup.calendar.clientConfigured], [false, true]);
+  assert.equal(setup.widget.scriptUrl, 'https://outreach.example.test/book/widget.js');
+  const signIn = async () => {
+    const c = await api('POST', '/api/booking/calendar/connect');
+    assert.equal(c.status, 200);
+    return new URL(c.data.url);
+  };
+  let url = await signIn();
+  assert.deepEqual(url.searchParams.get('scope').split(' ').sort(), [
+    'email', 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.freebusy', 'openid',
+  ]);
+  assert.equal(url.searchParams.get('access_type'), 'offline');
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://outreach.example.test/api/gmail/oauth/callback');
+  let cb = await api('GET', `/api/gmail/oauth/callback?code=cal-no-scope&state=${encodeURIComponent(url.searchParams.get('state'))}`);
+  assert.equal(cb.status, 302);
+  assert.match(cb.headers.get('location'), /^\/settings\/booking\?calendar=error/, 'a sign-in without the calendar permission is refused');
+  url = await signIn();
+  const bookingLink = async () => (await api('GET', '/api/settings')).data.settings.sender.booking_url;
+  assert.equal(await bookingLink(), mods.settings.CAL_BOOKING_URL, 'emails keep the cal.com link until the calendar works');
+  cb = await api('GET', `/api/gmail/oauth/callback?code=cal-code&state=${encodeURIComponent(url.searchParams.get('state'))}`);
+  assert.equal(cb.headers.get('location'), '/settings/booking?calendar=connected&email=studio%40humanstudios.co');
+  setup = (await api('GET', '/api/booking/setup')).data;
+  assert.deepEqual([setup.calendar.connected, setup.calendar.email, setup.calendar.check.ok], [true, 'studio@humanstudios.co', true]);
+  assert.equal(await bookingLink(), mods.settings.BOOKING_PAGE_URL, 'from now on, emails link to the booking page');
+  const stored = await db.one(`SELECT value FROM settings WHERE key = 'state:calendar_account'`);
+  assert.ok(!JSON.stringify(stored.value).includes('rt-cal'), 'the lasting permission is stored encrypted');
+
+  // Booking hours: bad ones are refused. 9am to 5pm for this test. The old limits (weekdays, notice,
+  // days ahead, calls a day, the holiday switch) are gone: every date is open but past ones, holidays and
+  // full ones, so whatever is sent for them is dropped.
+  for (const bad of [{ end_time: '09:15' }, { locations: [] }, { locations: ['in_person'] }, { busy_calendars: 'not a calendar' }, { timezone: 'Mars/Base' }]) {
+    assert.equal((await api('PUT', '/api/settings', { booking: bad })).status, 400, JSON.stringify(bad));
+  }
+  r = await api('PUT', '/api/settings', { booking: { start_time: '09:00', end_time: '17:00', title: 'Initial consultation <b>', days: [1], min_notice_hours: 48, max_days_ahead: 3, max_per_day: 1, skip_public_holidays: false } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.settings.booking.title, 'Initial consultation b');
+  for (const k of ['days', 'min_notice_hours', 'max_days_ahead', 'max_per_day', 'skip_public_holidays']) assert.ok(!(k in r.data.settings.booking), k);
+
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.equal(r.data.open, true);
+  assert.equal(r.data.duration, 30);
+  assert.deepEqual(r.data.locations.map((l) => [l.key, l.label]), [['meet', 'Video call'], ['phone', 'Phone call']]);
+  // Every weekday up to the end of the month a year ahead, from the next time that hasn't started.
+  const sydneyDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(t));
+  const [ty, tm] = sydneyDay(Date.now()).split('-').map(Number);
+  assert.equal(r.data.until, new Date(Date.UTC(ty, tm + 12, 0)).toISOString().slice(0, 10));
+  assert.equal(sydneyDay(r.data.slots.at(-1)).slice(0, 7), r.data.until.slice(0, 7), 'times right up to that month');
+  assert.ok(Date.parse(r.data.slots[0]) > Date.now() && Date.parse(r.data.slots[0]) < Date.now() + 7 * 86400000, 'no notice needed');
+  const weekdays = new Set(r.data.slots.map((x) => new Date(x).toLocaleDateString('en-US', { timeZone: 'Australia/Sydney', weekday: 'short' })));
+  assert.deepEqual([...weekdays].sort(), ['Fri', 'Mon', 'Thu', 'Tue', 'Wed'], 'Saturdays and Sundays are closed');
+  assert.ok(!r.data.slots.some((x) => sydneyDay(x).endsWith('-12-25')), 'Christmas Day is a public holiday');
+  assert.ok(r.data.slots.length > 4000, `${r.data.slots.length} free times`);
+  const later = r.data.slots.filter((x) => Date.parse(x) > Date.now() + 2 * 86400000);
+  // Something already on the calendar takes its time out, this week or months ahead (another of Google's
+  // 90-day parts), and a whole day of busy leaves that date with no time at all.
+  const busyStart = later[5];
+  const farStart = r.data.slots.find((x) => Date.parse(x) > Date.now() + 200 * 86400000);
+  const fullDay = sydneyDay(r.data.slots.find((x) => Date.parse(x) > Date.now() + 300 * 86400000));
+  const onFullDay = r.data.slots.filter((x) => sydneyDay(x) === fullDay);
+  assert.ok(onFullDay.length >= 10, `${onFullDay.length} times on ${fullDay}`);
+  const halfHourFrom = (x) => ({ start: x, end: new Date(Date.parse(x) + 30 * 60000).toISOString() });
+  mock.state.calendar.busy = [halfHourFrom(busyStart), halfHourFrom(farStart),
+    { start: onFullDay[0], end: new Date(Date.parse(onFullDay.at(-1)) + 30 * 60000).toISOString() }];
+  fresh();
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(!r.data.slots.includes(busyStart));
+  assert.ok(r.data.slots.includes(later[6]));
+  assert.ok(!r.data.slots.includes(farStart), 'a busy time months ahead');
+  assert.ok(!r.data.slots.some((x) => sydneyDay(x) === fullDay), 'a date with every time busy is closed');
+  assert.ok(r.data.slots.some((x) => sydneyDay(x) > fullDay), 'and the dates after it stay open');
+
+  // The times are kept ready (every minute), so a visitor never waits for Google. A year is asked about in
+  // parts: Google answers about 90 days at a time at most (the stand-in refuses more, like Google).
+  const busyCalls = () => mock.state.calendar.calls.filter((x) => x.path === 'freeBusy');
+  const asks = () => busyCalls().length;
+  let asked = asks();
+  assert.equal((await bookings.keepTimesReady()).open, true);
+  const parts = asks() - asked;
+  assert.ok(parts >= 5, `${parts} parts`);
+  const spans = busyCalls().slice(-parts).map((c) => [Date.parse(c.body.timeMin), Date.parse(c.body.timeMax)]);
+  assert.ok(spans.every(([lo, hi]) => hi - lo <= 90 * 86400000));
+  assert.ok(spans.every(([lo], i) => i === 0 || lo === spans[i - 1][1]), 'the parts follow on from each other');
+  asked = asks();
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.equal(asks(), asked, 'a visitor gets the times kept ready');
+  assert.ok(!r.data.slots.includes(busyStart));
+  // An older answer is shown at once while a newer one comes: here the busy time was removed in Google Calendar.
+  const busyThen = mock.state.calendar.busy;
+  mock.state.calendar.busy = [];
+  bookings.ageBusyTimes(2 * 60 * 1000);
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(!r.data.slots.includes(busyStart), 'the answer kept is shown without waiting');
+  for (let i = 0; i < 50 && !r.data.slots.includes(busyStart); i += 1) {
+    await new Promise((done) => { setTimeout(done, 20); });
+    r = await api('GET', '/api/public/booking', null, { headers: site });
+  }
+  assert.ok(r.data.slots.includes(busyStart), 'the newer answer comes in the background');
+  assert.equal(asks(), asked + parts);
+  // Ten minutes old is too old to show: the visitor waits for Google.
+  mock.state.calendar.busy = busyThen;
+  bookings.ageBusyTimes(11 * 60 * 1000);
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(!r.data.slots.includes(busyStart));
+  assert.equal(asks(), asked + 2 * parts);
+
+  // A lead that was emailed, with a follow-up still to come.
+  for (const d of ['booktest.com.au', 'other.example', 'gmail.com']) {
+    await db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [d]);
+  }
+  const leadId = (await db.one(
+    `INSERT INTO leads (company, domain, website_url, email, vertical, status, last_contacted_at)
+     VALUES ('Booktest Atelier', 'booktest.com.au', 'https://booktest.com.au/', 'info@booktest.com.au', 'fashion', 'contacted', NOW()) RETURNING id`,
+  )).id;
+  const camp = (await db.one(`INSERT INTO campaigns (name, status) VALUES ('Booking test', 'active') RETURNING id`)).id;
+  const clId = (await db.one(
+    `INSERT INTO campaign_leads (campaign_id, lead_id, email, status, next_step) VALUES ($1, $2, 'info@booktest.com.au', 'in_progress', 2) RETURNING id`,
+    [camp, leadId],
+  )).id;
+  await db.query(
+    `INSERT INTO messages (direction, kind, campaign_id, campaign_lead_id, lead_id, to_email, subject) VALUES ('out', 'campaign', $1, $2, $3, 'info@booktest.com.au', 'Hello')`,
+    [camp, clId, leadId],
+  );
+
+  // The form is checked.
+  const pick = later[0];
+  const form = { start: pick, name: 'Jane Doe', email: 'Jane@Booktest.com.au', company: 'Booktest Atelier', location: 'meet', notes: 'A new identity for spring.', time_zone: 'Australia/Sydney' };
+  r = await api('POST', '/api/public/booking', { ...form, email: 'jane@' }, { headers: from('203.0.113.1') });
+  assert.deepEqual([r.status, r.data.code], [400, 'email']);
+  r = await api('POST', '/api/public/booking', { ...form, location: 'phone' }, { headers: from('203.0.113.1') });
+  assert.deepEqual([r.status, r.data.code], [400, 'phone']);
+  r = await api('POST', '/api/public/booking', { ...form, url: 'http://spam.example' }, { headers: from('203.0.113.1') });
+  assert.equal(r.status, 400, 'the hidden field only bots fill in');
+  r = await api('POST', '/api/public/booking', { ...form, start: new Date(Date.parse(pick) + 60000).toISOString() }, { headers: from('203.0.113.1') });
+  assert.deepEqual([r.status, r.data.code], [409, 'slot_gone'], 'only the times offered can be booked');
+  r = await api('POST', '/api/public/booking', { ...form, start: busyStart }, { headers: from('203.0.113.1') });
+  assert.deepEqual([r.status, r.data.code], [409, 'slot_gone'], 'a busy time can’t be booked');
+  assert.equal(await db.one('SELECT COUNT(*)::int AS n FROM bookings').then((x) => x.n), 0);
+  assert.equal(mock.state.calendar.events.size, 0);
+  r = await api('POST', '/api/public/booking', { ...form, start: busyStart }, { headers: from('203.0.113.1') });
+  assert.equal(r.status, 409, 'a sixth try is allowed');
+  r = await api('POST', '/api/public/booking', { ...form, start: busyStart }, { headers: from('203.0.113.1') });
+  assert.equal(r.status, 429, 'six tries an hour from one visitor');
+
+  // Booked: an event on the calendar with Jane invited and a Meet link; Google sends the invitation.
+  r = await api('POST', '/api/public/booking', form, { headers: from('203.0.113.2') });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  const { token } = r.data;
+  assert.match(token, /^[\w-]{30,}$/);
+  assert.deepEqual([r.data.booking.start, r.data.booking.email, r.data.booking.location], [pick, 'jane@booktest.com.au', 'meet']);
+  assert.match(r.data.booking.meetUrl, /^https:\/\/meet\.example\.test\/evt\d+$/);
+  const created = mock.state.calendar.calls.find((x) => x.method === 'POST' && x.path === 'calendars/primary/events');
+  assert.deepEqual([created.query.sendUpdates, created.query.conferenceDataVersion], ['all', '1']);
+  assert.deepEqual(created.body.attendees, [{ email: 'jane@booktest.com.au', displayName: 'Jane Doe' }]);
+  assert.equal(created.body.summary, 'Initial consultation b: Human Studios × Booktest Atelier');
+  assert.equal(created.body.start.dateTime, pick);
+  assert.equal(created.body.start.timeZone, 'Australia/Sydney');
+  assert.match(created.body.description, /A new identity for spring\./);
+  assert.ok(created.body.description.includes(`https://www.humanstudios.co/pages/book-a-call?booking=${token}`));
+  assert.doesNotMatch(JSON.stringify(created.body), /cal\.com/i);
+  // Saved and matched to the lead by its website's domain; the lead's follow-up won't go.
+  const row = await db.one('SELECT * FROM bookings WHERE email = $1', ['jane@booktest.com.au']);
+  assert.equal(row.lead_id, leadId);
+  assert.ok(!Object.values(row).includes(token), 'only a hash of the private link is kept');
+  assert.equal((await db.one('SELECT status FROM leads WHERE id = $1', [leadId])).status, 'booked');
+  assert.deepEqual(Object.values(await db.one('SELECT status, error FROM campaign_leads WHERE id = $1', [clId])), ['replied', 'Booked a call']);
+  // A lead that booked isn't offered for new sends.
+  const { blockReason } = await import('../src/email/recipients.js');
+  assert.equal(blockReason(await db.one('SELECT * FROM leads WHERE id = $1', [leadId]), { suppressions: new Set() }), 'Booked a call');
+
+  // The time is taken now, for everyone else.
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(!r.data.slots.includes(pick));
+  r = await api('POST', '/api/public/booking', { ...form, email: 'sam@other.example' }, { headers: from('203.0.113.3') });
+  assert.deepEqual([r.status, r.data.code], [409, 'slot_gone']);
+
+  // The private link: see the call, move it (Google tells Jane), cancel it.
+  assert.equal((await api('GET', '/api/public/booking/not-a-real-token-0000', null, { headers: site })).status, 404);
+  r = await api('GET', `/api/public/booking/${token}`, null, { headers: site });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.data.booking.status, r.data.canChange, r.data.booking.name], ['confirmed', true, 'Jane Doe']);
+  assert.ok(r.data.slots.includes(pick), 'its own time is free to it');
+  const newTime = later[10];
+  r = await api('POST', `/api/public/booking/${token}/reschedule`, { start: newTime }, { headers: from('203.0.113.2') });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.booking.start, newTime);
+  const patched = mock.state.calendar.calls.filter((x) => x.method === 'PATCH').at(-1);
+  assert.deepEqual([patched.query.sendUpdates, patched.body.start.dateTime], ['all', newTime]);
+  assert.deepEqual(Object.values(await db.one('SELECT start_at, reschedules FROM bookings WHERE id = $1', [row.id])).map(String), [String(new Date(newTime)), '1']);
+
+  // The dashboard: the bookings list and the Admin page.
+  r = await api('GET', '/api/bookings?scope=upcoming');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.bookings.map((b) => [b.name, b.lead_company, b.emailed, b.status]), [['Jane Doe', 'Booktest Atelier', true, 'confirmed']]);
+  r = await api('GET', '/api/admin/overview');
+  assert.equal(r.status, 200);
+  assert.ok(r.data.totals.leads >= 1);
+  assert.deepEqual([r.data.totals.booked, r.data.totals.booked_from_outreach, r.data.totals.upcoming], [1, 1, 1]);
+  assert.deepEqual(r.data.funnel.map((f) => f.key), ['found', 'emailed', 'replied', 'booked']);
+  assert.equal(r.data.weekly.length, 12);
+  assert.equal(r.data.weekly.at(-1).booked, 1);
+  assert.equal(r.data.upcoming[0].email, 'jane@booktest.com.au');
+  assert.ok(r.data.recent.some((x) => x.kind === 'booked' && x.who === 'Booktest Atelier'));
+  assert.equal(r.data.calendar.connected, true);
+  r = await api('GET', '/api/admin/people?stage=booked');
+  assert.deepEqual(r.data.people.map((p) => [p.company, p.stage, p.sent]), [['Booktest Atelier', 'booked', 1]]);
+  assert.equal(r.data.counts.booked, 1);
+  r = await api('GET', '/api/admin/people?search=booktest');
+  assert.equal(r.data.total, 1);
+  assert.equal((await api('GET', '/api/admin/overview', null, { headers: { Cookie: '' } })).status, 401, 'the Admin page needs the login');
+
+  // Jane cancels: the event comes off the calendar (Google tells her) and the lead goes back to where it was.
+  r = await api('POST', `/api/public/booking/${token}/cancel`, { reason: 'Timing changed' }, { headers: from('203.0.113.2') });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.booking.status, 'cancelled');
+  const deleted = mock.state.calendar.calls.filter((x) => x.method === 'DELETE').at(-1);
+  assert.equal(deleted.query.sendUpdates, 'all');
+  assert.deepEqual(Object.values(await db.one('SELECT status, cancelled_by, cancel_reason FROM bookings WHERE id = $1', [row.id])), ['cancelled', 'booker', 'Timing changed']);
+  assert.deepEqual(Object.values(await db.one('SELECT status, booked_at FROM leads WHERE id = $1', [leadId])), ['contacted', null]);
+  r = await api('GET', `/api/public/booking/${token}`, null, { headers: site });
+  assert.deepEqual([r.data.booking.status, r.data.canChange], ['cancelled', false]);
+  assert.equal((await api('POST', `/api/public/booking/${token}/reschedule`, { start: later[12] }, { headers: from('203.0.113.2') })).status, 409);
+
+  // Changes made in Google Calendar itself: a call deleted there, declined by the guest, or moved.
+  const book = async (start, email, ip) => {
+    const res = await api('POST', '/api/public/booking', { ...form, start, email, company: '' }, { headers: from(ip) });
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+    return db.one('SELECT * FROM bookings WHERE email = $1 AND status = $2', [email.toLowerCase(), 'confirmed']);
+  };
+  const deletedThere = await book(later[20], 'ana@gmail.com', '203.0.113.4');
+  const declined = await book(later[21], 'ben@gmail.com', '203.0.113.5');
+  const moved = await book(later[22], 'cleo@gmail.com', '203.0.113.6');
+  assert.equal(deletedThere.lead_id, null, 'a webmail address doesn’t match a lead by its domain');
+  mock.state.calendar.events.get(deletedThere.calendar_event_id).status = 'cancelled';
+  mock.state.calendar.events.get(declined.calendar_event_id).attendees[0].responseStatus = 'declined';
+  const movedEvent = mock.state.calendar.events.get(moved.calendar_event_id);
+  movedEvent.start = { dateTime: later[30] };
+  movedEvent.end = { dateTime: new Date(Date.parse(later[30]) + 30 * 60000).toISOString() };
+  assert.deepEqual(await bookings.syncBookings(), { checked: 3, changed: 3 });
+  const after = async (b) => db.one('SELECT status, cancelled_by, cancel_reason, start_at FROM bookings WHERE id = $1', [b.id]);
+  assert.deepEqual(Object.values(await after(deletedThere)).slice(0, 3), ['cancelled', 'calendar', 'Removed from Google Calendar']);
+  assert.deepEqual(Object.values(await after(declined)).slice(0, 3), ['cancelled', 'calendar', 'They declined the invitation']);
+  assert.equal((await after(moved)).start_at.toISOString(), later[30]);
+  // Cancelled from the dashboard.
+  r = await api('POST', `/api/bookings/${moved.id}/cancel`, { reason: 'Clash' });
+  assert.deepEqual([r.status, r.data.booking.status, r.data.booking.cancelled_by], [200, 'cancelled', 'owner']);
+
+  // Google Calendar API switched off in Google Cloud: the page says booking isn't open, Settings says why.
+  mock.state.calendar.disabled = true;
+  fresh();
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.deepEqual([r.data.open, r.data.reason, r.data.slots.length], [false, 'calendar_error', 0]);
+  setup = (await api('POST', '/api/booking/calendar/check')).data;
+  assert.deepEqual([setup.calendar.check.ok, setup.calendar.check.errorKind], [false, 'api_disabled']);
+  mock.state.calendar.disabled = false;
+  setup = (await api('POST', '/api/booking/calendar/check')).data;
+  assert.equal(setup.calendar.check.ok, true);
+
+  // Disconnecting revokes the permission.
+  setup = (await api('POST', '/api/booking/calendar/disconnect')).data;
+  assert.equal(setup.calendar.connected, false);
+  assert.ok(mock.state.revoked.includes('rt-cal'));
+  fresh();
+  assert.equal((await api('GET', '/api/public/booking', null, { headers: site })).data.reason, 'not_connected');
 });

@@ -5,6 +5,12 @@ import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
 // The signature before the Human Studios layout. Kept to recognise one nobody changed.
 const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
 
+// The booking link. Emails link to the cal.com calendar (CAL_BOOKING_URL) until the studio's own scheduler can
+// take bookings: the first time Google Calendar works for the booking page on humanstudios.co
+// (BOOKING_PAGE_URL), useBookingPageLink moves a cal.com link there, once.
+export const CAL_BOOKING_URL = 'https://cal.com/human.studios/initial-consultation';
+export const BOOKING_PAGE_URL = 'https://www.humanstudios.co/pages/book-a-call';
+
 // Every tunable lives here with a conservative, deliverability-first default.
 export const DEFAULT_SETTINGS = {
   sender: {
@@ -17,7 +23,7 @@ export const DEFAULT_SETTINGS = {
     // "Book a call: <link>" above the closing line of every email (email/signature.js). Plain text, which
     // email apps turn into a link by themselves: a button would need HTML, which pushes cold email into
     // Promotions. Empty = no booking line. booking_first_emails = false keeps it to follow-ups.
-    booking_url: 'https://cal.com/human.studios/initial-consultation',
+    booking_url: CAL_BOOKING_URL,
     booking_label: 'Book a call',
     booking_first_emails: true,
     // The DKIM selector set up in Google Admin (Gmail → Authenticate email): "google" unless another was chosen.
@@ -71,7 +77,28 @@ export const DEFAULT_SETTINGS = {
     start: '01:30',
     end: '07:00',
   },
+  // The booking page (src/booking/): the times people can book a call, in `timezone`, less whatever is
+  // busy on the connected Google Calendar. Every weekday (Monday to Friday) is open up to the end of the
+  // month a year ahead, except past ones, NSW public holidays and dates with no time left; Saturdays and
+  // Sundays are closed (src/booking/slots.js). There is no setting for that. Each booking is an event on the calendar with the person invited.
+  booking: {
+    enabled: true,
+    title: 'Initial consultation',
+    description: 'A first conversation about your brand and what you have in mind.',
+    duration_minutes: 30,
+    slot_minutes: 30, // a call can start every this many minutes
+    timezone: 'Australia/Sydney',
+    start_time: '09:00', // the first call starts at this time
+    end_time: '16:00', // and the last one ends by this time
+    buffer_minutes: 0, // kept free before and after every busy time
+    locations: ['meet', 'phone'], // meet (Google Meet video call) | phone | in_person
+    in_person_address: '',
+    busy_calendars: [], // other calendars whose busy times count too, besides the connected one
+    page_url: BOOKING_PAGE_URL, // where the booking page is: the link to change or cancel a call goes there
+  },
 };
+
+export const BOOKING_LOCATIONS = ['meet', 'phone', 'in_person'];
 
 let cache = null;
 let cacheAt = 0;
@@ -111,6 +138,9 @@ const LIMITS = {
   'sending.per_domain_daily_cap': [1, 20],
   'sending.bounce_pause_rate': [0.01, 0.2],
   'sending.complaint_pause_rate': [0.01, 0.2],
+  'booking.duration_minutes': [10, 180],
+  'booking.slot_minutes': [5, 120],
+  'booking.buffer_minutes': [0, 120],
 };
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -121,6 +151,17 @@ const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 export function onSenderDomain(email, domain = config.sender.domain) {
   const d = String(email || '').trim().toLowerCase().split('@')[1] || '';
   return Boolean(domain) && (d === domain || d.endsWith(`.${domain}`));
+}
+
+/** An IANA time zone this server knows, like Australia/Sydney. */
+export function validTimeZone(tz) {
+  if (!tz || typeof tz !== 'string') return false;
+  try {
+    new Intl.DateTimeFormat('en-AU', { timeZone: tz }).format(0); // eslint-disable-line no-new
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 'MM-DD' with a real day of the month. */
@@ -149,7 +190,7 @@ export function cleanBookingUrl(v) {
   let url;
   try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`); } catch { url = null; }
   if (!url || !/^https?:$/.test(url.protocol) || !url.hostname.includes('.')) {
-    throw badRequest('Enter the whole booking link, like https://cal.com/human.studios/initial-consultation, or leave it empty.');
+    throw badRequest('Enter the whole booking link, like https://www.humanstudios.co/pages/book-a-call, or leave it empty.');
   }
   if (SHORTENER_HOSTS.test(url.hostname)) throw badRequest('Use the full booking link: shortened links (bit.ly and the like) are a strong spam signal.');
   url.protocol = 'https:';
@@ -175,9 +216,51 @@ function enforceRules(s) {
   if (s.sender.reply_to && !onSenderDomain(s.sender.reply_to)) s.sender.reply_to = '';
   for (const k of ['quiet_start', 'quiet_end']) if (!validMonthDay(s.sending[k])) s.sending[k] = DEFAULT_SETTINGS.sending[k];
   s.nightly.enabled = Boolean(s.nightly.enabled);
+  for (const k of ['start_time', 'end_time']) if (!CLOCK_RE.test(String(s.booking[k]))) s.booking[k] = DEFAULT_SETTINGS.booking[k];
+  if (!validTimeZone(s.booking.timezone)) s.booking.timezone = DEFAULT_SETTINGS.booking.timezone;
+  if (!Array.isArray(s.booking.locations) || !s.booking.locations.some((l) => BOOKING_LOCATIONS.includes(l))) s.booking.locations = DEFAULT_SETTINGS.booking.locations;
+  // Booking settings that are gone (the weekdays, notice, days ahead, calls a day and the holiday switch:
+  // every weekday is open now, except past ones, holidays and full ones) are dropped from what was saved.
+  for (const k of Object.keys(s.booking)) if (!(k in DEFAULT_SETTINGS.booking)) delete s.booking[k];
+  if (!Array.isArray(s.booking.busy_calendars)) s.booking.busy_calendars = [];
   for (const k of ['start', 'end']) if (!CLOCK_RE.test(String(s.nightly[k]))) s.nightly[k] = DEFAULT_SETTINGS.nightly[k];
   if (s.nightly.start === s.nightly.end) Object.assign(s.nightly, { start: DEFAULT_SETTINGS.nightly.start, end: DEFAULT_SETTINGS.nightly.end });
   return s;
+}
+
+const plainLine = (v, max) => String(v || '').replace(/[<>\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/** The booking page's settings as they can be saved (section 'booking'). */
+function cleanBookingPatch(out) {
+  for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.booking)) delete out[k];
+  if ('enabled' in out) out.enabled = Boolean(out.enabled);
+  if ('title' in out) out.title = plainLine(out.title, 80) || DEFAULT_SETTINGS.booking.title;
+  if ('description' in out) out.description = String(out.description || '').replace(/[<>]/g, '').trim().slice(0, 500);
+  if ('timezone' in out && !validTimeZone(out.timezone)) throw badRequest('Choose a time zone like Australia/Sydney.');
+  for (const t of ['start_time', 'end_time']) {
+    if (t in out && !CLOCK_RE.test(String(out[t]))) throw badRequest('Enter the booking hours as hours and minutes, like 09:00.');
+  }
+  if ('locations' in out) {
+    out.locations = BOOKING_LOCATIONS.filter((l) => (Array.isArray(out.locations) ? out.locations : []).includes(l));
+    if (!out.locations.length) throw badRequest('Pick at least one way to meet: a video call, a phone call or in person.');
+  }
+  if ('in_person_address' in out) out.in_person_address = plainLine(out.in_person_address, 200);
+  if ('busy_calendars' in out) {
+    out.busy_calendars = [...new Set((Array.isArray(out.busy_calendars) ? out.busy_calendars : String(out.busy_calendars || '').split(/[\s,;]+/))
+      .map((c) => String(c).trim().toLowerCase()).filter(Boolean))];
+    const bad = out.busy_calendars.find((c) => !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(c));
+    if (bad) throw badRequest(`“${bad}” isn’t a calendar address. Use the calendar’s email address or its ID from Google Calendar’s settings.`);
+    if (out.busy_calendars.length > 10) throw badRequest('Add at most 10 other calendars.');
+  }
+  if ('page_url' in out) {
+    let url = null;
+    try { url = new URL(String(out.page_url || '').trim()); } catch { url = null; }
+    if (!url || url.protocol !== 'https:') throw badRequest('Enter the booking page’s full https address, like https://www.humanstudios.co/pages/book-a-call.');
+    url.hash = '';
+    url.search = '';
+    out.page_url = url.href;
+  }
+  return out;
 }
 
 function clampPatch(section, patch) {
@@ -226,6 +309,7 @@ function clampPatch(section, patch) {
       .map((d) => String(d).toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '').trim())
       .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)).slice(0, 2000);
   }
+  if (section === 'booking') cleanBookingPatch(out);
   if (section === 'nightly') {
     for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.nightly)) delete out[k];
     if ('enabled' in out) out.enabled = Boolean(out.enabled);
@@ -261,6 +345,15 @@ export async function updateSettings(patch) {
       if (next.max_delay_sec < next.min_delay_sec) next.max_delay_sec = next.min_delay_sec;
       if (!next.days?.length) next.days = DEFAULT_SETTINGS.sending.days;
       if (next.end_time <= next.start_time) next.end_time = DEFAULT_SETTINGS.sending.end_time;
+    }
+    if (section === 'booking') {
+      const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+      if (minutes(next.end_time) - minutes(next.start_time) < next.duration_minutes) {
+        throw badRequest('The booking hours need room for at least one call: the end time is too early.');
+      }
+      if (next.locations.includes('in_person') && !next.in_person_address) {
+        throw badRequest('Add the address for calls in person, or untick “In person”.');
+      }
     }
     if (section === 'nightly' && next.start === next.end) {
       throw badRequest('The nightly search needs an end time that’s different from its start time.');
@@ -323,6 +416,34 @@ const SETTINGS_MIGRATIONS = [
     run: () => moveToSignatureLayout(),
   },
 ];
+
+const sameLink = (a, b) => {
+  const bare = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');
+  return bare(a) === bare(b);
+};
+
+/**
+ * The first time Google Calendar works for the booking page (connected and checked in Settings → Booking),
+ * emails stop linking to the cal.com calendar and link to the booking page on humanstudios.co instead.
+ * Only a link that is still the cal.com one moves, saved or the default (saving the sender settings stores
+ * the whole section, so it often lives on in the database): a link someone chose is theirs, and an empty
+ * one (no booking line) stays empty. It happens once, so a link chosen afterwards is left alone.
+ */
+export async function useBookingPageLink() {
+  if (await getState('booking_page_link')) return false;
+  const current = await getSettings({ fresh: true });
+  const moved = sameLink(current.sender.booking_url, CAL_BOOKING_URL);
+  if (moved) {
+    await query(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('sender', jsonb_build_object('booking_url', $1::text), NOW())
+       ON CONFLICT (key) DO UPDATE SET value = settings.value || jsonb_build_object('booking_url', $1::text), updated_at = NOW()`,
+      [BOOKING_PAGE_URL],
+    );
+    cache = null;
+  }
+  await setState('booking_page_link', { at: new Date().toISOString(), moved });
+  return moved;
+}
 
 /**
  * Saved emails stop ending with the sender's first name ({{sender_first_name}} after "Best,"), since the

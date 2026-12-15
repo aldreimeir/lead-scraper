@@ -15,6 +15,10 @@ import settingsRoutes from './routes/settings.js';
 import outreachRoutes from './routes/outreach.js';
 import cadenceRoutes from './routes/cadences.js';
 import reputationRoutes from './routes/reputation.js';
+import bookingRoutes, { bookingPublic } from './routes/booking.js';
+import adminRoutes from './routes/admin.js';
+import { bookingPage } from './booking/page.js';
+import { startBookingSync, stopBookingSync } from './booking/bookings.js';
 import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email/unsubscribe.js';
 import { getSettings } from './settings.js';
 import { getMailbox } from './email/mailbox.js';
@@ -27,6 +31,7 @@ import { googleSpamGuard } from './email/reputation.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distDir = process.env.FRONTEND_DIST || path.resolve(here, '../../frontend/dist');
+const widgetFile = path.join(here, 'booking/widget/widget.js');
 
 export function createApp() {
   const app = express();
@@ -78,6 +83,20 @@ export function createApp() {
     return res.type('html').send(unsubscribePage({ email: t.email, state: 'done', senderName: await senderName() }));
   });
 
+  // ---- The booking scheduler (public): the script the booking page on humanstudios.co loads, and the
+  // app's own copy of the page. Another website may load the script, so it's marked cross-origin.
+  app.get('/book/widget.js', (_req, res) => {
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.set('Access-Control-Allow-Origin', '*');
+    res.set('Cache-Control', 'public, max-age=300');
+    res.type('application/javascript');
+    res.sendFile(widgetFile);
+  });
+  app.get('/book', async (_req, res) => {
+    res.set('Cache-Control', 'no-cache').set('X-Robots-Tag', 'noindex');
+    res.type('html').send(bookingPage(await getSettings()));
+  });
+
   // ---- Auth
   app.get('/api/auth/me', (req, res) => {
     res.json({ user: currentUser(req), authConfigured: authConfigured() });
@@ -87,6 +106,7 @@ export function createApp() {
 
   // ---- API
   app.use('/api', gmailPublic); // OAuth callback (validated by signed state + cookie)
+  app.use('/api/public/booking', bookingPublic); // the booking page on humanstudios.co (src/routes/booking.js)
   app.use('/api', requireAuth);
   app.use('/api', scrapeRoutes);
   app.use('/api', leadRoutes);
@@ -96,6 +116,8 @@ export function createApp() {
   app.use('/api', outreachRoutes);
   app.use('/api', cadenceRoutes);
   app.use('/api', reputationRoutes);
+  app.use('/api', bookingRoutes);
+  app.use('/api', adminRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
 
   // ---- Frontend (built React app) with SPA fallback
@@ -164,6 +186,8 @@ if (isMain) {
       startInboxSync();
       // Google's spam rate for the domain, a few times a day; a high number pauses sending straight away.
       startPostmasterSync({ afterSync: () => googleSpamGuard() });
+      // Calls moved, deleted or declined in Google Calendar, every 10 minutes.
+      startBookingSync();
     }
   });
   // Railway sends SIGTERM when it replaces or restarts the server (railway.json gives it 30 seconds
@@ -178,6 +202,7 @@ if (isMain) {
     server.close();
     stopInboxSync();
     stopPostmasterSync();
+    stopBookingSync();
     await Promise.allSettled([
       stopJobRunner({ reason: why === 'crash' ? 'crash' : 'shutdown', waitMs: 15000 }),
       stopSender({ waitMs: 15000 }),

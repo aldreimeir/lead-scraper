@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { get, post } from '../api.js';
 import { usePoll } from '../hooks.js';
 import { cx, ThemeSwitch } from './ui.jsx';
-import { IconChart, IconSearch, IconUsers, IconSend, IconShield, IconSettings, IconLogout } from './Icons.jsx';
+import { IconChart, IconGrid, IconSearch, IconUsers, IconSend, IconShield, IconSettings, IconLogout } from './Icons.jsx';
 import ReputationAlert from './ReputationAlert.jsx';
 
 // The nav row: words on desktop, icons on small screens, settings is always a gear.
@@ -13,6 +13,7 @@ const NAV = [
   { to: '/leads', label: 'Leads', icon: IconUsers },
   { to: '/outreach', label: 'Outreach', icon: IconSend }, // RawLeads' paper plane
   { to: '/reputation', label: 'Reputation', icon: IconShield, badge: 'reputation' },
+  { to: '/admin', label: 'Admin', icon: IconGrid }, // leads to booked calls, in one place
   { to: '/settings', label: 'Settings', icon: IconSettings, settings: true },
 ];
 

@@ -66,11 +66,13 @@ export const STATUS_TONE = {
   draft: 'neutral', active: 'good', paused: 'warn',
   queued: 'neutral', running: 'info', done: 'good', cancelled: 'warn',
   reply: 'good', negative: 'warn', unsubscribe: 'warn', bounce: 'bad', soft_bounce: 'warn', auto_reply: 'neutral', complaint: 'bad',
+  booked: 'good', confirmed: 'good', held: 'neutral',
 };
 
 export const STATUS_LABEL = {
   in_progress: 'In sequence', pending: 'Waiting', soft_bounce: 'Soft bounce', auto_reply: 'Auto-reply', negative: 'Not interested',
   unsubscribe: 'Unsubscribe', reply: 'Reply', bounce: 'Bounce', complaint: 'Called it spam',
+  booked: 'Booked a call', confirmed: 'Upcoming', held: 'Held',
 };
 
 export const label = (s) => STATUS_LABEL[s] || (s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ') : '—');
