@@ -540,11 +540,16 @@
   // have scrolled far down the list of times, and the form would otherwise open half-way down, under the header.
   Booking.prototype.reveal = function (focusEl) {
     if (focusEl) focusEl.focus({ preventScroll: true });
+    if (!this.root.scrollIntoView) return;
     var cover = headerCover();
-    if (this.root.scrollIntoView && this.root.getBoundingClientRect().top < cover + 8) {
-      var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var how = still ? 'auto' : 'smooth';
+    if (this.root.getBoundingClientRect().top < cover + 8) {
       this.root.style.scrollMarginTop = Math.round(cover + 24) + 'px';
-      this.root.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+      this.root.scrollIntoView({ behavior: how, block: 'start' });
+    } else if (focusEl && focusEl.getBoundingClientRect().bottom > window.innerHeight) {
+      // The top is in view, but the field with the focus is below the bottom of a short window: show the field.
+      focusEl.scrollIntoView({ behavior: how, block: 'nearest' });
     }
   };
 
