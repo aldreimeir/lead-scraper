@@ -368,8 +368,10 @@ The dashboard, the API, the scraper queue, the sender and the inbox sync all run
 from the `Dockerfile` in this repo, and `railway.json` already selects it.
 
 1. **Create the project.** In Railway: **New Project → Deploy from GitHub repo** → choose this repo.
-   Railway deploys `main` and redeploys by itself whenever `main` changes. You can check the branch under the
-   service's **Settings → Source**.
+   Railway redeploys by itself whenever the branch it deploys changes. This project's service deploys
+   `claude/sleepy-cori-ymo29z` (the repository's default branch), and every release moves that branch to `main`
+   (`DEPLOY_BRANCH` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)), so the live site follows `main`.
+   You can check the branch under the service's **Settings → Source**.
 2. **Add Postgres.** In the project: **+ New → Database → PostgreSQL**.
 3. **Set variables** on the app service (**Variables** tab). See [`.env.example`](.env.example):
 
@@ -404,13 +406,14 @@ Every change deploys itself. Nothing needs merging or redeploying by hand.
 
 1. Claude Code pushes changes to a `claude/…` branch.
 2. GitHub Actions runs the full test suite and builds the dashboard ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
-3. If everything passes, `main` moves to that commit automatically. If anything fails, `main` stays as it is,
-   and the live site keeps running the previous version.
-4. Railway sees the change to `main` and redeploys. A new version only takes over once its health check passes,
+3. If everything passes, `main` moves to that commit automatically, and so does the branch Railway deploys. If
+   anything fails, `main` stays as it is, and the live site keeps running the previous version.
+4. Railway sees the change and redeploys. A new version only takes over once its health check passes,
    so a version that fails to start never replaces the running one. A search running at the time carries on
    in the new version.
 
-Edits made directly on `main` (for example on github.com) deploy straight away. The tests still run on them.
+Edits made directly on `main` (for example on github.com) reach the live site with the next release, when
+Railway's branch moves to `main` again. The tests still run on them.
 
 ---
 

@@ -1,5 +1,6 @@
 # Tests every push. When the tests pass on a claude/* branch (where Claude Code works), main is moved
-# to that exact commit, and Railway redeploys main automatically. Nobody has to merge or redeploy by hand.
+# to that exact commit, and so is the branch Railway deploys (DEPLOY_BRANCH below), so Railway redeploys
+# automatically. Nobody has to merge or redeploy by hand.
 name: Test and release
 
 on:
@@ -101,5 +102,31 @@ jobs:
             *)
               echo "::error::Unexpected compare status: $status"; exit 1 ;;
           esac
+          echo "$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Move Railway's branch to main
+        # Railway deploys DEPLOY_BRANCH (the repository's default branch), not main, so it follows main here.
+        # main only moves forward, so this is a fast-forward. If Railway is switched to deploy main itself,
+        # set DEPLOY_BRANCH to main.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEPLOY_BRANCH: claude/sleepy-cori-ymo29z
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+          deploy_sha=$(gh api "repos/$REPO/git/ref/heads/$DEPLOY_BRANCH" --jq .object.sha)
+          if [ "$deploy_sha" = "$main_sha" ]; then
+            msg="$DEPLOY_BRANCH is already at main ($main_sha)."
+          else
+            status=$(gh api "repos/$REPO/compare/$deploy_sha...$main_sha" --jq .status)
+            if [ "$status" != "ahead" ]; then
+              echo "::error::$DEPLOY_BRANCH has commits that main doesn't, so it can't simply follow main. Merge $DEPLOY_BRANCH into main first."
+              exit 1
+            fi
+            gh api -X PATCH "repos/$REPO/git/refs/heads/$DEPLOY_BRANCH" -f sha="$main_sha" -F force=false --silent
+            msg="$DEPLOY_BRANCH moved to main ($main_sha). Railway will redeploy it."
+          fi
           echo "$msg"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"

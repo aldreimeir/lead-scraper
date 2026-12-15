@@ -15,7 +15,9 @@ The owner doesn't want to do anything by hand to see a change live. When you've 
 
 The rest is automatic (`.github/workflows/ci.yml`). GitHub Actions runs the full test suite and builds the
 dashboard. When that passes on a `claude/*` branch, `main` moves to the tested commit (or the branch is
-merged, if `main` has moved on). Railway deploys `main`, so the live site updates a few minutes after the push.
+merged, if `main` has moved on). Railway deploys `claude/sleepy-cori-ymo29z` (the repository's default branch), and
+the same release moves that branch to `main` (`DEPLOY_BRANCH` in ci.yml), so the live site updates a few minutes
+after the push. Don't commit to that branch yourself.
 
 If the release fails (failing tests, or a merge conflict with `main`), the site keeps running the previous
 version. Fix it on your branch and push again. For a conflict, merge `origin/main` into your branch first.
