@@ -644,7 +644,7 @@ function BookingSettings({ settings, onSaved }) {
             </div>
           </Card>
 
-          <Card title="When people can book" subtitle="Every day is open, up to a year ahead, except days that have passed, NSW public holidays and days with no time left (all booked, or busy in your calendar). Sydney time, like your sending hours." footer={footer}>
+          <Card title="When people can book" subtitle="Monday to Friday is open, up to a year ahead, except days that have passed, NSW public holidays and days with no time left (all booked, or busy in your calendar). Saturdays and Sundays are closed. Sydney time, like your sending hours." footer={footer}>
             <div className="space-y-5">
               <div className="grid gap-4 sm:grid-cols-3">
                 <Field label="First call at"><Input type="time" value={form.start_time} onChange={(e) => set({ start_time: e.target.value })} /></Field>

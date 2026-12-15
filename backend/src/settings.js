@@ -78,9 +78,9 @@ export const DEFAULT_SETTINGS = {
     end: '07:00',
   },
   // The booking page (src/booking/): the times people can book a call, in `timezone`, less whatever is
-  // busy on the connected Google Calendar. Every date is open up to the end of the month a year ahead,
-  // except past ones, NSW public holidays and dates with no time left (src/booking/slots.js); there is no
-  // setting for that. Each booking is an event on the calendar with the person invited.
+  // busy on the connected Google Calendar. Every weekday (Monday to Friday) is open up to the end of the
+  // month a year ahead, except past ones, NSW public holidays and dates with no time left; Saturdays and
+  // Sundays are closed (src/booking/slots.js). There is no setting for that. Each booking is an event on the calendar with the person invited.
   booking: {
     enabled: true,
     title: 'Initial consultation',
@@ -220,7 +220,7 @@ function enforceRules(s) {
   if (!validTimeZone(s.booking.timezone)) s.booking.timezone = DEFAULT_SETTINGS.booking.timezone;
   if (!Array.isArray(s.booking.locations) || !s.booking.locations.some((l) => BOOKING_LOCATIONS.includes(l))) s.booking.locations = DEFAULT_SETTINGS.booking.locations;
   // Booking settings that are gone (the weekdays, notice, days ahead, calls a day and the holiday switch:
-  // every date is open now, except past ones, holidays and full ones) are dropped from what was saved.
+  // every weekday is open now, except past ones, holidays and full ones) are dropped from what was saved.
   for (const k of Object.keys(s.booking)) if (!(k in DEFAULT_SETTINGS.booking)) delete s.booking[k];
   if (!Array.isArray(s.booking.busy_calendars)) s.booking.busy_calendars = [];
   for (const k of ['start', 'end']) if (!CLOCK_RE.test(String(s.nightly[k]))) s.nightly[k] = DEFAULT_SETTINGS.nightly[k];

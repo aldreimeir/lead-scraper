@@ -211,12 +211,12 @@ How it sends:
 - The times are there as soon as the page is: the app keeps them ready (it reads the calendar every minute, so a
   visitor never waits for Google), and the page asks for them while the script loads. Until they arrive, the
   calendar's frame shows, never a "loading" line. A booking always checks the calendar afresh first.
-- Every date can be picked, weekends included, up to the end of the month a year ahead, except dates that have
-  passed, NSW public holidays and dates with no time left. A date is only full when every one of its times is
-  booked or busy in Google Calendar; today's times that haven't started can be booked. The times on a date are the
-  hours in Settings → Booking, minus anything busy in the connected calendar (and any other calendars you list) and
-  the gap kept around meetings. To keep a day free, put an event marked Busy on it in Google Calendar. Visitors see
-  times in their own time zone, with Sydney time one click away.
+- Every weekday (Monday to Friday, Sydney time) can be picked, up to the end of the month a year ahead, except dates
+  that have passed, NSW public holidays and dates with no time left. Saturdays and Sundays are closed. A date is only
+  full when every one of its times is booked or busy in Google Calendar; today's times that haven't started can be
+  booked. The times on a date are the hours in Settings → Booking, minus anything busy in the connected calendar (and
+  any other calendars you list) and the gap kept around meetings. To keep a day free, put an event marked Busy on it
+  in Google Calendar. Visitors see times in their own time zone, with Sydney time one click away.
 - A booking goes straight into the calendar with a Google Meet link (or their phone number), and Google sends the
   invitation. People get a private link to move or cancel the call, and the invitation carries it too.
 - Each booking is matched to its lead by email address, or by website domain: the lead shows as **Booked a call**,

@@ -1683,22 +1683,28 @@ describe('booking page: free times', () => {
   const HOLIDAYS_2027 = ['2027-01-01', '2027-01-26', '2027-03-26', '2027-03-27', '2027-03-28', '2027-03-29', '2027-04-25', '2027-06-14',
     '2027-10-04', '2027-12-25', '2027-12-26', '2027-12-27', '2027-12-28'];
 
-  it('opens every date up to the end of the month a year ahead, weekends too, except NSW public holidays', () => {
+  it('opens every weekday up to the end of the month a year ahead, except NSW public holidays', () => {
     const now = new Date('2026-12-14T00:00:00Z'); // Monday 11am in Sydney
     const slots = slotsMod.candidateSlots(hours, now);
     // Today, from the next time that hasn't started: 11am is starting, so 11:30.
     assert.equal(slots[0].start.toISOString(), '2026-12-14T00:30:00.000Z');
     assert.equal(slots[0].dateKey, '2026-12-14');
     const days = [...new Set(slots.map((s) => s.dateKey))];
-    // Christmas Day, Boxing Day (a Saturday) and its extra day (Monday 28th) and New Year's Day are closed.
-    assert.deepEqual(days.filter((k) => k < '2027-01-04'), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19',
-      '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-27', '2026-12-29', '2026-12-30', '2026-12-31',
-      '2027-01-02', '2027-01-03']);
-    for (const k of HOLIDAYS_2027) assert.ok(!days.includes(k), k);
+    // Saturdays and Sundays are closed, and so are Christmas Day (Friday), Boxing Day's extra day (Monday 28th,
+    // as Boxing Day is a Saturday) and New Year's Day (Friday).
+    assert.deepEqual(days.filter((k) => k < '2027-01-04'), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18',
+      '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-29', '2026-12-30', '2026-12-31']);
+    const weekdays = [];
+    for (let t = Date.UTC(2026, 11, 14); t <= Date.UTC(2027, 11, 31); t += 86400000) {
+      const d = new Date(t);
+      if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) weekdays.push(d.toISOString().slice(0, 10));
+    }
+    const holidays = ['2026-12-25', '2026-12-26', '2026-12-28', ...HOLIDAYS_2027];
+    assert.deepEqual(days, weekdays.filter((k) => !holidays.includes(k)), 'Monday to Friday, 14 December 2026 to 31 December 2027, but the holidays');
+    assert.equal(days.length, 265);
     assert.equal(days.at(-1), '2027-12-31', 'up to the end of the month a year ahead');
-    assert.equal(days.length, 383 - 3 - HOLIDAYS_2027.length, 'every date from 14 December 2026 to 31 December 2027 but the holidays');
     assert.deepEqual([slotsMod.bookingRange(hours, now).from, slotsMod.bookingRange(hours, now).until], ['2026-12-14', '2027-12-31']);
-    assert.equal(slots.filter((s) => s.dateKey === '2026-12-19').length, 14, 'fourteen half-hours on a Saturday: 9am to the 3:30pm start that ends at 4pm');
+    assert.equal(slots.filter((s) => s.dateKey === '2026-12-17').length, 14, 'fourteen half-hours on a Thursday: 9am to the 3:30pm start that ends at 4pm');
     const last = slots.filter((s) => s.dateKey === '2026-12-15').at(-1);
     assert.deepEqual([sydney(last.start).hour, sydney(last.start).minute, sydney(last.end).hour], [15, 30, 16]);
     assert.ok(slots.every((s) => s.end - s.start === 30 * 60000));
@@ -1712,13 +1718,17 @@ describe('booking page: free times', () => {
     assert.equal(hhmm(slotsMod.candidateSlots(hours, new Date('2026-12-14T03:00:01Z'))[0].start), '14:30');
     const evening = slotsMod.candidateSlots(hours, new Date('2026-12-14T06:00:00Z')); // Monday 5pm in Sydney
     assert.deepEqual([evening[0].dateKey, hhmm(evening[0].start)], ['2026-12-15', '9:00'], 'after the last time, the next morning');
+    const friday = slotsMod.candidateSlots(hours, new Date('2026-12-18T06:00:00Z')); // Friday 5pm in Sydney
+    assert.deepEqual([friday[0].dateKey, hhmm(friday[0].start)], ['2026-12-21', '9:00'], 'after Friday, Monday morning');
   });
 
   it('checks one date at a time (for a booking)', () => {
     const now = new Date('2026-12-14T00:00:00Z');
     const day = (key) => slotsMod.candidateSlots(hours, now, { day: key });
     assert.equal(day('2026-12-14')[0].start.toISOString(), '2026-12-14T00:30:00.000Z');
-    assert.equal(day('2026-12-20').length, 14, 'a Sunday');
+    assert.equal(day('2026-12-19').length, 0, 'a Saturday');
+    assert.equal(day('2026-12-20').length, 0, 'a Sunday');
+    assert.equal(day('2026-12-21').length, 14, 'a Monday');
     assert.equal(day('2027-12-31').length, 14, 'the last date');
     assert.equal(day('2028-01-01').length, 0, 'past the end');
     assert.equal(day('2026-12-13').length, 0, 'passed');
@@ -1731,13 +1741,17 @@ describe('booking page: free times', () => {
     const now = new Date('2027-04-01T00:00:00Z'); // Thursday 11am AEDT; daylight saving ends on Sunday 4 April
     const slots = slotsMod.candidateSlots(hours, now);
     const nineAm = (list) => list.filter((s) => hhmm(s.start) === '9:00').map((s) => s.start.toISOString());
-    assert.deepEqual(nineAm(slots).slice(0, 4), ['2027-04-01T22:00:00.000Z', '2027-04-02T22:00:00.000Z', '2027-04-03T23:00:00.000Z', '2027-04-04T23:00:00.000Z'],
-      'Friday and Saturday 9am AEDT (UTC+11), Sunday and Monday 9am AEST (UTC+10)');
-    // Daylight saving starts on Sunday 3 October.
-    assert.deepEqual(nineAm(slots.filter((s) => ['2027-10-02', '2027-10-03'].includes(s.dateKey))), ['2027-10-01T23:00:00.000Z', '2027-10-02T22:00:00.000Z']);
-    // Hours across the change itself: the clocks skip from 2am to 3am, and no time is offered twice.
-    const night = slotsMod.candidateSlots({ ...hours, start_time: '00:00', end_time: '06:00' }, now, { day: '2027-10-03' });
-    assert.deepEqual(night.map((s) => hhmm(s.start)), ['0:00', '0:30', '1:00', '1:30', '3:00', '3:30', '4:00', '4:30', '5:00', '5:30']);
+    assert.deepEqual(nineAm(slots).slice(0, 4), ['2027-04-01T22:00:00.000Z', '2027-04-04T23:00:00.000Z', '2027-04-05T23:00:00.000Z', '2027-04-06T23:00:00.000Z'],
+      'Friday 9am AEDT (UTC+11); from Monday, 9am AEST (UTC+10)');
+    // Daylight saving starts on Sunday 3 October: Friday 1st is AEST, Tuesday 5th AEDT (Monday 4th is Labour Day).
+    assert.deepEqual(nineAm(slots.filter((s) => s.dateKey >= '2027-10-01' && s.dateKey <= '2027-10-05')), ['2027-09-30T23:00:00.000Z', '2027-10-04T22:00:00.000Z']);
+    // Hours across a change of the clocks. Sydney's clocks change on a Sunday, which is closed, but the booking
+    // time zone is a setting: Jerusalem's go from 2am to 3am on a Friday. No time is offered twice.
+    const jerusalem = { ...hours, timezone: 'Asia/Jerusalem', start_time: '00:00', end_time: '06:00' };
+    const night = slotsMod.candidateSlots(jerusalem, now, { day: '2028-03-24' });
+    const local = (d) => new Intl.DateTimeFormat('en-AU', { timeZone: 'Asia/Jerusalem', hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }).format(d);
+    assert.deepEqual(night.map((s) => local(s.start)), ['00:00', '00:30', '01:00', '01:30', '03:00', '03:30', '04:00', '04:30', '05:00', '05:30']);
+    assert.ok(night.every((s, i) => i === 0 || s.start - night[i - 1].start === 30 * 60000), 'half an hour apart in real time');
   });
 
   it('takes out busy times with the buffer around them; a date is full only when every time is taken', () => {

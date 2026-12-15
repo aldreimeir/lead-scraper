@@ -1844,14 +1844,14 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.equal(r.data.open, true);
   assert.equal(r.data.duration, 30);
   assert.deepEqual(r.data.locations.map((l) => [l.key, l.label]), [['meet', 'Video call'], ['phone', 'Phone call']]);
-  // Every date up to the end of the month a year ahead, weekends too, from the next time that hasn't started.
+  // Every weekday up to the end of the month a year ahead, from the next time that hasn't started.
   const sydneyDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(t));
   const [ty, tm] = sydneyDay(Date.now()).split('-').map(Number);
   assert.equal(r.data.until, new Date(Date.UTC(ty, tm + 12, 0)).toISOString().slice(0, 10));
   assert.equal(sydneyDay(r.data.slots.at(-1)).slice(0, 7), r.data.until.slice(0, 7), 'times right up to that month');
   assert.ok(Date.parse(r.data.slots[0]) > Date.now() && Date.parse(r.data.slots[0]) < Date.now() + 7 * 86400000, 'no notice needed');
-  const weekdays = new Set(r.data.slots.slice(0, 200).map((x) => new Date(x).toLocaleDateString('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short' })));
-  assert.ok(weekdays.has('Sat') && weekdays.has('Sun'), [...weekdays].join(' '));
+  const weekdays = new Set(r.data.slots.map((x) => new Date(x).toLocaleDateString('en-US', { timeZone: 'Australia/Sydney', weekday: 'short' })));
+  assert.deepEqual([...weekdays].sort(), ['Fri', 'Mon', 'Thu', 'Tue', 'Wed'], 'Saturdays and Sundays are closed');
   assert.ok(!r.data.slots.some((x) => sydneyDay(x).endsWith('-12-25')), 'Christmas Day is a public holiday');
   assert.ok(r.data.slots.length > 4000, `${r.data.slots.length} free times`);
   const later = r.data.slots.filter((x) => Date.parse(x) > Date.now() + 2 * 86400000);

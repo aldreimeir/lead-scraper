@@ -45,9 +45,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   as Gmail; purpose 'calendar' in the shared callback in `src/routes/gmail.js`), `slots.js` works out free times,
   `bookings.js` books, moves, cancels and keeps up with changes made in the calendar (it asks Google for busy times
   in parts of at most 90 days, Google's limit), and `widget/widget.js` is the browser script humanstudios.co loads
-  from `/book/widget.js` (`page.js` is the app's own `/book` page). By the owner's choice, every date is open up to
-  the end of the month a year ahead, except past dates, NSW public holidays and dates with every time taken (booked
-  or busy in Google Calendar): there are no weekday, notice, days-ahead or calls-a-day settings. Its public
+  from `/book/widget.js` (`page.js` is the app's own `/book` page). By the owner's choice, every weekday (Monday to
+  Friday, Sydney dates) is open up to the end of the month a year ahead, except past dates, NSW public holidays and
+  dates with every time taken (booked or busy in Google Calendar); Saturdays and Sundays are closed. There are no
+  weekday, notice, days-ahead or calls-a-day settings. Its public
   API is `/api/public/booking` (`src/routes/booking.js`, before the login, for allowed origins only); settings are
   the `booking` section. The free times are kept ready (`keepTimesReady` reads the calendar every minute; a visitor
   gets the last answer, never waits for Google), the theme's `sections/hs-booking.liquid` asks for them while the

@@ -1,5 +1,6 @@
-// When people can book a call. Every date is open, from now to the end of the month a year ahead, except
-// past ones, NSW public holidays and dates with no time left (every time booked, or busy in Google Calendar).
+// When people can book a call. Every weekday (Monday to Friday, in the booking time zone) is open, from now to
+// the end of the month a year ahead, except past ones, NSW public holidays and dates with no time left (every
+// time booked, or busy in Google Calendar). Saturdays and Sundays are closed, by the owner's choice.
 // The times on a date are the booking hours (settings.booking, in its time zone). Pure functions (time
 // passed in), so they're easy to test; src/booking/bookings.js adds the Google Calendar and the bookings made.
 import { zonedParts, zonedTimeToUtc, nswPublicHolidays } from '../email/policy.js';
@@ -16,6 +17,7 @@ function dateAfter(y, m, d, days) {
   const t = new Date(Date.UTC(y, m - 1, d + days));
   return [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()];
 }
+const isWeekend = (y, m, d) => new Date(Date.UTC(y, m - 1, d)).getUTCDay() % 6 === 0; // Sunday 0, Saturday 6
 
 /** The dates that can be booked: from today to the last day of the month a year ahead ('YYYY-MM-DD', local). */
 export function bookingRange(b, now = new Date()) {
@@ -42,7 +44,7 @@ export function candidateSlots(b, now = new Date(), { day = null } = {}) {
     const [y, m, d] = day ? day.split('-').map(Number) : dateAfter(today.year, today.month, today.day, i);
     const key = keyOf(y, m, d);
     if (key > until || (day && i > 0)) break;
-    if (key < today.dateKey || nswPublicHolidays(y).has(key)) continue;
+    if (key < today.dateKey || isWeekend(y, m, d) || nswPublicHolidays(y).has(key)) continue;
     // The UTC offset at the first and last start: the same, unless the clocks change during the hours,
     // and then each time is worked out on its own.
     const offset = (min) => Date.UTC(y, m - 1, d, 0, min) - zonedTimeToUtc(y, m, d, Math.floor(min / 60), min % 60, tz).getTime();
