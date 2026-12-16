@@ -163,7 +163,7 @@ export default function OutreachHistory() {
                     <td style={{ padding: '8px 12px', color: 'var(--muted)', whiteSpace: 'nowrap' }} title={r.sent_at ? 'Sent' : 'Queued'}>
                       {fmtWhen(r.sent_at || r.queued_at)}
                     </td>
-                    <td style={{ padding: '8px 12px', color: 'var(--text)' }}>
+                    <td style={{ padding: '8px 12px', color: 'var(--text)', minWidth: 150, overflowWrap: 'anywhere' }}>
                       {r.business_name ? <>{r.business_name} <span style={{ color: 'var(--muted)' }}>&lt;{r.to_email}&gt;</span></> : r.to_email || '—'}
                     </td>
                     <td style={{ padding: '8px 12px', color: 'var(--text)' }}>

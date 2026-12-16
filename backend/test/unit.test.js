@@ -2270,6 +2270,12 @@ describe('the dashboard', async () => {
     assert.match(read('studio.css'), /\[data-scroll-region\]:focus-visible \{ outline: 2px solid var\(--text\)/, 'it shows where the focus is');
   });
 
+  it('wraps long addresses in History instead of running them off a phone’s screen', () => {
+    const history = readFileSync(new URL('pages/outreach/OutreachHistory.jsx', DASH), 'utf8');
+    const to = history.slice(history.indexOf('{r.business_name ? <>') - 200, history.indexOf('{r.business_name ? <>'));
+    assert.match(to, /<td style=\{\{[^}]*overflowWrap: 'anywhere'[^}]*\}\}>\s*$/, 'the To cell lets an address break');
+  });
+
   it('imports every hook a file calls (a missing one only fails in the browser)', () => {
     const missing = [];
     for (const file of files()) {
