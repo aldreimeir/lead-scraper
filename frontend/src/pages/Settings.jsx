@@ -736,7 +736,7 @@ export default function Settings() {
   const standalone = ['suppressions', 'display'];
   return (
     <>
-      <PageHeader title="Settings" subtitle="Sending limits, your signature and the safeguards that keep email out of spam. The Gmail connection is in Outreach → Settings." />
+      <PageHeader title="Settings" docTitle={`Settings: ${TABS.find((t) => t.key === current).label}`} subtitle="Sending limits, your signature and the safeguards that keep email out of spam. The Gmail connection is in Outreach → Settings." />
       <Tabs className="!mb-6" tabs={TABS} value={current} onChange={(k) => navigate(`/settings/${k}`)} />
       {!standalone.includes(current) && <ErrorNote error={error} onRetry={reload} />}
       {!standalone.includes(current) && data?.meta?.database?.warning && (

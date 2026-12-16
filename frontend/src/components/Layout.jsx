@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { get, post } from '../api.js';
-import { usePoll } from '../hooks.js';
+import { usePageTitle, usePoll } from '../hooks.js';
 import { cx, ThemeSwitch } from './ui.jsx';
 import { IconChart, IconGrid, IconSearch, IconUsers, IconSend, IconShield, IconSettings, IconLogout } from './Icons.jsx';
 import ReputationAlert from './ReputationAlert.jsx';
@@ -97,12 +97,14 @@ export default function Layout({ user, onLogout }) {
 }
 
 /** Page heading: big title, optional count, actions on the right. */
-export function PageHeader({ title, subtitle, actions, count, trail }) {
+/** A page's title (its one h1, which also names the browser tab; docTitle overrides the tab's, e.g. "Settings: Booking"). */
+export function PageHeader({ title, subtitle, actions, count, trail, docTitle }) {
+  usePageTitle(docTitle ?? (typeof title === 'string' ? title : undefined));
   return (
     <>
       {trail && <div className="trail cap">{trail}</div>}
       <div className="section-head">
-        <h2>{title}</h2>
+        <h1>{title}</h1>
         {count != null && <span className="leads-count !ml-1">{count}</span>}
         {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
       </div>

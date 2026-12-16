@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { get } from '../api.js';
+import { usePageTitle } from '../hooks.js';
 import OutreachSend from './outreach/OutreachSend.jsx';
 import OutreachCadences from './outreach/OutreachCadences.jsx';
 import OutreachTemplates from './outreach/OutreachTemplates.jsx';
@@ -18,6 +19,7 @@ export default function Outreach() {
   const [templates, setTemplates] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loadingInit, setLoadingInit] = useState(true);
+  usePageTitle(`Outreach: ${(VIEWS.find(([k]) => k === view) || VIEWS[0])[1]}`);
 
   useEffect(() => {
     Promise.all([
@@ -39,7 +41,7 @@ export default function Outreach() {
 
   return (
     <div>
-      <div className="section-head"><h2>Outreach</h2></div>
+      <div className="section-head"><h1>Outreach</h1></div>
       <div className="src-tabs" style={{ marginBottom: 24 }}>
         {VIEWS.map(([k, l]) => (
           <button key={k} type="button" className={`src-tab${view === k ? ' active' : ''}`}

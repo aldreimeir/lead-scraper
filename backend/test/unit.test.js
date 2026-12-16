@@ -2236,4 +2236,25 @@ describe('the dashboard', async () => {
     const fixed = files().filter((f) => /#(d4a54a|e05252|ef4444|f87171)\b/i.test(readFileSync(f, 'utf8'))).map((f) => f.pathname.split('/frontend/src/')[1]);
     assert.deepEqual(fixed, []);
   });
+
+  it('gives every page its own browser-tab title and one main heading', () => {
+    const read = (path) => readFileSync(new URL(path, DASH), 'utf8');
+    const hooks = read('hooks.js');
+    assert.match(hooks, /export function usePageTitle\(title\)[\s\S]*?document\.title = title \? `\$\{title\} · \$\{APP_TITLE\}` : APP_TITLE/);
+    const layout = read('components/Layout.jsx');
+    const header = layout.slice(layout.indexOf('export function PageHeader('), layout.indexOf('\n}\n', layout.indexOf('export function PageHeader(')));
+    assert.match(header, /usePageTitle\(/, 'a page header names the browser tab');
+    assert.match(header, /<h1>\{title\}<\/h1>/, 'a page header is the page’s h1');
+    // Every page the app routes to, and the sign-in page, sets a title and has an h1 (its own, or its PageHeader's).
+    const app = read('App.jsx');
+    const pages = [...app.matchAll(/import (\w+) from '\.\/pages\/(\w+)\.jsx'/g)].map(([, name, file]) => [name, `pages/${file}.jsx`]);
+    assert.ok(pages.length >= 8, 'found the routed pages');
+    for (const [name, file] of pages) {
+      const src = read(file);
+      assert.ok(/<PageHeader\b/.test(src) || (/usePageTitle\(/.test(src) && /<h1\b/.test(src)), `${name} (${file}) sets its title and has an h1`);
+    }
+    // Tabs inside a page name the tab too.
+    assert.match(read('pages/Settings.jsx'), /docTitle=\{`Settings: \$\{/);
+    assert.match(read('pages/Outreach.jsx'), /usePageTitle\(`Outreach: \$\{/);
+  });
 });

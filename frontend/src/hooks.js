@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { get } from './api.js';
 
+export const APP_TITLE = 'Human Studios Outreach';
+
+/** The browser tab's title for this page ("Leads · Human Studios Outreach"): tabs, history and screen readers say where you are. */
+export function usePageTitle(title) {
+  useEffect(() => {
+    document.title = title ? `${title} · ${APP_TITLE}` : APP_TITLE;
+  }, [title]);
+}
+
 /** Loads `path` (re-loads when it changes). Returns { data, error, loading, reload, setData }. */
 export function useApi(path, { enabled = true } = {}) {
   const [state, setState] = useState({ data: null, error: null, loading: Boolean(path && enabled) });

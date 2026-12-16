@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { post } from '../api.js';
+import { usePageTitle } from '../hooks.js';
 import { Button, Callout, Field, Input, Led, ThemeSwitch } from '../components/ui.jsx';
 
 export default function Login({ onLogin, configured }) {
@@ -7,6 +8,7 @@ export default function Login({ onLogin, configured }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  usePageTitle('Sign in');
 
   const submit = async (e) => {
     e.preventDefault();
@@ -25,6 +27,7 @@ export default function Login({ onLogin, configured }) {
   return (
     <div className="auth-wrap flex-col gap-6">
       <form onSubmit={submit} className="auth-card" aria-label="Sign in">
+        <h1 className="sr-only">Sign in to Human Studios Outreach</h1>
         <div className="auth-logo">human studios</div>
         <div className="mb-7 flex items-center justify-center gap-2.5">
           <Led tone={configured ? 'done' : 'warn'} small />
