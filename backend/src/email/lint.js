@@ -80,7 +80,7 @@ export function lintEmail({
   // ---- Subject line
   if (subj.length > 70) add('warn', 'long_subject', 'Subject is long. 3–7 words reads like a personal email.');
   if (/[!?]{2,}|!/.test(subj)) add('warn', 'subject_punctuation', 'Avoid exclamation marks in the subject.');
-  // The signature is a design the sender chose once ("DANIEL PROIETTI", "EMAIL."), not shouting.
+  // The signature is a design the sender chose once ("JANE CITIZEN", "EMAIL."), not shouting.
   const signature = String(identity?.signature || '').trim();
   const written = signature ? ownText.split(signature).join(' ') : ownText;
   const capsWords = (`${subj} ${written}`.match(/\b[A-Z]{4,}\b/g) || []).filter((w) => !['HUMAN', 'STUDIOS', 'NSW', 'CBD', 'ASAP', 'NYFW', 'AFW', 'RSVP'].includes(w));

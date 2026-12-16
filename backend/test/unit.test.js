@@ -636,6 +636,43 @@ describe('backing off busy websites', () => {
   });
 });
 
+describe('the public repository', () => {
+  it("doesn't name the sender or give their mobile number (they live in Settings)", async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const nodeCrypto = await import('node:crypto');
+    const hash = (v) => nodeCrypto.createHash('sha256').update(v).digest('hex');
+    // Hashes, so this test doesn't name them either: the surname, and the mobile number in its three usual forms.
+    const surname = '078fae80f30dc8c8a0c522f9c1db06059212785e24b5f8637be91dc9ee0d2fcd';
+    const mobile = new Set(['4df8144965de26f4d3b23db3071d5aa6c52369935e7a9cbfbb329e0b9ff4aa2c',
+      'c36d500cb5a380cf31834c8313a46581181fa7816775ed057596346309475fb3', 'd221f2fd3e59acf85b68808f51c15ad8d05bb867e289b9d3211a7134dbacd16c']);
+    const root = path.resolve(import.meta.dirname, '..', '..');
+    const files = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (['node_modules', 'dist', '.git'].includes(e.name)) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (/\.(js|jsx|mjs|cjs|json|md|sql|css|html|liquid|example|ya?ml|txt)$/.test(e.name)) files.push(full);
+      }
+    };
+    for (const d of ['backend/src', 'backend/test', 'frontend/src', 'docs', '.github']) if (fs.existsSync(path.join(root, d))) walk(path.join(root, d));
+    for (const f of ['README.md', 'CLAUDE.md', '.env.example']) if (fs.existsSync(path.join(root, f))) files.push(path.join(root, f));
+    assert.ok(files.length > 50, `${files.length} files`);
+    const found = [];
+    for (const file of files) {
+      const text = fs.readFileSync(file, 'utf8');
+      for (const w of new Set(text.toLowerCase().match(/[a-z]{6,12}/g) || [])) if (hash(w) === surname) found.push(`${path.relative(root, file)}: the sender's surname`);
+      for (const run of text.replace(/(?<=\d)[\s().-]+(?=\d)/g, '').match(/\d{9,}/g) || []) {
+        for (let len = 9; len <= 11; len += 1) {
+          for (let i = 0; i + len <= run.length; i += 1) if (mobile.has(hash(run.slice(i, i + len)))) found.push(`${path.relative(root, file)}: the sender's mobile`);
+        }
+      }
+    }
+    assert.deepEqual([...new Set(found)], []);
+  });
+});
+
 describe('CSV exports', () => {
   it("can't carry spreadsheet formulas, but keep phone numbers as they are", async () => {
     const { stringifyCsv } = await import('../src/utils/csv.js');
