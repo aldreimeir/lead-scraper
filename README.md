@@ -340,7 +340,10 @@ reputation clean.
 - Every address's domain is checked for working mail servers (MX) before the first email.
 - Unsubscribes, bounces, "not interested" replies and your do-not-contact list are re-checked
   **right before every send**.
-- A lead can't be queued twice, and anyone who has replied is never auto-emailed again.
+- A lead can't be queued twice, and anyone who has replied is never auto-emailed again. The same goes for an
+  email address two leads share (brands of one group, say): while one lead with it is queued, has been emailed
+  in the last 30 days, replied or booked a call, the other isn't emailed, and the sender checks the address
+  again right before a first email goes.
 - **Never the same email twice by accident.** If Gmail (or the mail server) takes an email but its answer
   never arrives, or the server stops mid-send, the app doesn't send it again blind: the next try looks in
   Sent first and, if it went, records it instead. With an app password this needs Sent Mail shown in IMAP

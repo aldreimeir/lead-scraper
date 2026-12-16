@@ -365,6 +365,8 @@ ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS last_step_at TIMESTAMPTZ; --
 -- An email handed to Gmail whose answer never came (or the server stopped mid-send): its Message-ID,
 -- subject and text, so the next try looks in Sent before sending it again. Cleared once it's recorded.
 ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS send_attempt JSONB;
+-- Addresses waiting for an email (or a follow-up): two leads can share one, and it's checked as an address.
+CREATE INDEX IF NOT EXISTS idx_cl_active_email ON campaign_leads (LOWER(email)) WHERE status IN ('pending', 'in_progress');
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS variant_id INTEGER; -- the A/B variant sent (step_variants.id)
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS body_text TEXT; -- the whole email as sent, for the person's timeline
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS step_id INTEGER; -- the step it was sent for, whatever its number becomes

@@ -899,6 +899,60 @@ test('over SMTP too, an email whose answer gets lost is found in Sent instead of
   }
 });
 
+test('two leads that share an email address never both get a first email', { skip }, async () => {
+  // Two brands of one group, with the group's address (written differently) on both.
+  const make = async (company, website, email) => {
+    const r = await api('POST', '/api/leads', { company, email, website, vertical: 'fashion' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data.lead;
+  };
+  await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ('maisongroup.com.au', TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`);
+  const a = await make('Maison Group Atelier', 'https://maisongroupatelier.com.au', 'hello@maisongroup.com.au');
+  const b = await make('Maison Group Bridal', 'https://maisongroupbridal.com.au', 'Hello@MaisonGroup.com.au');
+  const items = [];
+  const blockedFor = async (lead) => {
+    const list = (await api('GET', `/api/outreach/recipients?show=all&include=${lead.id}`)).data.leads;
+    return list.find((l) => l.id === lead.id).blocked;
+  };
+  try {
+    let r = await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [a.id] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.queued, 1);
+    items.push((await mods.db.one('SELECT id FROM campaign_leads WHERE lead_id = $1', [a.id])).id);
+
+    // While the group's address waits in the queue under one brand, the other can't be queued.
+    assert.equal(await blockedFor(b), 'Same email as a lead that’s already queued or in a cadence');
+    r = await api('POST', '/api/outreach/send', { ...PLAIN, lead_ids: [b.id] });
+    assert.equal(r.status, 400);
+    assert.deepEqual(r.data.skipped, [{ reason: 'Same email as a lead that’s already queued or in a cadence', count: 1 }]);
+
+    // Once it has gone (and its follow-up is cancelled), the address rests for 30 days.
+    const before = smtp.state.sent.length;
+    assert.equal(await tick(), 'sent');
+    assert.equal(smtp.state.sent.length, before + 1);
+    assert.equal((await api('POST', `/api/outreach/history/${items[0]}/cancel`)).status, 200);
+    assert.equal(await blockedFor(b), 'Same email as a lead emailed in the last 30 days');
+
+    // One queued before this check existed is stopped just before it would go.
+    const c = await api('POST', '/api/campaigns', { template: 'brands', name: 'Queued earlier' });
+    assert.equal((await api('POST', `/api/campaigns/${c.data.campaign.id}/leads`, { lead_ids: [b.id] })).data.added, 1);
+    assert.equal((await api('POST', `/api/campaigns/${c.data.campaign.id}/start`)).status, 200);
+    const late = await mods.db.one('SELECT * FROM campaign_leads WHERE campaign_id = $1', [c.data.campaign.id]);
+    items.push(late.id);
+    assert.equal(await tick(), 'skipped');
+    const lateNow = await itemNow(late.id);
+    assert.equal(lateNow.status, 'skipped');
+    assert.equal(lateNow.error, 'This address was already emailed in the last 30 days');
+    assert.equal(smtp.state.sent.length, before + 1, 'the group got one first email');
+
+    // A reply under one brand holds the other too.
+    await mods.db.query(`UPDATE leads SET replied_at = NOW() WHERE id = $1`, [a.id]);
+    assert.equal(await blockedFor(b), 'Same email as a lead that replied');
+  } finally {
+    await retire(items);
+  }
+});
+
 test('Outreach: designed email is multipart and safe; follow-ups wait for a fresh inbox; cancel, preview and test send', { skip }, async () => {
   const design = {
     blocks: [

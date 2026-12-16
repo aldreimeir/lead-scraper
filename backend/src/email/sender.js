@@ -386,6 +386,16 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
   if (step.kind && step.kind !== 'email') return null; // a task done by hand: it waits for the person doing it
 
   if (item.next_step === 1) {
+    // Two leads can share an address (brands of one group): a first email doesn't go where another email
+    // went in the last 30 days. A one-off written by hand for this lead (origin 'direct') still goes.
+    if (item.origin !== 'direct') {
+      const earlier = await one(
+        `SELECT 1 AS x FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS} AND created_at > NOW() - INTERVAL '30 days'
+           AND LOWER(to_email) = LOWER($1) AND campaign_lead_id IS DISTINCT FROM $2 LIMIT 1`,
+        [item.email, item.id],
+      );
+      if (earlier) return setItem(item.id, { status: 'skipped', error: 'This address was already emailed in the last 30 days' });
+    }
     const mx = await domainAcceptsMail(String(item.email).split('@')[1]);
     if (mx.ok === false) {
       await query(`UPDATE leads SET email_status = 'no_mx', updated_at = NOW() WHERE id = $1`, [lead.id]);
