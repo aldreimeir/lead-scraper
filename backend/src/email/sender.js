@@ -27,6 +27,11 @@ import { chooseVariant, stepWithVariant } from './variants.js';
 export const LOCK_KEY = 72_401; // pg advisory lock: only one sender loop even if two app instances run
 const OUT_KINDS = "('campaign', 'direct')";
 
+/** Keeps people's email addresses out of the server's logs: "sarah@label.com" becomes "…@label.com". */
+export function hideAddresses(text) {
+  return String(text ?? '').replace(/[^\s@<>"'(),;:]+@(?=[^\s@<>"'(),;:]+\.)/g, '…@');
+}
+
 function todayStart(tz, now = new Date()) {
   const p = zonedParts(now, tz);
   return zonedTimeToUtc(p.year, p.month, p.day, 0, 0, tz);
@@ -451,7 +456,7 @@ export async function senderTick({ now = new Date() } = {}) {
       outcome = (await processItem(item, settings, mailbox, { careful })) ? 'sent' : 'skipped';
     } catch (err) {
       outcome = 'send_failed';
-      console.error(`[sender] ${item.email}: ${err.message}`);
+      console.error(`[sender] lead ${item.lead_id}: ${hideAddresses(err.message)}`);
     }
     // Space the next email out across the rest of today's window (a skipped lead sent nothing,
     // so the next one can go straight away; a failed attempt still waits).

@@ -418,6 +418,10 @@ test('an email whose answer gets lost is never sent twice: the next try finds it
     assert.equal((await itemNow(item3.id)).send_attempt, null);
     await retire([item.id, item2.id, item3.id]);
   });
+  // People's addresses stay out of the server's logs.
+  for (const address of ['studio@atelierlost.com.au', 'hello@goneparfums.com.au', 'info@maisonrefused.com.au']) {
+    assert.ok(!lines.some((l) => l.includes(address)), `"${address}" was logged: ${lines.find((l) => l.includes(address))}`);
+  }
   assert.ok(lines.some((l) => /found in Sent, recorded without sending again/.test(l)));
 });
 
