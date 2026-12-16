@@ -1606,6 +1606,8 @@ test('the leads list filters by the kind of email', { skip }, async () => {
 
 test('a search carries on after the server restarts, crashes or is replaced', { skip }, async () => {
   const http = await import('node:http');
+  // The stand-in brand websites run on this machine, which the crawler otherwise refuses to reach.
+  const { allowTestOrigin } = await import('../src/scraper/crawl/fetcher.js');
   const runner = await import('../src/jobs/runner.js');
   const { runScrapeJob } = await import('../src/scraper/pipeline.js');
   const { WORKER_ID } = await import('../src/jobs/lease.js');
@@ -1630,7 +1632,7 @@ test('a search carries on after the server restarts, crashes or is replaced', { 
       if (s.held) { s.waiting.push(res); return; }
       res.writeHead(200, { 'content-type': 'text/html' }).end(page);
     });
-    return new Promise((resolve) => { s.server.listen(0, '127.0.0.1', () => { s.url = `http://127.0.0.1:${s.server.address().port}/`; resolve(s); }); });
+    return new Promise((resolve) => { s.server.listen(0, '127.0.0.1', () => { s.url = `http://127.0.0.1:${s.server.address().port}/`; allowTestOrigin(s.url); resolve(s); }); });
   };
   const [a, b, slow] = await Promise.all([site(), site(), site(true)]);
   const close = () => Promise.all([a, b, slow].map((s) => new Promise((r) => { s.server.closeAllConnections?.(); s.server.close(() => r()); })));
@@ -1754,6 +1756,7 @@ test('a nightly search runs on the server every night with the latest search’s
   held.server = http.createServer((_req, res) => { held.waiting.push(res); });
   await new Promise((resolve) => { held.server.listen(0, '127.0.0.1', resolve); });
   const heldUrl = `http://127.0.0.1:${held.server.address().port}/`;
+  (await import('../src/scraper/crawl/fetcher.js')).allowTestOrigin(heldUrl); // a stand-in website on this machine
   try {
     // 1. On by default, from 1:30am to 7:00am Sydney time, and the times can be changed.
     const first = (await api('GET', '/api/scrape/nightly')).data.nightly;

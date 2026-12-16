@@ -93,6 +93,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   mainstream dealers and small-boat hire (`src/scraper/sector-rules.js`).
 - Don't fetch Instagram, LinkedIn or Facebook pages for leads or "why now" signs: they need a login and forbid
   scraping. Reading the links to them on a brand's own website is fine.
+- The crawler only reaches public addresses: `fetchText` follows redirects itself and checks each one first
+  (`addressProblem` in `src/scraper/crawl/fetcher.js`). Tests name their stand-in websites with `allowTestOrigin`.
 - Email goes out from hello@humanstudios.co only, in plain text by default (a single text/plain part).
   Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.

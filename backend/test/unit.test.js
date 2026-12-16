@@ -626,6 +626,102 @@ describe('backing off busy websites', () => {
   });
 });
 
+describe('the crawler only reaches public websites', () => {
+  it('knows private, loopback, link-local and reserved addresses', () => {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0',
+      '224.0.0.1', '255.255.255.255', '::1', '::', '::ffff:127.0.0.1', '::ffff:7f00:1', 'fd12:3456::1', 'fe80::1',
+      '64:ff9b::127.0.0.1', '64:ff9b::a00:5', '[::1]', 'not-an-ip']) assert.equal(fetcher.isPrivateAddress(ip), true, ip);
+    for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '::ffff:8.8.8.8', '2606:4700::6810:84e5', '64:ff9b::8.8.8.8']) {
+      assert.equal(fetcher.isPrivateAddress(ip), false, ip);
+    }
+  });
+
+  it('refuses internal names and addresses, and names that resolve to them', async () => {
+    const lookup = async (host) => {
+      const table = { 'brand.example.com': ['93.184.216.34'], 'rebound.example.com': ['10.0.0.5'], 'mixed.example.com': ['93.184.216.34', '127.0.0.1'], 'v6.example.com': ['2606:4700::1'] };
+      if (!table[host]) throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' });
+      return table[host].map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+    };
+    const problem = (url) => fetcher.addressProblem(url, { lookup });
+    assert.equal(await problem('https://brand.example.com/about'), null);
+    assert.equal(await problem('https://v6.example.com/'), null);
+    for (const url of ['http://rebound.example.com/', 'http://mixed.example.com/', 'http://localhost:4000/', 'http://LOCALHOST./',
+      'http://postgres:5432/', 'http://api.railway.internal/', 'http://printer.local/', 'http://127.1/', 'http://0x7f.1/',
+      'http://2130706433/', 'http://[::1]:8080/', 'http://[::ffff:127.0.0.1]/', 'http://169.254.169.254/latest/meta-data/']) {
+      assert.equal(await problem(url), 'blocked_address', url);
+    }
+    assert.equal(await problem('https://nowhere.example.com/'), 'enotfound');
+    for (const url of ['ftp://brand.example.com/', 'data:text/html,hi', 'file:///etc/passwd', 'not a url']) assert.equal(await problem(url), 'bad_url', url);
+  });
+
+  it('checks every redirect, and keeps cookies and API keys on the site they were meant for', async () => {
+    const http = await import('node:http');
+    const serve = (handler) => new Promise((resolve) => {
+      const s = { hits: [], server: null };
+      s.server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (d) => { body += d; });
+        req.on('end', () => { s.hits.push({ method: req.method, url: req.url, headers: req.headers, body }); handler(req, res); });
+      });
+      s.server.listen(0, '127.0.0.1', () => { s.origin = `http://127.0.0.1:${s.server.address().port}`; resolve(s); });
+    });
+    const page = (res, title) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<title>${title}</title>`);
+    // Something on this machine that no website should be able to reach, like the database or Railway's network.
+    const internal = await serve((_req, res) => page(res, 'internal'));
+    const other = await serve((_req, res) => page(res, 'other brand'));
+    const brand = await serve((req, res) => {
+      const go = (status, to) => res.writeHead(status, { location: to }).end();
+      if (req.url === '/') return go(301, '/home');
+      if (req.url === '/home') return page(res, 'brand home');
+      if (req.url === '/to-internal') return go(302, `${internal.origin}/admin`);
+      if (req.url === '/to-metadata') return go(302, 'http://169.254.169.254/latest/meta-data/');
+      if (req.url === '/to-other') return go(307, `${other.origin}/landing`);
+      if (req.url === '/form') return go(303, '/thanks');
+      if (req.url === '/thanks') return page(res, 'thanks');
+      if (req.url.startsWith('/loop')) return go(302, `/loop${Number(req.url.slice(5) || 0) + 1}`);
+      return res.writeHead(404).end();
+    });
+    fetcher.allowTestOrigin(brand.origin);
+    fetcher.allowTestOrigin(other.origin);
+    try {
+      const home = await fetcher.fetchText(`${brand.origin}/`);
+      assert.equal(home.ok, true, home.error);
+      assert.equal(home.url, `${brand.origin}/home`, 'the final address is the page the redirect led to');
+      assert.match(home.text, /brand home/);
+
+      for (const path of ['/to-internal', '/to-metadata']) {
+        const r = await fetcher.fetchText(`${brand.origin}${path}`);
+        assert.equal(r.ok, false, path);
+        assert.equal(r.error, 'blocked_address', path);
+      }
+      const direct = await fetcher.fetchText(`${internal.origin}/admin`);
+      assert.equal(direct.error, 'blocked_address');
+      assert.equal(internal.hits.length, 0, 'nothing on this machine was asked for anything');
+
+      const secret = { Cookie: 'session=abc', 'X-Goog-Api-Key': 'key-123', 'X-Subscription-Token': 'tok-456' };
+      const moved = await fetcher.fetchText(`${brand.origin}/to-other`, { headers: secret });
+      assert.equal(moved.ok, true, moved.error);
+      assert.equal(moved.url, `${other.origin}/landing`);
+      assert.equal(brand.hits.at(-1).headers.cookie, 'session=abc', 'the site the headers were meant for gets them');
+      const sent = other.hits.at(-1).headers;
+      assert.equal(sent.cookie, undefined);
+      assert.equal(sent['x-goog-api-key'], undefined);
+      assert.equal(sent['x-subscription-token'], undefined);
+      assert.match(sent['user-agent'], /\S/, 'ordinary browser headers still go');
+
+      const posted = await fetcher.fetchText(`${brand.origin}/form`, { method: 'POST', body: 'a=1', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      assert.equal(posted.ok, true, posted.error);
+      assert.deepEqual([brand.hits.at(-1).method, brand.hits.at(-1).body], ['GET', ''], 'a 303 carries on as a GET without the form');
+
+      const loop = await fetcher.fetchText(`${brand.origin}/loop`);
+      assert.equal(loop.error, 'too_many_redirects');
+      assert.ok(brand.hits.filter((h) => h.url.startsWith('/loop')).length <= 11);
+    } finally {
+      for (const s of [brand, other, internal]) s.server.close();
+    }
+  });
+});
+
 const builderMod = await import('../src/email/builder.js');
 const compose = await import('../src/email/compose.js');
 const mailbox = await import('../src/email/mailbox.js');

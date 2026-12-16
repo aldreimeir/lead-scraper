@@ -627,6 +627,10 @@ Keys are read from the server's environment, so they never pass through the brow
 shows which are active. You can also add domains you never want to contact (existing clients, competitors),
 and choose whether to follow robots.txt (off by default; when on, it reads fewer pages and finds slightly fewer emails).
 
+The crawler only visits public websites. It follows each redirect itself and checks every address first, so a
+website can't point it at this server, its database, Railway's private network or the cloud's internal addresses.
+Cookies and API keys never follow a redirect to another website.
+
 ---
 
 ## Local development
