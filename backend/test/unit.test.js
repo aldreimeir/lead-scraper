@@ -514,6 +514,16 @@ describe('tokens and encryption', () => {
     assert.equal(crypto.readToken(crypto.makeToken({ u: 'admin' }, 'session', -5), 'session'), null);
   });
 
+  it('compares secrets in a time that gives away neither their content nor their length', async (t) => {
+    const nodeCrypto = (await import('node:crypto')).default;
+    const compare = t.mock.method(nodeCrypto, 'timingSafeEqual');
+    assert.equal(crypto.safeEqual('correct horse battery', 'correct horse battery'), true);
+    assert.equal(crypto.safeEqual('correct horse battery', 'x'), false);
+    assert.equal(crypto.safeEqual('', 'correct horse battery'), false);
+    assert.equal(compare.mock.callCount(), 3, 'compared even when the lengths differ');
+    for (const call of compare.mock.calls) assert.deepEqual(call.arguments.map((b) => b.length), [32, 32]);
+  });
+
   it('encrypts secrets at rest', () => {
     const blob = crypto.encrypt('1//refresh-token-value');
     assert.ok(!String(blob).includes('refresh-token-value'));

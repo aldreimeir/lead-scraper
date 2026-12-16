@@ -9,7 +9,7 @@ import { config, publicBaseUrl } from '../config.js';
 import { query, one } from '../db.js';
 import { getSettings } from '../settings.js';
 import { getOAuthClient } from '../email/gmail.js';
-import { rateLimiter } from '../utils/ratelimit.js';
+import { rateLimiter, sharedRateLimiter } from '../utils/ratelimit.js';
 import {
   availability, sharedAvailability, createBooking, findByToken, rescheduleBooking, cancelBooking, publicBooking, syncBookings,
   BookingError, LOCATION_LABEL, bookingLimit,
@@ -53,12 +53,14 @@ function bookingCors(req, res, next) {
   return next();
 }
 
+// Booking and changing a call are counted in the database, so a restart or a second server doesn't start
+// the count again; looking at free times costs nothing (the answer is shared), so memory does for that.
 const limits = {
   look: rateLimiter({ max: 120, windowMs: 10 * 60 * 1000 }),
-  book: rateLimiter({ max: 6, windowMs: 60 * 60 * 1000 }),
-  manage: rateLimiter({ max: 40, windowMs: 10 * 60 * 1000 }),
+  book: sharedRateLimiter({ bucket: 'booking:book', max: 6, windowMs: 60 * 60 * 1000 }),
+  manage: sharedRateLimiter({ bucket: 'booking:manage', max: 40, windowMs: 10 * 60 * 1000 }),
 };
-const limited = (which) => (req, res, next) => (limits[which](req.ip || 'unknown')
+const limited = (which) => async (req, res, next) => ((await limits[which](req.ip || 'unknown'))
   ? res.status(429).json({ message: `Too many tries. Wait a few minutes, or email ${config.sender.expectedEmail}.` })
   : next());
 

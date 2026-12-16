@@ -6,6 +6,16 @@ CREATE TABLE IF NOT EXISTS settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Recent tries at things that are limited per visitor: signing in and, on the public booking page, booking
+-- and changing a call. Kept here rather than in memory, so a restart or a second server doesn't start the
+-- count again. A visitor is a keyed hash of their IP address, never the address. Cleared after a day.
+CREATE TABLE IF NOT EXISTS rate_hits (
+  bucket TEXT NOT NULL,
+  key TEXT NOT NULL,
+  at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_rate_hits ON rate_hits(bucket, key, at);
+
 -- Single connected Gmail / Google Workspace mailbox.
 CREATE TABLE IF NOT EXISTS gmail_account (
   id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),

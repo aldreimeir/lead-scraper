@@ -23,11 +23,12 @@ export function sign(data, purpose) {
   return hmac(data, purpose).toString('base64url');
 }
 
+// Compares hashes of the two, which are always the same length, so the time taken gives away neither
+// the content nor the length of a secret such as the password.
 export function safeEqual(a, b) {
-  const ab = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  if (ab.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ab, bb);
+  const ah = crypto.createHash('sha256').update(String(a)).digest();
+  const bh = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ah, bh);
 }
 
 // ---- Signed, expiring tokens (sessions, OAuth state) -----------------------

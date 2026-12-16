@@ -162,6 +162,48 @@ test('a sign-in can be ended everywhere, and ends when the password changes', { 
   assert.equal((await api('GET', '/api/leads')).status, 200);
 });
 
+test('sign-in and booking limits hold across servers (a restart or a deploy starts no new count)', { skip }, async () => {
+  // A second server on the same database, as during a deploy or after a restart.
+  const { spawn } = await import('node:child_process');
+  const app = new URL('../src/index.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e',
+    `const { createApp } = await import(${JSON.stringify(app)}); const s = createApp().listen(0, '127.0.0.1', () => console.log('PORT ' + s.address().port));`],
+  { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => { const m = /PORT (\d+)/.exec(String(d)); if (m) resolve(Number(m[1])); });
+      child.on('exit', (code) => reject(new Error(`second server stopped (${code})`)));
+    });
+    const other = `http://127.0.0.1:${port}`;
+    const viaOther = (method, path, body, headers = {}) => fetch(`${other}${path}`, {
+      method, headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined,
+    });
+    const ip = (n) => ({ 'X-Forwarded-For': `198.51.100.${n}` });
+
+    // Eight wrong passwords on this server: the next try is refused on the other one too.
+    for (let i = 0; i < 8; i += 1) {
+      assert.equal((await api('POST', '/api/auth/login', { username: 'studio', password: `guess-${i}` }, { headers: ip(7) })).status, 401);
+    }
+    assert.equal((await viaOther('POST', '/api/auth/login', { username: 'studio', password: 'guess-8' }, ip(7))).status, 429);
+    assert.equal((await viaOther('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' }, ip(7))).status, 429,
+      'even the right password waits until the ten minutes are up');
+    assert.equal((await viaOther('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' }, ip(8))).status, 200,
+      'other visitors are not held up');
+    const kept = await mods.db.query('SELECT key FROM rate_hits');
+    assert.ok(kept.rows.length >= 8 && kept.rows.every((r) => !r.key.includes('198.51.100')), 'visitors are kept as a hash, not their address');
+
+    // Six tries at booking from one visitor on this server: the seventh is refused on the other one.
+    const site = { Origin: 'https://www.humanstudios.co' };
+    for (let i = 0; i < 6; i += 1) {
+      const r = await api('POST', '/api/public/booking', { start: 'not-a-time' }, { headers: { ...site, ...ip(9) } });
+      assert.notEqual(r.status, 429, `try ${i + 1}`);
+    }
+    assert.equal((await viaOther('POST', '/api/public/booking', { start: 'not-a-time' }, { ...site, ...ip(9) })).status, 429);
+  } finally {
+    child.kill('SIGTERM');
+  }
+});
+
 test('unsubscribe links keep working when SESSION_SECRET changes', { skip }, async () => {
   const { config } = await import('../src/config.js');
   const { makeToken } = await import('../src/crypto.js');

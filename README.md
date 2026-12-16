@@ -248,8 +248,10 @@ How it sends:
   emails still queued for them stop (as a reply would stop them), and new campaigns skip them.
 - Every ten minutes the app checks the calendar for calls deleted or moved there, or declined by the guest.
 - Only humanstudios.co, the shop's own Shopify address (where its theme editor shows the page) and the app itself
-  can use the booking API: not other Shopify stores, nor Shopify's shareable preview links. It's rate-limited,
-  has a hidden field that catches bots, and only takes email addresses whose domain receives email.
+  can use the booking API: not other Shopify stores, nor Shopify's shareable preview links. It's rate-limited
+  (each visitor can try to book 6 times an hour), has a hidden field that catches bots, and only takes email
+  addresses whose domain receives email. Booking tries, like wrong passwords at the sign-in (8 per 10 minutes),
+  are counted in the database, so a restart or a deploy doesn't start the count again.
 
 ### Admin: from lead to booked call
 
