@@ -2428,6 +2428,24 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.ok(!r.data.slots.includes(busyStart));
   assert.equal(asks(), asked + 2 * parts);
 
+  // Visitors arriving together share one answer, worked out once and sent gzipped, instead of each one
+  // having the year's times worked out for them (that took a gigabyte of memory at 200 at once).
+  fresh();
+  const builtBefore = bookings.sharedTimesBuilt();
+  const together = await Promise.all(Array.from({ length: 40 }, (_, i) => api('GET', '/api/public/booking', null, { headers: from(`198.51.100.${i + 1}`) })));
+  assert.ok(together.every((x) => x.status === 200));
+  assert.equal(bookings.sharedTimesBuilt() - builtBefore, 1, 'worked out once for 40 visitors');
+  assert.ok(together.every((x) => JSON.stringify(x.data.slots) === JSON.stringify(together[0].data.slots)));
+  assert.ok(!together[0].data.slots.includes(busyStart));
+  assert.equal(together[0].headers.get('content-encoding'), 'gzip');
+  // A change to the booking hours shows at once.
+  r = await api('PUT', '/api/settings', { booking: { start_time: '10:00' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await api('GET', '/api/public/booking', null, { headers: site });
+  assert.ok(r.data.slots.every((x) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Australia/Sydney' }).format(new Date(x)) >= '10'));
+  r = await api('PUT', '/api/settings', { booking: { start_time: '09:00' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+
   // A lead that was emailed, with a follow-up still to come.
   for (const d of ['booktest.com.au', 'other.example', 'gmail.com']) {
     await db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [d]);

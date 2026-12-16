@@ -54,7 +54,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   weekday, notice, days-ahead or calls-a-day settings. Its public
   API is `/api/public/booking` (`src/routes/booking.js`, before the login, for allowed origins only); settings are
   the `booking` section. The free times are kept ready (`keepTimesReady` reads the calendar every minute; a visitor
-  gets the last answer, never waits for Google), the theme's `sections/hs-booking.liquid` asks for them while the
+  gets the last answer, never waits for Google) and shared: every visitor gets the same answer, worked out once
+  (`sharedAvailability`), never the year's times worked out per visitor, the theme's `sections/hs-booking.liquid` asks for them while the
   script loads (`window.hsBookingTimes`, read by `earlyTimes` in widget.js), and the script shows the calendar's
   frame until they come; keep the page free of a "loading" line. A booking marks its lead `booked` (`booked_at`), which stops queued emails like a reply.
   `src/routes/admin.js` feeds the Admin page (`/admin`).

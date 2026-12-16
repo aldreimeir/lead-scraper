@@ -11,8 +11,8 @@ import { getSettings } from '../settings.js';
 import { getOAuthClient } from '../email/gmail.js';
 import { rateLimiter } from '../utils/ratelimit.js';
 import {
-  availability, createBooking, findByToken, rescheduleBooking, cancelBooking, publicBooking, syncBookings, BookingError,
-  LOCATION_LABEL,
+  availability, sharedAvailability, createBooking, findByToken, rescheduleBooking, cancelBooking, publicBooking, syncBookings,
+  BookingError, LOCATION_LABEL,
 } from '../booking/bookings.js';
 import {
   calendarConnection, calendarAuthUrl, checkCalendar, disconnectCalendar, CALENDAR_API_LIBRARY_URL,
@@ -77,9 +77,17 @@ export const bookingPublic = Router();
 bookingPublic.use(bookingCors);
 bookingPublic.param('token', (req, res, next, token) => (/^[\w-]{16,100}$/.test(token) ? next() : res.status(404).json({ message: 'Not found' })));
 
-bookingPublic.get('/', limited('look'), async (_req, res) => {
+// Every visitor gets the same answer, worked out once (bookings.js: sharedAvailability).
+bookingPublic.get('/', limited('look'), async (req, res) => {
   try {
-    res.json(await availability());
+    const answer = await sharedAvailability();
+    const gzip = req.acceptsEncodings('gzip', 'identity') === 'gzip';
+    const bytes = gzip ? answer.gzip : answer.json;
+    res.vary('Accept-Encoding');
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    if (gzip) res.set('Content-Encoding', 'gzip');
+    res.set('Content-Length', String(bytes.length));
+    res.end(bytes);
   } catch (err) {
     sendError(res, err);
   }

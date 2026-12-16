@@ -3,6 +3,7 @@
 // cancelling it, and keeping up with changes made in Google Calendar itself. A booking is matched to
 // a lead by email address or website, and stops that lead's sequences, like a reply does.
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { config } from '../config.js';
 import { query, one, tx } from '../db.js';
 import { randomId } from '../crypto.js';
@@ -12,7 +13,7 @@ import { rootDomain } from '../scraper/filters.js';
 import { bookingRange, candidateSlots, freeSlots, withoutInterval } from './slots.js';
 import { zonedParts } from '../email/policy.js';
 import {
-  calendarConnection, freeBusy, insertEvent, patchEvent, deleteEvent, getEvent, meetUrlOf, noteCalendarResult,
+  calendarConnection, calendarGeneration, freeBusy, insertEvent, patchEvent, deleteEvent, getEvent, meetUrlOf, noteCalendarResult,
 } from './calendar.js';
 
 export const STUDIO_NAME = 'Human Studios';
@@ -107,14 +108,18 @@ async function askGoogle(from, to, others, b, { keep = true } = {}) {
   }
 }
 
-/** `keep: false` for a check of a single time (before booking): it doesn't replace the page's answer. */
-async function busyTimes(from, to, b, { fresh = false, keep = true } = {}) {
+/**
+ * `keep: false` for a check of a single time (before booking): it doesn't replace the page's answer.
+ * `used`, when given, gets the time of the kept answer the busy times came from (null if not kept).
+ */
+async function busyTimes(from, to, b, { fresh = false, keep = true, used = null } = {}) {
   const others = (b.busy_calendars || []).join(',');
   const f = new Date(from).getTime();
   const t = new Date(to).getTime();
   const c = busyCache;
   const age = c && c.others === others && c.from <= f && c.to >= t ? Date.now() - c.at : Infinity;
-  if (!fresh && age < BUSY_FRESH_MS) return c.busy;
+  const note = (at) => { if (used) used.at = at; };
+  if (!fresh && age < BUSY_FRESH_MS) { note(c.at); return c.busy; }
   // Ask for a little more than needed, so the next visits reuse the answer.
   const from2 = Math.floor(f / 3600000) * 3600000;
   const to2 = t + 86400000;
@@ -122,19 +127,24 @@ async function busyTimes(from, to, b, { fresh = false, keep = true } = {}) {
     busyRefresh ||= askGoogle(from2, to2, others, b)
       .catch((err) => console.error('[booking] couldn’t refresh the calendar’s busy times:', err.message))
       .finally(() => { busyRefresh = null; });
+    note(c.at);
     return c.busy;
   }
-  return askGoogle(from2, to2, others, b, { keep });
+  const busy = await askGoogle(from2, to2, others, b, { keep });
+  note(busyCache?.busy === busy ? busyCache.at : null);
+  return busy;
 }
 
 export function forgetBusyTimes() {
   busyCache = null;
   busyGeneration += 1;
+  forgetSharedTimes();
 }
 
 /** For tests: makes the answer kept look older. */
 export function ageBusyTimes(ms) {
   if (busyCache) busyCache.at -= ms;
+  if (shared) shared.at -= ms;
 }
 
 const confirmedBetween = (db, from, to, exceptId = 0) => db.query(
@@ -166,7 +176,7 @@ function pageDetails(settings) {
  * being moved: its own time doesn't count as busy. `refresh` asks Google afresh (keepTimesReady does, so that
  * visitors don't have to).
  */
-export async function availability({ now = new Date(), exclude = null, refresh = false } = {}) {
+export async function availability({ now = new Date(), exclude = null, refresh = false, used = null } = {}) {
   const settings = await getSettings();
   const b = settings.booking;
   const details = { ...pageDetails(settings), until: bookingRange(b, now).until };
@@ -179,7 +189,7 @@ export async function availability({ now = new Date(), exclude = null, refresh =
   const to = candidates.at(-1).end.getTime() + b.buffer_minutes * 60000;
   let busy;
   try {
-    busy = await busyTimes(from, to, b, { fresh: refresh });
+    busy = await busyTimes(from, to, b, { fresh: refresh, used });
   } catch (err) {
     console.error('[booking] couldn’t read the calendar’s busy times:', err.message);
     return { ...details, open: false, reason: 'calendar_error', slots: [] };
@@ -188,6 +198,53 @@ export async function availability({ now = new Date(), exclude = null, refresh =
   const bookings = await confirmedBetween({ query }, from, to, exclude?.id || 0);
   const free = freeSlots(candidates, { busy, bookings, buffer_minutes: b.buffer_minutes });
   return { ...details, open: true, slots: free.map((s) => s.start.toISOString()) };
+}
+
+// ---------------------------------------------------------------------------
+// The booking page's free times, worked out once and shared. Every visitor gets the same answer, already
+// turned into JSON (and gzipped), instead of the year's times being worked out for each one: that used
+// hundreds of megabytes when many visitors came at once. It's worked out again after 90 seconds, as soon as
+// a newer answer from Google Calendar comes in, and straight after a booking, a change or a cancellation.
+// A call being moved still gets its own answer (availability with `exclude`).
+// ---------------------------------------------------------------------------
+const SHARED_FRESH_MS = 90 * 1000;
+let shared = null; // { at, key, busyAt, body, json, gzip }
+let sharedBuild = null;
+let sharedGeneration = 0; // moves on when the answer is dropped, so one worked out before then isn't kept
+let sharedBuilds = 0;
+/** How many times the shared answer has been worked out (the tests check visitors share it). */
+export const sharedTimesBuilt = () => sharedBuilds;
+
+export function forgetSharedTimes() {
+  shared = null;
+  sharedGeneration += 1;
+}
+
+const sharedKey = (settings) => `${calendarGeneration()}|${JSON.stringify(settings.booking)}`;
+
+async function buildShared({ refresh = false } = {}) {
+  sharedBuilds += 1;
+  const generation = sharedGeneration;
+  const key = sharedKey(await getSettings());
+  // Which answer from Google it was worked out from (none when booking is closed or the calendar isn't
+  // connected): a newer one coming in makes the next visitor work it out again.
+  const used = {};
+  const body = await availability({ refresh, used });
+  const json = Buffer.from(JSON.stringify(body));
+  const entry = { at: Date.now(), key, busyAt: used.at, body, json, gzip: zlib.gzipSync(json) };
+  if (generation === sharedGeneration) shared = entry;
+  return entry;
+}
+
+/** The free times for the booking page, as every visitor sees them: { body, json, gzip }. */
+export async function sharedAvailability() {
+  const key = sharedKey(await getSettings());
+  const s = shared;
+  if (s && s.key === key && Date.now() - s.at < SHARED_FRESH_MS
+    && (s.busyAt === undefined || s.busyAt === (busyCache?.at ?? null))) return s;
+  // Visitors arriving together wait for the same answer.
+  sharedBuild ||= buildShared().finally(() => { sharedBuild = null; });
+  return sharedBuild;
 }
 
 /** The time starting at `start`, if it's one people can book (on its date, under the booking hours, not past). */
@@ -521,7 +578,7 @@ export async function keepTimesReady() {
     return null;
   }
   try {
-    const times = await availability({ refresh: true });
+    const { body: times } = await buildShared({ refresh: true });
     if (times.reason === 'calendar_error') readySkips = 9;
     return times;
   } catch (err) {

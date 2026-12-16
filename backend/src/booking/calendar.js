@@ -43,6 +43,8 @@ export function calendarAuthUrl({ clientId, redirectUri, state }) {
 let memToken = null; // { token, expiresAt }
 let pendingToken = null; // a new token on its way: calls made at the same moment share it
 let tokenGeneration = 0; // moves on when the account changes, so a token asked for before then isn't kept
+/** Moves on when the calendar is connected or disconnected (the booking page's shared times depend on it). */
+export const calendarGeneration = () => tokenGeneration;
 
 const granted = (tokens) => new Set(String(tokens.scope || '').split(/\s+/).filter(Boolean));
 
