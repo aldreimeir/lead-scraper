@@ -2304,6 +2304,8 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.deepEqual([r.data.open, r.data.reason, r.data.email], [false, 'not_connected', 'hello@humanstudios.co']);
   // Other websites are turned away; the browser's preflight check is answered.
   assert.equal((await api('GET', '/api/public/booking', null, { headers: { Origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await api('GET', '/api/public/booking', null, { headers: { Origin: 'https://another-store.myshopify.com' } })).status, 403, 'another Shopify store');
+  assert.equal((await api('GET', '/api/public/booking', null, { headers: { Origin: 'https://7rmvf0-kh.myshopify.com' } })).status, 200, 'the shop’s own Shopify address');
   r = await api('OPTIONS', '/api/public/booking', null, { headers: { ...site, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } });
   assert.equal(r.status, 204);
   assert.match(r.headers.get('access-control-allow-methods'), /POST/);

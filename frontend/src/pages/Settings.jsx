@@ -685,7 +685,7 @@ function BookingSettings({ settings, onSaved }) {
               {!setup.publicBaseUrlSet && (
                 <p className="mt-3 text-[12.5px] leading-relaxed text-caution">Set PUBLIC_BASE_URL in Railway to this app’s address, so the script and the Google sign-in always use it.</p>
               )}
-              <p className="sub mt-3">It only runs on humanstudios.co and your Shopify previews. Bookings show up in <Link to="/admin" className="link">Admin</Link>.</p>
+              <p className="sub mt-3">It only runs on humanstudios.co and in your Shopify theme editor. Bookings show up in <Link to="/admin" className="link">Admin</Link>.</p>
             </Card>
           )}
         </div>

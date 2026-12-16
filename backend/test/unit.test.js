@@ -1889,12 +1889,14 @@ describe('booking page: the form and who may use it', () => {
     assert.equal(bookingsMod.cleanBookingInput({ ...ok, time_zone: 'Mars/Base' }, b).timeZone, null);
   });
 
-  it('answers humanstudios.co, its Shopify addresses and the app itself, not other websites', () => {
+  it('answers humanstudios.co, the shop’s own Shopify address and the app itself, not other websites or stores', () => {
     const req = { protocol: 'https', headers: {}, get: () => 'outreach.example.test' };
-    for (const o of ['https://www.humanstudios.co', 'https://humanstudios.co', 'https://human-studios.myshopify.com', 'https://abc123.shopifypreview.com', 'https://outreach.example.test', undefined]) {
+    for (const o of ['https://www.humanstudios.co', 'https://humanstudios.co', 'https://7rmvf0-kh.myshopify.com', 'https://outreach.example.test', undefined]) {
       assert.equal(bookingOriginAllowed(o, req), true, String(o));
     }
-    for (const o of ['https://evil.example', 'http://www.humanstudios.co', 'https://humanstudios.co.evil.example', 'https://x.myshopify.com.evil.example']) {
+    // Anyone can open a Shopify store or make a shareable preview link, so those aren't let in.
+    for (const o of ['https://evil.example', 'http://www.humanstudios.co', 'https://humanstudios.co.evil.example', 'https://x.myshopify.com.evil.example',
+      'https://human-studios.myshopify.com', 'https://abc123.shopifypreview.com']) {
       assert.equal(bookingOriginAllowed(o, req), false, o);
     }
   });

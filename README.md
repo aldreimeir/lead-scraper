@@ -243,7 +243,8 @@ How it sends:
 - Each booking is matched to its lead by email address, or by website domain: the lead shows as **Booked a call**,
   emails still queued for them stop (as a reply would stop them), and new campaigns skip them.
 - Every ten minutes the app checks the calendar for calls deleted or moved there, or declined by the guest.
-- Only humanstudios.co, the shop's preview addresses and the app itself can use the booking API. It's rate-limited,
+- Only humanstudios.co, the shop's own Shopify address (where its theme editor shows the page) and the app itself
+  can use the booking API: not other Shopify stores, nor Shopify's shareable preview links. It's rate-limited,
   has a hidden field that catches bots, and only takes email addresses whose domain receives email.
 
 ### Admin: from lead to booked call
@@ -713,7 +714,7 @@ then a search crawling its places and the next search skipping the ones just che
 | `SENDER_TICK_MS` / `INBOX_SYNC_MS` | no | Sender and inbox-check intervals |
 | `POSTMASTER_SYNC_MS` | no | How often Google Postmaster Tools is read. Default 6 hours (Google updates once a day) |
 | `DISABLE_WORKERS` | no | `true` turns off the background loops (read-only copy) |
-| `BOOKING_ORIGINS` | no | Websites allowed to show the booking page, comma-separated. Default: humanstudios.co, www.humanstudios.co, Shopify's preview addresses and the app itself |
+| `BOOKING_ORIGINS` | no | Websites allowed to show the booking page, comma-separated. Default: humanstudios.co, www.humanstudios.co, the shop's own Shopify address (7rmvf0-kh.myshopify.com) and the app itself |
 
 ## Deliberate differences from the reference
 

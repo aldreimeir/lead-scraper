@@ -56,9 +56,11 @@ export const config = {
 
   // The booking page (src/booking/): websites allowed to show the scheduler and take bookings through
   // this server. Empty = the sending domain (https://humanstudios.co and https://www.humanstudios.co)
-  // plus Shopify's own storefront and theme-preview addresses.
+  // plus the shop's own Shopify address, where its theme editor shows the page. Not other Shopify stores, nor
+  // Shopify's shareable preview links: anyone can make those. List one in BOOKING_ORIGINS to allow it.
   booking: {
     origins: String(process.env.BOOKING_ORIGINS || '').split(',').map((s) => trimSlash(s).toLowerCase()).filter(Boolean),
+    shopOrigin: 'https://7rmvf0-kh.myshopify.com',
   },
 
   sources: {

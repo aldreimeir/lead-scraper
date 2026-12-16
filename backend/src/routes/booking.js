@@ -22,8 +22,6 @@ import { startGoogleSignIn, redirectUriFor } from './gmail.js';
 // ---------------------------------------------------------------------------
 // Which websites may use the booking API from a browser
 // ---------------------------------------------------------------------------
-const SHOPIFY_ORIGIN = /^https:\/\/[a-z0-9-]+\.(myshopify\.com|shopifypreview\.com)$/;
-
 export function bookingOriginAllowed(origin, req) {
   if (!origin) return true; // not a browser on another website
   const o = String(origin).toLowerCase().replace(/\/+$/, '');
@@ -32,7 +30,7 @@ export function bookingOriginAllowed(origin, req) {
   if (config.booking.origins.length) return config.booking.origins.includes(o);
   const d = config.sender.domain;
   if (o === `https://${d}` || o === `https://www.${d}`) return true;
-  if (SHOPIFY_ORIGIN.test(o)) return true; // the store's Shopify address and theme previews
+  if (o === config.booking.shopOrigin) return true; // the shop's own Shopify address: its theme editor
   return !config.isProd && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o);
 }
 
