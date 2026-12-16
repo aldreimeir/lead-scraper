@@ -626,6 +626,21 @@ describe('backing off busy websites', () => {
   });
 });
 
+describe('CSV exports', () => {
+  it("can't carry spreadsheet formulas, but keep phone numbers as they are", async () => {
+    const { stringifyCsv } = await import('../src/utils/csv.js');
+    const risky = ['=HYPERLINK("https://evil.example","Click")', '@SUM(A1:A2)', "+cmd|' /C calc'!A0", "-2+3+cmd|' /C calc'!A0",
+      '\t=1+1', '\r=1+1', ' =IMPORTXML("https://evil.example","//a")'];
+    const plain = ['+61 2 9000 0000', '(02) 9000 0000', '-', 'Maison Aurelle', 'Jo-Anne', 'hello@brand.com.au', ''];
+    const csv = stringifyCsv([...risky, ...plain].map((v) => ({ value: v, score: -3 })), ['value', 'score']);
+    const { parseCsv } = await import('../src/utils/csv.js');
+    const back = parseCsv(Buffer.from(csv)).map((r) => r.value);
+    risky.forEach((v, i) => assert.equal(back[i], `'${v}`.trim(), JSON.stringify(v)));
+    plain.forEach((v, i) => assert.equal(back[risky.length + i], v, v));
+    assert.match(csv, /,-3\n/, 'numbers stay numbers');
+  });
+});
+
 describe('the crawler only reaches public websites', () => {
   it('knows private, loopback, link-local and reserved addresses', () => {
     for (const ip of ['127.0.0.1', '10.1.2.3', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0',

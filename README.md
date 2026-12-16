@@ -117,7 +117,9 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
 - Leads page: search, quick views (ready to contact, contacted, replied), filters (sector, type, the kind
   of email: a person, marketing / PR, general inbox, sales / wholesale, customer care, other or none; tier,
   Sydney check, why now, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with
-  those leads picked), CSV import and export, a detail panel with the Sydney evidence and the why-now signs,
+  those leads picked), CSV import and export (text that would start a spreadsheet formula, such as `=`, `+`
+  or `@`, gets an apostrophe in front, so text from a website can't run as a formula; phone numbers stay as they
+  are), a detail panel with the Sydney evidence and the why-now signs,
   a personal line per lead, and a one-off plain-text email. The one-off keeps to the same sending hours and
   limits as everything else: when it can't go straight away (outside sending hours, a day off, today's,
   this hour's or the company's limit used up), it waits in the queue and goes first at the next chance.

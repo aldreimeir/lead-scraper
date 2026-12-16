@@ -629,9 +629,14 @@ test('dashboard, lists, export and disconnect', { skip }, async () => {
   assert.deepEqual(tags.data.tags.find((t) => t.tag === 'pitch march'), { tag: 'pitch march', n: 2 });
   assert.equal((await api('POST', '/api/leads/bulk-tag', { ids: [], add: ['x'] })).status, 400);
   assert.equal((await api('POST', '/api/leads/bulk-tag', { ids: ids.slice(0, 1) })).status, 400);
+  const formula = '=HYPERLINK("https://evil.example","Click here")';
+  const { notes: oldNotes } = await mods.db.one('SELECT notes FROM leads WHERE id = $1', [ids[0]]);
+  await mods.db.query('UPDATE leads SET notes = $2 WHERE id = $1', [ids[0], formula]);
   const csv = await api('GET', '/api/leads/export.csv');
+  await mods.db.query('UPDATE leads SET notes = $2 WHERE id = $1', [ids[0], oldNotes]);
   assert.match(csv.data, /Maison Aurelle/);
   assert.match(csv.data, /pitch march/);
+  assert.ok(csv.data.includes(`"'=HYPERLINK(""https://evil.example"",""Click here"")"`), 'a formula is exported as plain text');
   assert.equal((await api('GET', '/api/sending/status')).status, 200);
   const sup = await api('POST', '/api/suppressions', { value: 'blocked-brand.com, someone@else.com, ???' });
   assert.equal(sup.data.added, 2);
