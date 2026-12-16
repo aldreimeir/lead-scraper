@@ -396,6 +396,67 @@ test('the import finds a lead by any of its addresses through indexes, not by re
   }
 });
 
+test('Google Places and Brave stop at their monthly limits, set in Settings → Data sources', { skip }, async () => {
+  const http = await import('node:http');
+  const { config } = await import('../src/config.js');
+  const hits = { places: 0, brave: 0 };
+  const fake = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url.startsWith('/v1/places:searchText')) {
+      hits.places += 1;
+      return res.end(JSON.stringify({ places: [{ id: `p${hits.places}`, displayName: { text: `Atelier ${hits.places}` }, websiteUri: `https://atelier${hits.places}.example/` }], nextPageToken: 'more' }));
+    }
+    hits.brave += 1;
+    return res.end(JSON.stringify({ web: { results: [{ url: 'https://brand.example/', title: 'Brand', description: '' }] } }));
+  });
+  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  const fakeBase = `http://127.0.0.1:${fake.address().port}`;
+  const before = { places: config.google.placesBase, placesKey: config.google.placesApiKey, brave: config.sources.braveBase, braveKey: config.sources.braveKey };
+  Object.assign(config.google, { placesBase: fakeBase, placesApiKey: 'test-places-key' });
+  Object.assign(config.sources, { braveBase: fakeBase, braveKey: 'test-brave-key' });
+  try {
+    // Defaults: each API's free amount.
+    let r = await api('GET', '/api/settings');
+    assert.deepEqual([r.data.settings.scraper.places_monthly_limit, r.data.settings.scraper.brave_monthly_limit], [1000, 1000]);
+    r = await api('PUT', '/api/settings', { scraper: { places_monthly_limit: 2, brave_monthly_limit: '1.4' } });
+    assert.deepEqual([r.data.settings.scraper.places_monthly_limit, r.data.settings.scraper.brave_monthly_limit], [2, 1]);
+
+    const { searchPlaces } = await import('../src/scraper/sources/places.js');
+    const { braveWeb } = await import('../src/scraper/sources/search.js');
+    const bbox = { south: -34.2, west: 150.5, north: -33.5, east: 151.4 };
+    // Three pages wanted, two left this month: the third isn't asked for, and the search is told why.
+    const first = await searchPlaces('fashion boutique Sydney', bbox, { maxPages: 3 });
+    assert.equal(hits.places, 2);
+    assert.equal(first.candidates.length, 2);
+    assert.equal(first.blocked, true);
+    assert.match(first.error, /^Google Places: this month’s limit of 2 requests is used up/);
+    assert.match(first.error, /Settings → Data sources/);
+    const again = await searchPlaces('jeweller Sydney', bbox);
+    assert.deepEqual([hits.places, again.candidates.length, again.blocked], [2, 0, true]);
+
+    assert.equal((await braveWeb('Sydney fashion label')).results.length, 1);
+    const capped = await braveWeb('Sydney jeweller');
+    assert.deepEqual([hits.brave, capped.results.length, capped.blocked], [1, 0, true]);
+    assert.match(capped.error, /^Brave Search: this month’s limit of 1 requests/);
+
+    // Settings shows this month's use; 0 switches a source off.
+    r = await api('GET', '/api/settings');
+    assert.deepEqual(r.data.meta.paid_usage, { google_places: { used: 2, limit: 2 }, brave: { used: 1, limit: 1 } });
+    await api('PUT', '/api/settings', { scraper: { places_monthly_limit: 5 } });
+    assert.equal((await searchPlaces('florist Sydney', bbox, { maxPages: 1 })).candidates.length, 1, 'a higher limit lets it carry on');
+    await api('PUT', '/api/settings', { scraper: { places_monthly_limit: 0 } });
+    assert.equal((await searchPlaces('florist Sydney', bbox, { maxPages: 1 })).blocked, true);
+    assert.equal(hits.places, 3);
+  } finally {
+    Object.assign(config.google, { placesBase: before.places, placesApiKey: before.placesKey });
+    Object.assign(config.sources, { braveBase: before.brave, braveKey: before.braveKey });
+    await api('PUT', '/api/settings', { scraper: { places_monthly_limit: 1000, brave_monthly_limit: 1000 } });
+    await mods.db.query('DELETE FROM api_usage');
+    fake.closeAllConnections();
+    await new Promise((resolve) => fake.close(resolve));
+  }
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

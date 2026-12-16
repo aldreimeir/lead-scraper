@@ -130,6 +130,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_leads_domain ON leads(domain) WHERE domain 
 CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(LOWER(email));
 -- Finds the lead an address belongs to among each lead's other addresses (emails @> '[{"email": ...}]'), as the import does.
 CREATE INDEX IF NOT EXISTS idx_leads_emails ON leads USING GIN (emails jsonb_path_ops);
+
+-- Requests to the paid search APIs this month (src/scraper/sources/quota.js), so searches stop at the monthly limit.
+CREATE TABLE IF NOT EXISTS api_usage (
+  source TEXT NOT NULL,
+  month TEXT NOT NULL, -- 'YYYY-MM', Pacific time (how Google bills)
+  count INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (source, month)
+);
 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
 CREATE INDEX IF NOT EXISTS idx_leads_vertical ON leads(vertical);
 CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(quality_score DESC);

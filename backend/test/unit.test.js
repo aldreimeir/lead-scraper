@@ -2143,3 +2143,13 @@ describe('the link to the database', () => {
     assert.deepEqual([c.connectionString, c.ssl], ['postgres://u:p@roundhouse.proxy.rlwy.net:41234/railway', { rejectUnauthorized: false }]);
   });
 });
+
+describe('monthly limits on the paid search APIs', () => {
+  it('count months the way Google bills them, in Pacific time', async () => {
+    const { billingMonth } = await import('../src/scraper/sources/quota.js');
+    assert.equal(billingMonth(new Date('2026-12-01T05:00:00Z')), '2026-11', 'still 30 November in California');
+    assert.equal(billingMonth(new Date('2026-12-01T09:00:00Z')), '2026-12');
+    assert.equal(billingMonth(new Date('2027-01-01T07:59:00Z')), '2026-12');
+    assert.equal(billingMonth(new Date('2027-01-01T08:00:00Z')), '2027-01');
+  });
+});

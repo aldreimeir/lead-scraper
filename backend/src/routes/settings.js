@@ -7,6 +7,7 @@ import {
 } from '../db.js';
 import { getSettings, updateSettings } from '../settings.js';
 import { sourceStatus } from '../scraper/discovery.js';
+import { usageThisMonth } from '../scraper/sources/quota.js';
 import { addSuppression } from '../email/suppress.js';
 import { senderStatus } from '../email/sender.js';
 import { getMailbox } from '../email/mailbox.js';
@@ -37,12 +38,13 @@ function meta(req) {
 }
 
 r.get('/settings', async (req, res) => {
-  res.json({ settings: await getSettings({ fresh: true }), meta: meta(req) });
+  const settings = await getSettings({ fresh: true });
+  res.json({ settings, meta: { ...meta(req), paid_usage: await usageThisMonth(settings) } });
 });
 
 r.put('/settings', async (req, res) => {
   const settings = await updateSettings(req.body || {});
-  res.json({ settings, meta: meta(req) });
+  res.json({ settings, meta: { ...meta(req), paid_usage: await usageThisMonth(settings) } });
 });
 
 // ---------------------------------------------------------------------------

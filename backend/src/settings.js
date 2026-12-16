@@ -69,6 +69,10 @@ export const DEFAULT_SETTINGS = {
   scraper: {
     respect_robots: false,
     blocked_domains: [],
+    // At most this many requests a month to the paid search APIs (src/scraper/sources/quota.js): their free
+    // amounts by default (Google Places Text Search: 1,000; Brave Search: about 1,000 with its $5 monthly credit).
+    places_monthly_limit: 1000,
+    brave_monthly_limit: 1000,
   },
   // The nightly search (src/jobs/nightly.js): between these times (the sending time zone, Sydney) the
   // server runs the most recent search started by hand again, and stops it at the end time.
@@ -141,6 +145,8 @@ const LIMITS = {
   'booking.duration_minutes': [10, 180],
   'booking.slot_minutes': [5, 120],
   'booking.buffer_minutes': [0, 120],
+  'scraper.places_monthly_limit': [0, 100000],
+  'scraper.brave_monthly_limit': [0, 100000],
 };
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -303,6 +309,9 @@ function clampPatch(section, patch) {
     if ('booking_label' in out) out.booking_label = String(out.booking_label || '').replace(/[<>{}\s]+/g, ' ').trim().slice(0, 60);
     if ('booking_first_emails' in out) out.booking_first_emails = Boolean(out.booking_first_emails);
     if ('first_name' in out) out.first_name = String(out.first_name || '').replace(/[<>{}\r\n]/g, '').trim().slice(0, 40);
+  }
+  if (section === 'scraper') {
+    for (const k of ['places_monthly_limit', 'brave_monthly_limit']) if (k in out) out[k] = Math.round(out[k]);
   }
   if (section === 'scraper' && 'blocked_domains' in out) {
     out.blocked_domains = (Array.isArray(out.blocked_domains) ? out.blocked_domains : String(out.blocked_domains || '').split(/[\s,]+/))

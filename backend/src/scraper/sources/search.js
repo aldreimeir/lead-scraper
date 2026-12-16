@@ -5,6 +5,7 @@ import { config } from '../../config.js';
 import { fetchText } from '../crawl/fetcher.js';
 import { unwrapUrl } from '../filters.js';
 import { inBbox } from '../sydney.js';
+import { takeRequest } from './quota.js';
 
 export const serpConfigured = () => Boolean(config.sources.serpApiKey);
 export const braveConfigured = () => Boolean(config.sources.braveKey);
@@ -99,6 +100,8 @@ export async function serpWeb(q, { signal } = {}) {
 // ---------------------------------------------------------------------------
 
 export async function braveWeb(q, { signal, offset = 0 } = {}) {
+  const capped = await takeRequest('brave');
+  if (capped) return { results: [], error: capped, blocked: true };
   const params = new URLSearchParams({ q, country: 'AU', search_lang: 'en', count: '20', offset: String(offset), safesearch: 'moderate' });
   const { json, error } = await getJson(`${config.sources.braveBase}/res/v1/web/search?${params}`, {
     signal,

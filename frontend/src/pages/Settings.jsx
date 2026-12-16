@@ -377,6 +377,11 @@ function DirectoryStatus() {
   );
 }
 
+const PAID_LIMITS = [
+  { key: 'places_monthly_limit', source: 'google_places', label: 'Google Places', free: 'The first 1,000 are free; after that Google charges about US$35 per 1,000.' },
+  { key: 'brave_monthly_limit', source: 'brave', label: 'Brave Search', free: 'Brave’s $5 monthly credit covers about 1,000.' },
+];
+
 function SourceSettings({ settings, meta, onSaved }) {
   const { form, set, dirty, save, saving, reset } = useSection(settings, 'scraper', onSaved);
   const [blocked, setBlocked] = useState((settings.scraper.blocked_domains || []).join('\n'));
@@ -425,6 +430,18 @@ function SourceSettings({ settings, meta, onSaved }) {
             />
           </Field>
           <Toggle checked={form.respect_robots} onChange={(v) => set({ respect_robots: v })} label="Follow robots.txt" hint="Skips pages a site asks crawlers not to read. Slightly fewer emails found." />
+          <div className="grid gap-4 sm:grid-cols-2">
+            {PAID_LIMITS.map(({ key, source, label, free }) => (
+              <Field
+                key={key}
+                label={`${label}: requests a month`}
+                hint={`${(meta.paid_usage?.[source]?.used ?? 0).toLocaleString('en-AU')} used this month. ${free} 0 switches it off.`}
+              >
+                <Input type="number" min="0" max="100000" value={form[key]} onChange={(e) => set({ [key]: Number(e.target.value) })} />
+              </Field>
+            ))}
+          </div>
+          <p className="fhint">Searches stop using a paid source once its limit for the month is used up, and say so in the search log. Months follow Pacific time, as Google bills.</p>
           <p className="fhint">Checking {meta.scraperConcurrency} websites at a time.</p>
         </div>
       </Card>

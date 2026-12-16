@@ -3,6 +3,7 @@
 import { config } from '../../config.js';
 import { fetchText } from '../crawl/fetcher.js';
 import { inBbox, postcodeIsSydney } from '../sydney.js';
+import { takeRequest } from './quota.js';
 
 const FIELD_MASK = [
   'places.id', 'places.displayName', 'places.formattedAddress', 'places.addressComponents', 'places.location',
@@ -54,6 +55,9 @@ export async function searchPlaces(textQuery, bbox, { signal, maxPages = 3, extr
   let pageToken;
   for (let page = 0; page < maxPages; page += 1) {
     if (signal?.aborted) break;
+    // eslint-disable-next-line no-await-in-loop
+    const capped = await takeRequest('google_places');
+    if (capped) return { candidates, error: capped, blocked: true };
     const body = {
       textQuery,
       pageSize: 20,

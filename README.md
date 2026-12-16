@@ -631,7 +631,10 @@ it, in the app's own database; contact details always come from each brand's own
 in this repository.
 
 Keys are read from the server's environment, so they never pass through the browser. Settings → Data sources
-shows which are active. You can also add domains you never want to contact (existing clients, competitors),
+shows which are active. Google Places and Brave Search cost money past their free amounts, so each has a limit
+of requests a month (1,000 each to start, about their free amounts; months in Pacific time, as Google bills).
+Once a limit is used up, searches carry on without that source and say so in the search log; Settings → Data
+sources shows this month's use, and 0 switches a source off. You can also add domains you never want to contact (existing clients, competitors),
 and choose whether to follow robots.txt (off by default; when on, it reads fewer pages and finds slightly fewer emails).
 
 The crawler only visits public websites. It follows each redirect itself and checks every address first, so a
