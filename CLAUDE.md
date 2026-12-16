@@ -122,6 +122,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   an email spam; sending pauses at 0.08% or a second such reply; replies calling an email spam stop that address;
   and Gmail's one-click Unsubscribe headers are always on.
 - Never commit secrets. Configuration lives in Railway variables; `.env.example` lists them.
+- A sign-in ends on every device with "Sign out everywhere" or a new `AUTH_PASSWORD` (`src/auth.js`), never by
+  changing `SESSION_SECRET`. Unsubscribe links are signed with their own key (`state:unsubscribe_key`, made once in
+  `src/email/unsubscribe.js`); links signed with `SESSION_SECRET` before it existed still count.
 - Never commit the sender's own name or mobile number (this repository is public): they live in the signature in
   Settings. The signature goes straight under the closing "Best," with no "-- " line (`src/email/signature.js`),
   so emails end at "Best," rather than with `{{sender_first_name}}`.

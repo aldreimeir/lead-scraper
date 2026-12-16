@@ -20,7 +20,7 @@ const TABS = [
   { key: 'booking', label: 'Booking' },
   { key: 'sources', label: 'Data sources' },
   { key: 'suppressions', label: 'Do not contact' },
-  { key: 'display', label: 'Display' },
+  { key: 'display', label: 'Display & sign-in' },
 ];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -496,6 +496,11 @@ function Suppressions() {
 function DisplaySettings() {
   const [theme, setTheme] = useTheme();
   const [reduce, setReduce] = useReducedMotion();
+  const [busy, run] = useAction();
+  const signOutEverywhere = () => run('everywhere', async () => {
+    await post('/auth/logout-everywhere');
+    window.dispatchEvent(new Event('hs:unauthorized')); // back to the sign-in page
+  });
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <Card title="Appearance" subtitle="Saved in this browser.">
@@ -509,6 +514,17 @@ function DisplaySettings() {
           The panel is set in Helvetica, the typeface humanstudios.co uses. Computers without Helvetica, such as most Windows PCs,
           show Arial, which has the same proportions.
         </p>
+      </Card>
+      <Card title="Sign-in" subtitle="Each computer or phone stays signed in for 30 days, until it signs out.">
+        <p className="sub">
+          Sign out everywhere ends every sign-in, on every computer and phone, this one included. Use it if a device is lost or
+          someone else may have used it. Changing <code>AUTH_PASSWORD</code> in Railway does the same.
+        </p>
+        <div className="mt-4">
+          <ConfirmButton variant="secondary" confirmText="Sign out every device?" loading={busy === 'everywhere'} onConfirm={signOutEverywhere}>
+            Sign out everywhere
+          </ConfirmButton>
+        </div>
       </Card>
     </div>
   );

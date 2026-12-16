@@ -1,13 +1,30 @@
 // One-click unsubscribe (RFC 8058) + the page behind the List-Unsubscribe link.
-import { makeToken, readToken } from '../crypto.js';
-import { tx } from '../db.js';
+import { makeToken, readToken, randomId } from '../crypto.js';
+import { query, tx } from '../db.js';
 import { addSuppression } from './suppress.js';
 import { htmlEscape } from '../utils/text.js';
 
 const YEARS_3 = 3 * 365 * 86400;
 
+// Unsubscribe links are signed with a key of their own, made once and kept in the database, so a new
+// SESSION_SECRET never breaks the links in emails already sent. Links made before this key existed
+// were signed with SESSION_SECRET and keep working as long as it stays the same.
+let linkKey = null;
+export async function loadLinkKey() {
+  if (linkKey) return linkKey;
+  await query(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('state:unsubscribe_key', $1::jsonb, NOW())
+     ON CONFLICT (key) DO NOTHING`,
+    [JSON.stringify({ key: randomId(32), created_at: new Date().toISOString() })],
+  );
+  const { rows } = await query(`SELECT value FROM settings WHERE key = 'state:unsubscribe_key'`);
+  linkKey = rows[0]?.value?.key || null;
+  return linkKey;
+}
+
 export function unsubscribeToken(email, campaignLeadId = null) {
-  return makeToken({ e: String(email).toLowerCase(), cl: campaignLeadId }, 'unsub', YEARS_3);
+  // Before the key is loaded (just after a start), SESSION_SECRET signs, as it used to.
+  return makeToken({ e: String(email).toLowerCase(), cl: campaignLeadId }, 'unsub', YEARS_3, { key: linkKey || undefined });
 }
 
 export function unsubscribeUrl(baseUrl, email, campaignLeadId) {
@@ -15,8 +32,9 @@ export function unsubscribeUrl(baseUrl, email, campaignLeadId) {
   return `${baseUrl}/u/${unsubscribeToken(email, campaignLeadId)}`;
 }
 
+/** Who a link unsubscribes, or null. Links signed with SESSION_SECRET (from before the key) count too. */
 export function readUnsubscribeToken(token) {
-  const body = readToken(token, 'unsub');
+  const body = (linkKey && readToken(token, 'unsub', { key: linkKey })) || readToken(token, 'unsub');
   return body?.e ? { email: body.e, campaignLeadId: body.cl || null } : null;
 }
 

@@ -6,7 +6,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { login, logout, currentUser, requireAuth, authConfigured } from './auth.js';
+import { login, logout, logoutEverywhere, currentUser, requireAuth, authConfigured } from './auth.js';
 import scrapeRoutes from './routes/scrape.js';
 import leadRoutes from './routes/leads.js';
 import campaignRoutes from './routes/campaigns.js';
@@ -19,7 +19,7 @@ import bookingRoutes, { bookingPublic } from './routes/booking.js';
 import adminRoutes from './routes/admin.js';
 import { bookingPage } from './booking/page.js';
 import { startBookingSync, stopBookingSync } from './booking/bookings.js';
-import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage } from './email/unsubscribe.js';
+import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage, loadLinkKey } from './email/unsubscribe.js';
 import { getSettings } from './settings.js';
 import { getMailbox } from './email/mailbox.js';
 import { startJobRunner, stopJobRunner } from './jobs/runner.js';
@@ -71,11 +71,13 @@ export function createApp() {
     return settings.sender.from_name || mailbox?.displayName || 'Human Studios';
   };
   app.get('/u/:token', async (req, res) => {
+    await loadLinkKey().catch(() => null);
     const t = readUnsubscribeToken(req.params.token);
     res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex');
     res.type('html').send(unsubscribePage({ email: t?.email, state: t ? 'confirm' : 'invalid', token: req.params.token, senderName: await senderName() }));
   });
   app.post('/u/:token', async (req, res) => {
+    await loadLinkKey().catch(() => null);
     const t = readUnsubscribeToken(req.params.token);
     res.set('Cache-Control', 'no-store');
     if (!t) return res.status(400).type('html').send(unsubscribePage({ state: 'invalid', senderName: await senderName() }));
@@ -98,11 +100,12 @@ export function createApp() {
   });
 
   // ---- Auth
-  app.get('/api/auth/me', (req, res) => {
-    res.json({ user: currentUser(req), authConfigured: authConfigured() });
+  app.get('/api/auth/me', async (req, res) => {
+    res.json({ user: await currentUser(req), authConfigured: authConfigured() });
   });
   app.post('/api/auth/login', login);
   app.post('/api/auth/logout', logout);
+  app.post('/api/auth/logout-everywhere', requireAuth, logoutEverywhere);
 
   // ---- API
   app.use('/api', gmailPublic); // OAuth callback (validated by signed state + cookie)
@@ -179,6 +182,7 @@ if (isMain) {
   const app = createApp();
   const server = app.listen(config.port, () => {
     console.log(`[server] listening on :${config.port}`);
+    loadLinkKey().catch((err) => console.error('[unsubscribe] link key not loaded yet:', err.message));
     if (!config.workers.disabled) {
       startJobRunner().catch((err) => console.error('[jobs] failed to start:', err.message));
       warmDirectory();

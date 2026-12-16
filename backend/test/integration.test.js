@@ -118,6 +118,80 @@ test('auth protects the API', { skip }, async () => {
   assert.equal((await api('GET', '/api/leads/abc')).status, 404);
 });
 
+test('a sign-in can be ended everywhere, and ends when the password changes', { skip }, async () => {
+  const { config } = await import('../src/config.js');
+  const as = (cookie) => ({ headers: { Cookie: `hs_session=${cookie}` } });
+  const signIn = async (password = 'correct horse battery') => {
+    const r = await api('POST', '/api/auth/login', { username: 'studio', password });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return jar.get('hs_session');
+  };
+  // Two devices, say a laptop and a phone.
+  const laptop = await signIn();
+  await new Promise((r) => { setTimeout(r, 5); });
+  const phone = await signIn();
+  assert.notEqual(laptop, phone);
+  assert.equal((await api('GET', '/api/leads', null, as(laptop))).status, 200);
+  assert.equal((await api('GET', '/api/leads', null, as(phone))).status, 200);
+
+  // "Sign out everywhere" from the phone ends both, the phone's own included.
+  assert.equal((await api('POST', '/api/auth/logout-everywhere', {}, as(phone))).status, 200);
+  assert.equal((await api('GET', '/api/leads', null, as(laptop))).status, 401);
+  assert.equal((await api('GET', '/api/leads', null, as(phone))).status, 401);
+  assert.equal((await api('GET', '/api/auth/me', null, as(laptop))).data.user, null);
+  assert.equal((await api('POST', '/api/auth/logout-everywhere', {}, as(laptop))).status, 401, 'an ended sign-in can’t end others');
+  await new Promise((r) => { setTimeout(r, 5); });
+  const again = await signIn();
+  assert.equal((await api('GET', '/api/leads', null, as(again))).status, 200, 'signing in again works straight away');
+
+  // A new AUTH_PASSWORD ends every sign-in made with the old one.
+  const oldPassword = config.auth.password;
+  config.auth.password = 'a new password for the studio';
+  try {
+    assert.equal((await api('GET', '/api/leads', null, as(again))).status, 401);
+    assert.equal((await api('POST', '/api/auth/login', { username: 'studio', password: oldPassword })).status, 401);
+    const fresh = await signIn('a new password for the studio');
+    assert.equal((await api('GET', '/api/leads', null, as(fresh))).status, 200);
+  } finally {
+    config.auth.password = oldPassword;
+  }
+  // A sign-in from before this version (no password mark) doesn't count either.
+  const { makeToken } = await import('../src/crypto.js');
+  assert.equal((await api('GET', '/api/leads', null, as(makeToken({ u: 'studio' }, 'session', 3600)))).status, 401);
+  await signIn(); // the rest of the tests carry on signed in
+  assert.equal((await api('GET', '/api/leads')).status, 200);
+});
+
+test('unsubscribe links keep working when SESSION_SECRET changes', { skip }, async () => {
+  const { config } = await import('../src/config.js');
+  const { makeToken } = await import('../src/crypto.js');
+  const unsub = await import('../src/email/unsubscribe.js');
+  await unsub.loadLinkKey();
+  const key = await mods.db.one(`SELECT value FROM settings WHERE key = 'state:unsubscribe_key'`);
+  assert.ok(key.value.key.length >= 40, 'a key of its own, made once');
+  assert.equal(await unsub.loadLinkKey(), key.value.key, 'the same key every time');
+  const fresh = unsub.unsubscribeUrl('https://outreach.example.test', 'secret-test@brand.example', null).split('/u/')[1];
+  // A link from an email sent before this version, signed with SESSION_SECRET.
+  const older = makeToken({ e: 'older-test@brand.example', cl: null }, 'unsub', 3600);
+  for (const [token, email] of [[fresh, 'secret-test@brand.example'], [older, 'older-test@brand.example']]) {
+    const page = await api('GET', `/u/${token}`);
+    assert.equal(page.status, 200);
+    assert.match(page.data, /Stop emails from/, `${email}: ${page.data.slice(0, 200)}`);
+  }
+  const oldSecret = config.sessionSecret;
+  config.sessionSecret = 'a-brand-new-session-secret-0123456789abcdef';
+  try {
+    const page = await api('GET', `/u/${fresh}`);
+    assert.match(page.data, /Stop emails from/, 'a link signed with its own key still works');
+    const done = await api('POST', `/u/${fresh}`, 'List-Unsubscribe=One-Click', { raw: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    assert.equal(done.status, 200);
+    const { rows } = await mods.db.query(`SELECT reason, source FROM suppressions WHERE email = 'secret-test@brand.example'`);
+    assert.deepEqual(rows, [{ reason: 'unsubscribed', source: 'one_click' }], 'the address is suppressed');
+  } finally {
+    config.sessionSecret = oldSecret;
+  }
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

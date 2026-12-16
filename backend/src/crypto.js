@@ -32,16 +32,19 @@ export function safeEqual(a, b) {
 
 // ---- Signed, expiring tokens (sessions, OAuth state) -----------------------
 
-export function makeToken(payload, purpose, ttlSeconds) {
+// `key` signs with a key of its own instead of one made from SESSION_SECRET (unsubscribe links).
+const signWith = (b64, purpose, key) => (key ? crypto.createHmac('sha256', key).update(b64).digest('base64url') : sign(b64, purpose));
+
+export function makeToken(payload, purpose, ttlSeconds, { key } = {}) {
   const body = { ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
   const b64 = Buffer.from(JSON.stringify(body)).toString('base64url');
-  return `${b64}.${sign(b64, purpose)}`;
+  return `${b64}.${signWith(b64, purpose, key)}`;
 }
 
-export function readToken(token, purpose) {
+export function readToken(token, purpose, { key } = {}) {
   if (!token || typeof token !== 'string') return null;
   const [b64, sig] = token.split('.');
-  if (!b64 || !sig || !safeEqual(sig, sign(b64, purpose))) return null;
+  if (!b64 || !sig || !safeEqual(sig, signWith(b64, purpose, key))) return null;
   try {
     const body = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
     if (!body.exp || body.exp < Date.now() / 1000) return null;

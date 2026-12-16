@@ -427,6 +427,9 @@ from the `Dockerfile` in this repo, and `railway.json` already selects it.
 
    In production the app refuses to start if `SESSION_SECRET`, `ENCRYPTION_KEY` or a 10+ character
    `AUTH_PASSWORD` is missing, and the deploy log says which one.
+
+   Each computer or phone stays signed in for 30 days. **Settings → Display & sign-in → Sign out everywhere**
+   ends every sign-in at once, and so does a new `AUTH_PASSWORD`; `SESSION_SECRET` never needs changing for it.
 4. **Give it an address.** **Settings → Networking → Generate Domain** (`…up.railway.app`), or better, add a
    **custom domain** such as `outreach.humanstudios.co` (Railway shows the CNAME record to add). Unsubscribe
    links on your own domain look more trustworthy. Put the final https address in `PUBLIC_BASE_URL` and redeploy.
@@ -703,8 +706,8 @@ then a search crawling its places and the next search skipping the ones just che
 | Name | Required | Purpose |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
-| `AUTH_USER` / `AUTH_PASSWORD` | yes | Dashboard login (password 10+ characters in production) |
-| `SESSION_SECRET` | yes | Signs logins and unsubscribe links. Keep it stable |
+| `AUTH_USER` / `AUTH_PASSWORD` | yes | Dashboard login (password 10+ characters in production). A new password signs out every device |
+| `SESSION_SECRET` | yes | Signs logins. Keep it stable: unsubscribe links have their own key in the database, but links sent before it existed still use this one |
 | `ENCRYPTION_KEY` | yes | Encrypts the app password and Gmail connection at rest |
 | `PUBLIC_BASE_URL` | yes for sending | Public https address: unsubscribe links (and the Sign in with Google redirect). On Railway, unsubscribe links fall back to the address Railway gives the service |
 | `SENDER_EMAIL` | no | Mailbox to send from. Default `hello@humanstudios.co` |

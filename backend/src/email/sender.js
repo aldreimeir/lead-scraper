@@ -19,7 +19,7 @@ import {
   bounceGuard, complaintGuard, domainAuth, blocklistGuard,
 } from './guards.js';
 import { carefulMode, googleSpamGuard, complaintReplyGuard } from './reputation.js';
-import { unsubscribeUrl } from './unsubscribe.js';
+import { unsubscribeUrl, loadLinkKey } from './unsubscribe.js';
 import { isSuppressed, addSuppression } from './suppress.js';
 import { domainAcceptsMail } from './verify.js';
 import { chooseVariant, stepWithVariant } from './variants.js';
@@ -268,6 +268,7 @@ export function renderAndCheck({ step, lead, campaign, settings, mailbox, to, pr
  */
 export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false, messageId: plannedId, beforeDeliver }) {
   const box = mailbox || await getMailbox();
+  await loadLinkKey().catch(() => null); // unsubscribe links are signed with their own key once it's loaded
   const {
     sender, unsub, rendered, lint, errors,
   } = renderAndCheck({ step, lead, campaign, settings, mailbox: box, to, previous, campaignLeadId, careful });
