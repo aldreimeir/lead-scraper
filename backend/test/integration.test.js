@@ -234,6 +234,20 @@ test('unsubscribe links keep working when SESSION_SECRET changes', { skip }, asy
   }
 });
 
+test("the health check says whether the database answers, but not why it doesn't", { skip }, async (t) => {
+  assert.deepEqual((await api('GET', '/healthz')).data, { ok: true });
+  const query = t.mock.method(mods.db.pool, 'query');
+  query.mock.mockImplementationOnce(async () => {
+    throw new Error('password authentication failed for user "railway_admin" at postgres.railway.internal:5432');
+  });
+  const logged = t.mock.method(console, 'error', () => {});
+  const down = await api('GET', '/healthz');
+  assert.equal(down.status, 503);
+  assert.deepEqual(down.data, { ok: false, error: 'database_unavailable' });
+  assert.doesNotMatch(JSON.stringify(down.data), /railway|password|5432/);
+  assert.ok(logged.mock.calls.some((c) => /railway_admin/.test(c.arguments.join(' '))), 'the reason goes to the server log');
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

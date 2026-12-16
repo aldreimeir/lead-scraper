@@ -55,12 +55,15 @@ export function createApp() {
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 
+  // Public, for Railway's health check: says whether the database answers, never why not (the error can
+  // name hosts and users). The reason goes to the server's log.
   app.get('/healthz', async (_req, res) => {
     try {
       await pool.query('SELECT 1');
       res.json({ ok: true });
     } catch (err) {
-      res.status(503).json({ ok: false, error: err.message });
+      console.error('[healthz] database check failed:', err.message);
+      res.status(503).json({ ok: false, error: 'database_unavailable' });
     }
   });
 
