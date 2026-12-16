@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { del, patch, post } from '../api.js';
+import { del, patch, post, SLOW } from '../api.js';
 import { useApi } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import {
@@ -66,7 +66,7 @@ function SendEmailModal({ lead, open, onClose, onSent }) {
   }, [open, lead.first_name]);
   // Outside sending hours or over a limit it waits in the queue and goes first, and the answer says why.
   const send = () => run('send', async () => {
-    const out = await post(`/leads/${lead.id}/send`, { subject, body_text: body });
+    const out = await post(`/leads/${lead.id}/send`, { subject, body_text: body }, SLOW);
     onSent();
     onClose();
     return out;

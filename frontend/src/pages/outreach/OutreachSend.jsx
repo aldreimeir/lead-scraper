@@ -3,7 +3,7 @@
 // default. "Send to N leads" queues the emails; they go out one at a time in Sydney business hours.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { api, qs } from '../../api.js';
+import { api, qs, SLOW } from '../../api.js';
 import {
   BUILDER_FONTS, DFLT_STYLE, DFLT_OUTREACH, MERGE_TAGS, mkBlock, LiveEmailPreview, ColorInput, BlockEditor,
   loadOutreachDraft, saveOutreachDraft, clearOutreachDraft, insertAtCaret,
@@ -229,7 +229,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     if (!window.confirm(`Queue ${n} email${n !== 1 ? 's' : ''} from ${fromEmail}?\n\nThey go out one at a time during sending hours. You can cancel any that haven't gone yet from History.${sameWording ? `\n\n⚠ ${sameWording}` : ''}`)) return;
     setErr(''); setSending(true); setResult(null);
     try {
-      const r = await api('/outreach/send', { method: 'POST', body: { lead_ids: selectedList, ...payload() } });
+      const r = await api('/outreach/send', { method: 'POST', body: { lead_ids: selectedList, ...payload() }, ...SLOW });
       setResult(r);
       setSelectedIds(new Set()); setIncludeIds([]); setPreviewIdx(0); setHandoffNote('');
       fetchLeads(search, source, sector, show, []);
@@ -257,7 +257,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     if (!testEmail.trim()) return;
     setSendingTest(true); setTestOk(null); setErr('');
     try {
-      const r = await api('/outreach/send-test', { method: 'POST', body: { to_email: testEmail.trim(), ...payload(), lead_id: previewLeadId } });
+      const r = await api('/outreach/send-test', { method: 'POST', body: { to_email: testEmail.trim(), ...payload(), lead_id: previewLeadId }, ...SLOW });
       setTestOk(r);
       setTimeout(() => setTestOk(null), 6000);
     } catch (ex) { setErr(ex.message); } finally { setSendingTest(false); }

@@ -2288,4 +2288,92 @@ describe('the dashboard', async () => {
     }
     assert.deepEqual([...new Set(missing)], []);
   });
+
+  // A request nobody answers (a dropped connection, a stuck server) used to leave its button spinning
+  // for good. This fetch never settles unless the dashboard cancels it, as a hung connection would.
+  const hangingFetch = () => (_url, opts = {}) => new Promise((_resolve, reject) => {
+    opts.signal?.addEventListener('abort', () => reject(new DOMException('This operation was aborted', 'AbortError')));
+  });
+  const within = (promise, ms, what) => {
+    let timer;
+    const late = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} was still waiting after ${ms} ms: the dashboard never gives up on a request`)), ms);
+    });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  };
+  const answer = (status, body) => async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  it('gives up on a request the server never answers, and says so plainly', async () => {
+    const { api, post, ApiError } = await import('../../frontend/src/api.js');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = hangingFetch();
+    try {
+      const [read, change] = await Promise.allSettled([
+        within(api('/leads', { timeout: 50 }), 3000, 'GET /leads'),
+        within(post('/outreach/send-test', { to_email: 'someone@example.com' }, { timeout: 50 }), 3000, 'POST /outreach/send-test'),
+      ]);
+      assert.equal(read.status, 'rejected');
+      assert.ok(read.reason instanceof ApiError, read.reason?.message);
+      assert.equal(read.reason.status, 0);
+      assert.equal(read.reason.data?.timedOut, true);
+      assert.match(read.reason.message, /^The server didn’t answer within \d+ seconds?\. Check your connection and try again\.$/);
+      // A change may still go through on the server (an email may still send), so no "try again" for it.
+      assert.equal(change.status, 'rejected');
+      assert.ok(change.reason instanceof ApiError, change.reason?.message);
+      assert.match(change.reason.message, /^The server didn’t answer within \d+ seconds?\. It may still finish, so refresh the page to check before you try again\.$/);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('waits 30 seconds for a request, 2 minutes for slow ones, and still reads answers and errors', async () => {
+    const { api, get, post, ApiError, TIMEOUT_MS, SLOW } = await import('../../frontend/src/api.js');
+    assert.equal(TIMEOUT_MS, 30000);
+    assert.equal(SLOW?.timeout, 120000);
+    const realFetch = globalThis.fetch;
+    const realSetTimeout = globalThis.setTimeout;
+    const delays = [];
+    globalThis.setTimeout = (fn, ms, ...rest) => { delays.push(ms); return realSetTimeout(fn, ms, ...rest); };
+    try {
+      globalThis.fetch = answer(200, { leads: [] });
+      assert.deepEqual(await get('/leads'), { leads: [] });
+      assert.deepEqual(await post('/gmail/test', {}, SLOW), { leads: [] });
+      globalThis.fetch = answer(400, { message: 'Pick at least one lead.' });
+      await assert.rejects(api('/outreach/send', { method: 'POST', body: {} }), (e) => e instanceof ApiError && e.status === 400 && e.message === 'Pick at least one lead.');
+      globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+      await assert.rejects(get('/leads'), (e) => e instanceof ApiError && e.status === 0 && /^Can’t reach the server/.test(e.message));
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.fetch = realFetch;
+    }
+    assert.ok(delays.includes(30000), `a 30-second limit by default (saw ${delays.join(', ')})`);
+    assert.ok(delays.includes(120000), `a 2-minute limit when asked (saw ${delays.join(', ')})`);
+  });
+
+  it('gives the slow requests (sending, mail checks, Google, DNS, imports, bulk changes) the longer limit', () => {
+    const SLOW_CALLS = [
+      /['`]\/gmail\/test['`]/, /['`]\/gmail\/dns(\?fresh=1)?['`]/, /['`]\/outreach\/send-test['`]/, /['`]\/outreach\/send['`]/,
+      /['`]\/cadences\/test['`]/, /['`]\/outreach\/smtp\/test['`]/, /['`]\/outreach\/smtp['`], \{ method: 'POST'/,
+      /['`]\/reputation\/postmaster\/sync['`]/, /['`]\/booking\/calendar\/check['`]/, /['`]\/bookings\/sync['`]/,
+      /['`]\/leads\/import['`]/, /['`]\/leads\/bulk-(delete|tag)['`]/, /`\/leads\/\$\{lead\.id\}\/send`/,
+    ];
+    const seen = new Set();
+    const short = [];
+    for (const file of files()) {
+      const lines = readFileSync(file, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        if (!/\b(api|get|post|put|patch|del|useApi)\(/.test(line)) return;
+        for (const re of SLOW_CALLS) {
+          if (!re.test(line)) continue;
+          seen.add(String(re));
+          if (!/\bSLOW\b/.test(line)) short.push(`${file.pathname.split('/frontend/src/')[1]}:${i + 1}`);
+        }
+      });
+    }
+    assert.deepEqual(SLOW_CALLS.map(String).filter((re) => !seen.has(re)), [], 'every slow request is still found in the dashboard');
+    assert.deepEqual(short, [], 'these slow requests would give up after 30 seconds');
+    const hooks = readFileSync(new URL('hooks.js', DASH), 'utf8');
+    assert.match(hooks, /useApi\(path, \{ enabled = true, timeout \} = \{\}\)/);
+    assert.match(hooks, /await get\(path, timeout \? \{ timeout \} : undefined\)/);
+  });
 });

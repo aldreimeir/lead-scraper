@@ -11,7 +11,7 @@ export function usePageTitle(title) {
 }
 
 /** Loads `path` (re-loads when it changes). Returns { data, error, loading, reload, setData }. */
-export function useApi(path, { enabled = true } = {}) {
+export function useApi(path, { enabled = true, timeout } = {}) {
   const [state, setState] = useState({ data: null, error: null, loading: Boolean(path && enabled) });
   const seq = useRef(0);
   const load = useCallback(async ({ quiet = false } = {}) => {
@@ -19,14 +19,14 @@ export function useApi(path, { enabled = true } = {}) {
     const id = ++seq.current;
     if (!quiet) setState((s) => ({ ...s, loading: true }));
     try {
-      const data = await get(path);
+      const data = await get(path, timeout ? { timeout } : undefined);
       if (id === seq.current) setState({ data, error: null, loading: false });
       return data;
     } catch (error) {
       if (id === seq.current) setState((s) => ({ ...s, error, loading: false }));
       return null;
     }
-  }, [path, enabled]);
+  }, [path, enabled, timeout]);
   useEffect(() => { load(); }, [load]);
   const setData = useCallback((fn) => setState((s) => ({ ...s, data: typeof fn === 'function' ? fn(s.data) : fn })), []);
   return { ...state, reload: load, setData };

@@ -3,7 +3,7 @@
 // or spam), so the steps are found → emailed → replied → booked. API: src/routes/admin.js and booking.js.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { post, qs } from '../api.js';
+import { post, qs, SLOW } from '../api.js';
 import { useApi, useDebounced } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import LeadDrawer from '../components/LeadDrawer.jsx';
@@ -276,7 +276,7 @@ export default function Admin() {
   const [busy, run] = useAction();
   const [peopleKey, setPeopleKey] = useState(0);
   const refresh = () => run('refresh', async () => {
-    await post('/bookings/sync', {}).catch(() => null);
+    await post('/bookings/sync', {}, SLOW).catch(() => null);
     await reload({ quiet: true });
     setPeopleKey((k) => k + 1);
   });

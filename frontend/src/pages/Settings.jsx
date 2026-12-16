@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
-import { del, post, put, qs } from '../api.js';
+import { del, post, put, qs, SLOW } from '../api.js';
 import { useApi, useDebounced, usePoll } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import {
@@ -571,7 +571,7 @@ function CalendarCard({ setup, onChange }) {
     window.location.assign(r.url);
   });
   const recheck = () => run('check', async () => {
-    const r = await post('/booking/calendar/check');
+    const r = await post('/booking/calendar/check', {}, SLOW);
     onChange(r);
     return r;
   }, { success: (r) => (r.calendar.check?.ok ? 'The calendar answered: free times are working.' : 'The calendar still can’t be read.') });

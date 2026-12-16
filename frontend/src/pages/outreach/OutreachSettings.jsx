@@ -4,7 +4,7 @@
 // and for hosts that block email ports (Railway, below its Pro plan): the page checks that up front.
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { api, get } from '../../api.js';
+import { api, get, SLOW } from '../../api.js';
 import EmailSetup, { DnsChecks } from '../../components/EmailSetup.jsx';
 import { timeAgo } from '../../format.js';
 
@@ -56,7 +56,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
   const [checkingReach, setCheckingReach] = useState(false);
   const [errBlocked, setErrBlocked] = useState(false);
 
-  useEffect(() => { get('/gmail/dns').then(setDns).catch(() => setDns(null)); }, []);
+  useEffect(() => { get('/gmail/dns', SLOW).then(setDns).catch(() => setDns(null)); }, []);
   useEffect(() => { get('/outreach/smtp/reachability').then(setReach).catch(() => setReach(null)); }, []);
 
   async function recheckReach() {
@@ -79,7 +79,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
   async function save(e) {
     e.preventDefault(); setSaving(true); setMsg(''); setErr(''); setErrBlocked(false);
     try {
-      const res = await api('/outreach/smtp', { method: 'POST', body: form });
+      const res = await api('/outreach/smtp', { method: 'POST', body: form, ...SLOW });
       setSmtp(res); setMsg(res.message || '✓ Settings saved successfully!'); upd('smtp_pass', '');
     } catch (ex) { failed(ex, 'Save failed'); }
     setSaving(false);
@@ -87,7 +87,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
   async function testConn() {
     setTesting(true); setMsg(''); setErr(''); setErrBlocked(false);
     try {
-      const res = await api('/outreach/smtp/test', { method: 'POST', body: form });
+      const res = await api('/outreach/smtp/test', { method: 'POST', body: form, ...SLOW });
       setMsg(res.message || '✓ Connection successful!');
       if (res.saved) setSmtp(await get('/outreach/smtp'));
     } catch (ex) { failed(ex, 'Connection failed — check your credentials and try again'); }
@@ -100,7 +100,7 @@ export default function OutreachSettings({ smtp, setSmtp }) {
   }
   async function recheckDns() {
     setCheckingDns(true);
-    try { setDns(await get('/gmail/dns?fresh=1')); } catch { /* keep the last result */ }
+    try { setDns(await get('/gmail/dns?fresh=1', SLOW)); } catch { /* keep the last result */ }
     setCheckingDns(false);
   }
 

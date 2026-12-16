@@ -2,7 +2,7 @@
 // through the Gmail API, check the domain's DNS, and send a test.
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { del, get, post, put } from '../api.js';
+import { del, get, post, put, SLOW } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
   Badge, Button, Callout, ConfirmButton, CopyField, Field, Input, Led, Loading, Status, cx, useAction, useToast,
@@ -137,7 +137,7 @@ export default function EmailSetup() {
     setParams({}, { replace: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { get('/gmail/dns').then(setDns).catch(() => setDns(null)); }, []);
+  useEffect(() => { get('/gmail/dns', SLOW).then(setDns).catch(() => setDns(null)); }, []);
 
   useEffect(() => {
     if (!status || openStep !== null) return;
@@ -149,7 +149,7 @@ export default function EmailSetup() {
   if (!status) return <Loading />;
   const toggle = (k) => setOpenStep(openStep === k ? -1 : k);
 
-  const recheckDns = () => run('dns', async () => setDns(await get('/gmail/dns?fresh=1')));
+  const recheckDns = () => run('dns', async () => setDns(await get('/gmail/dns?fresh=1', SLOW)));
   const saveClient = () => run('client', async () => {
     await post('/gmail/client', client);
     setClient({ client_id: '', client_secret: '' });
@@ -161,7 +161,7 @@ export default function EmailSetup() {
     window.location.assign(r.url);
   });
   const sendTest = () => run('test', async () => {
-    const r = await post('/gmail/test', { to: testTo || status.email });
+    const r = await post('/gmail/test', { to: testTo || status.email }, SLOW);
     return r;
   }, { success: (r) => `Test sent to ${r.to}. Check it arrived in Primary, then use “Show original” to confirm SPF, DKIM and DMARC pass.` });
   const disconnect = () => run('disconnect', async () => { await post('/gmail/disconnect'); await reload({ quiet: true }); }, { success: 'Gmail disconnected and access revoked.' });

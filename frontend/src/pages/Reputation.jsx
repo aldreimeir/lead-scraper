@@ -3,7 +3,7 @@
 // sender checklist, and the Postmaster Tools connection.
 import { useEffect, useState } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
-import { post } from '../api.js';
+import { post, SLOW } from '../api.js';
 import { useApi } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import SpamRateChart, { dayLabel, fmtRate, rateLevel } from '../components/SpamRateChart.jsx';
@@ -245,7 +245,7 @@ function ConnectionCard({ data, onChange }) {
     const { url } = await post('/reputation/postmaster/connect');
     window.location.assign(url);
   });
-  const refresh = () => run('sync', async () => onChange(await post('/reputation/postmaster/sync')), {
+  const refresh = () => run('sync', async () => onChange(await post('/reputation/postmaster/sync', {}, SLOW)), {
     success: (out) => (out?.postmaster?.sync?.ok ? 'Fetched Google’s latest numbers.' : 'Google didn’t answer: see the note below.'),
   });
   const disconnect = () => run('disconnect', async () => onChange(await post('/reputation/postmaster/disconnect')), { success: 'Postmaster Tools disconnected.' });
@@ -370,7 +370,7 @@ export default function Reputation() {
         title="Reputation"
         subtitle={`How often Gmail users report email from ${data.domain} as spam, and the brakes that slow or pause sending before it gets near Google’s 0.1% limit.`}
         actions={data.postmaster.connected && (
-          <Button loading={busy === 'sync'} onClick={() => run('sync', async () => update(await post('/reputation/postmaster/sync')))}>
+          <Button loading={busy === 'sync'} onClick={() => run('sync', async () => update(await post('/reputation/postmaster/sync', {}, SLOW)))}>
             <IconRefresh size={15} /> Refresh from Google
           </Button>
         )}

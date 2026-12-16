@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, get, post, qs } from '../api.js';
+import { api, get, post, qs, SLOW } from '../api.js';
 import { useApi, useDebounced } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import { PageHeader } from '../components/Layout.jsx';
@@ -35,7 +35,7 @@ function TagModal({ open, onClose, leadIds, tags, onDone }) {
   const toast = useToast();
   useEffect(() => { if (open) setText(''); }, [open]);
   const apply = (mode, tag) => run(mode, async () => {
-    const r = await post('/leads/bulk-tag', { ids: leadIds, [mode]: [tag] });
+    const r = await post('/leads/bulk-tag', { ids: leadIds, [mode]: [tag] }, SLOW);
     toast(mode === 'add' ? `Tagged ${n(r.updated)} lead${r.updated === 1 ? '' : 's'} “${r.add[0]}”.` : `Removed “${r.remove[0]}” from ${n(r.updated)}.`);
     onDone();
     onClose();
@@ -102,7 +102,7 @@ function ImportModal({ open, onClose, onDone }) {
   const upload = () => run('import', async () => {
     const form = new FormData();
     form.append('file', file);
-    setResult(await api('/leads/import', { method: 'POST', form }));
+    setResult(await api('/leads/import', { method: 'POST', form, ...SLOW }));
     onDone();
   });
   return (
@@ -322,7 +322,7 @@ export default function Leads() {
             variant="key"
             size="sm"
             confirmText={`Delete ${selected.size}?`}
-            onConfirm={() => run('delete', async () => { await post('/leads/bulk-delete', { ids: [...selected] }); setSelected(new Set()); await reload({ quiet: true }); }, { success: 'Deleted.' })}
+            onConfirm={() => run('delete', async () => { await post('/leads/bulk-delete', { ids: [...selected] }, SLOW); setSelected(new Set()); await reload({ quiet: true }); }, { success: 'Deleted.' })}
           >
             Delete
           </ConfirmButton>

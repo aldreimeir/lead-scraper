@@ -2,7 +2,7 @@
 // the people in it and how far each has got, and its results (replies per step and per version).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, del, post, put, qs } from '../../api.js';
+import { api, del, post, put, qs, SLOW } from '../../api.js';
 import { usePoll } from '../../hooks.js';
 import { ConfirmButton, Modal, Tabs, useToast } from '../../components/ui.jsx';
 import { IconArrowDown, IconArrowUp, IconPlus, IconTrash } from '../../components/Icons.jsx';
@@ -316,7 +316,7 @@ function PreviewPane({ draft, index, version, readOnly }) {
     if (!to) { toast('Enter the address to send the test to.', 'bad'); return; }
     setSending(true);
     try {
-      const r = await post('/cadences/test', { ...JSON.parse(body), to });
+      const r = await post('/cadences/test', { ...JSON.parse(body), to }, SLOW);
       localStorage.setItem('hs_test_to', to);
       toast(`Test sent to ${r.to}, written for ${r.as}.`);
     } catch (e) { toast(e.message, 'bad'); } finally { setSending(false); }

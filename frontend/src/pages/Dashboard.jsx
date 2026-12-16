@@ -1,5 +1,5 @@
 import { Link, useOutletContext } from 'react-router-dom';
-import { post } from '../api.js';
+import { post, SLOW } from '../api.js';
 import { useApi } from '../hooks.js';
 import { useOptions } from '../options.js';
 import { PageHeader, senderSummary } from '../components/Layout.jsx';
@@ -162,7 +162,7 @@ export default function Dashboard() {
   const options = useOptions();
   const { data: dash, error, reload } = useApi('/dashboard');
   const { data: settingsRes } = useApi('/settings');
-  const { data: dns } = useApi('/gmail/dns');
+  const { data: dns } = useApi('/gmail/dns', SLOW);
 
   if (error) return <ErrorNote error={error} onRetry={reload} />;
   if (!dash) return <Loading />;
