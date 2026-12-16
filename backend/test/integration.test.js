@@ -473,6 +473,134 @@ test('a restart while an email is going out lets it finish and records it once',
   await retire([item.id]);
 });
 
+test('a lead’s “Send now” keeps to the sending hours and limits, and otherwise goes first from the queue', { skip }, async () => {
+  const { zonedParts } = await import('../src/email/policy.js');
+  const newLead = async (company, email) => {
+    const r = await api('POST', '/api/leads', { company, email, website: `https://${email.split('@')[1]}`, vertical: 'fashion' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [email.split('@')[1]]);
+    return r.data.lead;
+  };
+  const sendNow = (lead) => api('POST', `/api/leads/${lead.id}/send`, {
+    subject: 'A note on your new store', body_text: 'Hi Mia,\n\nI loved the new store on Oxford Street.\n\nBest,',
+  });
+  const fill = async (emails) => {
+    for (const to of emails) {
+      // eslint-disable-next-line no-await-in-loop
+      await mods.db.query(`INSERT INTO messages (direction, kind, to_email, from_email, subject) VALUES ('out', 'direct', $1, 'hello@humanstudios.co', 'Filler')`, [to]);
+    }
+  };
+  const unfill = () => mods.db.query(`DELETE FROM messages WHERE subject = 'Filler'`);
+  const allDays = [0, 1, 2, 3, 4, 5, 6];
+  const today = zonedParts(new Date(), 'Australia/Sydney').weekday;
+  const items = [];
+  try {
+    // Outside sending hours (today isn't a sending day) it doesn't go: it waits in the queue.
+    const lead = await newLead('Atelier Hours', 'mia@atelierhours.com.au');
+    // A reply from before the note was written doesn't hold it back.
+    await mods.db.query(`UPDATE leads SET replied_at = NOW() - INTERVAL '2 days' WHERE id = $1`, [lead.id]);
+    const ahead = await queuedLead('Queue Ahead', 'hello@queueahead.com.au'); // due already, and queued earlier
+    items.push(ahead.id);
+    await api('PUT', '/api/settings', { sending: { days: allDays.filter((d) => d !== today) } });
+    const before = mock.state.sent.length;
+    let r = await sendNow(lead);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.queued, true);
+    assert.match(r.data.message, /^It’s outside sending hours, so this email is queued to go first at the next chance \(\w{3} \d{1,2} \w{3}, \d{1,2}:\d{2}[ap]m\)\./);
+    assert.equal(mock.state.sent.length, before, 'nothing goes outside sending hours');
+    const waiting = await mods.db.one(
+      'SELECT cl.*, c.origin, c.name FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE cl.lead_id = $1',
+      [lead.id],
+    );
+    items.push(waiting.id);
+    assert.equal(waiting.origin, 'direct');
+    assert.equal(waiting.name, 'Email to Atelier Hours');
+    assert.equal(waiting.status, 'pending');
+
+    // When sending opens it goes before everything else waiting.
+    await api('PUT', '/api/settings', { sending: { days: allDays } });
+    assert.equal(await tick(), 'sent');
+    assert.equal(mock.state.sent.length, before + 1);
+    const copy = mock.state.sent.at(-1);
+    assert.match(header(copy, 'To'), /mia@atelierhours\.com\.au/);
+    assert.equal(header(copy, 'Subject'), 'A note on your new store');
+    assert.equal((await itemNow(waiting.id)).status, 'completed');
+    assert.equal((await itemNow(ahead.id)).status, 'pending', 'the rest of the queue waits its turn');
+    assert.equal((await api('POST', `/api/outreach/history/${ahead.id}/cancel`)).status, 200);
+
+    // Today's limit used up: it waits for the next sending day.
+    const { status } = (await api('GET', '/api/outreach/queue')).data;
+    await fill(Array.from({ length: Math.max(0, status.dailyCap - status.sentToday) }, (_, i) => `filler${i}@fill.test`));
+    const lead2 = await newLead('Maison Limit', 'jo@maisonlimit.com.au');
+    r = await sendNow(lead2);
+    assert.equal(r.data.queued, true);
+    assert.match(r.data.message, /^Today’s limit of \d+ emails? has been reached, so this email is queued/);
+    await unfill();
+    // It can be taken out of the queue in History, like any other queued email.
+    const item2 = await mods.db.one('SELECT id FROM campaign_leads WHERE lead_id = $1', [lead2.id]);
+    items.push(item2.id);
+    const listed = (await api('GET', '/api/outreach/history?search=maisonlimit')).data.sends;
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].detail, 'Next in line');
+    assert.equal(listed[0].can_cancel, true);
+    assert.equal((await api('POST', `/api/outreach/history/${item2.id}/cancel`)).status, 200);
+
+    // The limit per company: a third email to the same company today waits.
+    await fill(['ana@samehouse.com.au', 'ben@samehouse.com.au']);
+    const lead3 = await newLead('Same House', 'cleo@samehouse.com.au');
+    r = await sendNow(lead3);
+    assert.equal(r.data.queued, true);
+    assert.match(r.data.message, /^2 emails have already gone to @samehouse\.com\.au today \(the limit is 2 a day for each company\)/);
+    const item3 = await mods.db.one('SELECT id FROM campaign_leads WHERE lead_id = $1', [lead3.id]);
+    items.push(item3.id);
+    // The queue keeps to the same limit: it waits while the company has had its two today.
+    assert.equal(await tick(), 'idle');
+    await unfill();
+    assert.equal((await api('POST', `/api/outreach/history/${item3.id}/cancel`)).status, 200);
+    assert.equal(mock.state.sent.length, before + 1, 'neither went');
+
+    // Inside the hours and limits it goes at once, after an email already going out has finished.
+    const lead4 = await newLead('Studio Now', 'hi@studionow.com.au');
+    const holder = await mods.db.pool.connect();
+    await holder.query('SELECT pg_advisory_lock($1)', [mods.sender.LOCK_KEY]);
+    const release = new Promise((resolve) => {
+      setTimeout(() => holder.query('SELECT pg_advisory_unlock($1)', [mods.sender.LOCK_KEY]).finally(() => { holder.release(); resolve(); }), 400);
+    });
+    await mods.settings.setState('sender:next_send_after', null);
+    r = await sendNow(lead4);
+    await release;
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.queued, undefined);
+    assert.equal(mock.state.sent.length, before + 2);
+    const direct = await mods.db.one(`SELECT * FROM messages WHERE lead_id = $1 AND direction = 'out'`, [lead4.id]);
+    assert.equal(direct.kind, 'direct');
+    assert.ok(new Date(await mods.settings.getState('sender:next_send_after')) > new Date(), 'the paced sender waits after it');
+
+    // Gmail's answer gets lost: nothing is sent again blind. It's held 30 minutes, then found in Sent.
+    const lead5 = await newLead('Lost Answer', 'eve@lostanswer.com.au');
+    mock.state.dropNextSend = true;
+    r = await sendNow(lead5);
+    assert.equal(r.data.queued, true);
+    assert.match(r.data.message, /^Gmail didn’t answer, so it isn’t known yet whether this went\. In 30 minutes the app looks for it in Sent/);
+    assert.equal(mock.state.sent.length, before + 3, 'Gmail has it once');
+    const item5 = await mods.db.one('SELECT * FROM campaign_leads WHERE lead_id = $1', [lead5.id]);
+    items.push(item5.id);
+    assert.ok(item5.send_attempt?.message_id);
+    assert.ok(new Date(item5.next_send_at) > new Date(Date.now() + 25 * 60000));
+    await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [item5.id]);
+    assert.equal(await tick(), 'sent');
+    assert.equal(mock.state.sent.length, before + 3, 'still one copy');
+    assert.equal((await outFor(item5.id)).length, 1);
+    assert.equal((await itemNow(item5.id)).status, 'completed');
+  } finally {
+    await retire(items);
+    await unfill();
+    await mods.db.query(`DELETE FROM messages WHERE kind = 'direct' AND to_email = 'hi@studionow.com.au'`);
+    await api('PUT', '/api/settings', { sending: { days: allDays } });
+    mock.state.dropNextSend = false;
+  }
+});
+
 test('dashboard, lists, export and disconnect', { skip }, async () => {
   const dash = await api('GET', '/api/dashboard');
   assert.equal(dash.status, 200, JSON.stringify(dash.data));

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { query, one } from '../db.js';
+import { query, one, tx } from '../db.js';
 import { parseCsv, stringifyCsv } from '../utils/csv.js';
 import { cleanEmail } from '../scraper/crawl/extract.js';
 import { classifyEmail } from '../scraper/score.js';
@@ -10,8 +10,12 @@ import { verifyEmail } from '../email/verify.js';
 import { isSuppressed } from '../email/suppress.js';
 import { getSettings } from '../settings.js';
 import { getMailbox } from '../email/mailbox.js';
-import { composeAndSend } from '../email/sender.js';
-import { domainAuth, blocklistGuard } from '../email/guards.js';
+import {
+  composeAndSend, renderAndCheck, sendNowBlocker, withSenderLock, spaceNextSend,
+} from '../email/sender.js';
+import {
+  domainAuth, blocklistGuard, bounceGuard, complaintGuard,
+} from '../email/guards.js';
 import { googleSpamGuard, complaintReplyGuard } from '../email/reputation.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 import { importLeads } from '../lead-import.js';
@@ -221,7 +225,10 @@ r.post('/leads/import', upload.single('file'), async (req, res) => {
   res.json(await importLeads(rows));
 });
 
-// One-off email to a single lead (counts towards the daily cap; same compliance checks).
+// One-off email to a single lead. It follows the paced sender's rules (email/sender.js): when one of them
+// says not now (outside sending hours, a day off, today's or this hour's limit, the limit per company,
+// Gmail's own limit, or another email going out this moment), it waits in the queue and goes first at
+// the next chance. The same compliance checks and pauses apply either way.
 r.post('/leads/:id/send', async (req, res) => {
   const lead = await one('SELECT * FROM leads WHERE id = $1', [req.params.id]);
   if (!lead?.email) return res.status(400).json({ message: 'This lead has no email address.' });
@@ -236,7 +243,8 @@ r.post('/leads/:id/send', async (req, res) => {
   }
   const auth = await domainAuth({ settings });
   if (auth.hold) return res.status(400).json({ message: auth.hold.reason });
-  if (await blocklistGuard() || await googleSpamGuard() || await complaintReplyGuard()) {
+  if (await bounceGuard(settings) || await complaintGuard(settings)
+    || await blocklistGuard() || await googleSpamGuard() || await complaintReplyGuard()) {
     return res.status(400).json({ message: (await getSettings({ fresh: true })).sending.auto_paused_reason });
   }
   const mailbox = await getMailbox();
@@ -244,20 +252,92 @@ r.post('/leads/:id/send', async (req, res) => {
   const subject = String(req.body?.subject || '').trim();
   const body = String(req.body?.body_text || '').trim();
   if (!subject || !body) return res.status(400).json({ message: 'Add a subject and a message.' });
-  try {
-    const sent = await composeAndSend({
-      step: { step_order: 1, subject, body_text: body }, lead, campaign: { format: 'plain' }, settings, mailbox, to: lead.email, kind: 'direct',
+  const step = { step_order: 1, subject, body_text: body };
+  const campaign = { format: 'plain' };
+  // Check the words now, so an email that has to wait can't fail later for something fixable here.
+  const { errors } = renderAndCheck({ step, lead, campaign, settings, mailbox, to: lead.email });
+  if (errors.length) return res.status(400).json({ message: errors.map((e) => e.message).join(' ') });
+
+  const tz = settings.sending.timezone;
+  const queued = async (reason, notBefore) => {
+    await queueOneOff(lead, step);
+    const when = notBefore ? ` (${whenLabel(notBefore, tz)})` : '';
+    return res.json({
+      ok: true,
+      queued: true,
+      message: `${reason}, so this email is queued to go first at the next chance${when}. It’s in Outreach → History.`,
     });
-    await query(
-      `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
-       VALUES ($1, 'out', 'direct', $2, $3, $4, $5, $6, $7, $8)`,
-      [lead.id, lead.email, mailbox.email, sent.rendered.subject, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
-    );
-    await query(`UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, last_contacted_at = NOW() WHERE id = $1`, [lead.id]);
+  };
+
+  let attempt = null;
+  try {
+    const out = await withSenderLock(async () => {
+      const wait = await sendNowBlocker(settings, lead.email);
+      if (wait) return { wait };
+      const sent = await composeAndSend({
+        step, lead, campaign, settings, mailbox, to: lead.email, kind: 'direct',
+        // Noted before Gmail has it: if Gmail's answer gets lost, the queue looks in Sent before sending again.
+        beforeDeliver: ({ messageId, subject: sentSubject, text }) => {
+          attempt = { started_at: new Date().toISOString(), message_id: messageId, subject: sentSubject, text: text.slice(0, 20000), variant_id: null };
+        },
+      });
+      await query(
+        `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
+         VALUES ($1, 'out', 'direct', $2, $3, $4, $5, $6, $7, $8)`,
+        [lead.id, lead.email, mailbox.email, sent.rendered.subject, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+      );
+      await query(`UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, last_contacted_at = NOW() WHERE id = $1`, [lead.id]);
+      await spaceNextSend(settings);
+      return { sent };
+    });
+    if (!out.locked) return queued('Another email is going out right now', null);
+    if (out.value.wait) return queued(out.value.wait.reason, out.value.wait.notBefore);
     res.json({ ok: true });
   } catch (err) {
+    // Gmail may have taken it without the answer arriving: queue it with what was sent. In 30 minutes
+    // (time for Gmail to file it) the paced sender looks in Sent, and sends it only if it isn't there.
+    if (err.outcomeUnknown && attempt) {
+      await queueOneOff(lead, step, { sendAttempt: attempt, notBefore: new Date(Date.now() + 30 * 60000) });
+      return res.json({
+        ok: true,
+        queued: true,
+        message: 'Gmail didn’t answer, so it isn’t known yet whether this went. In 30 minutes the app looks for it in Sent, and sends it only if it isn’t there. It’s in Outreach → History.',
+      });
+    }
     res.status(400).json({ message: err.message });
   }
 });
+
+/** "Thu 17 Dec, 8:30am" in the sending time zone. */
+function whenLabel(date, tz) {
+  const d = new Date(date);
+  const day = new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz }).format(d).replace(',', '');
+  const time = new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz }).format(d).replace(/\s/g, '').toLowerCase();
+  return `${day}, ${time}`;
+}
+
+/**
+ * A one-off email that has to wait: a campaign of its own (origin 'direct') with one step, which the
+ * paced sender sends before anything else at the next chance. sendAttempt, when Gmail may already have
+ * it, makes the sender look in Sent first.
+ */
+function queueOneOff(lead, step, { sendAttempt = null, notBefore = null } = {}) {
+  return tx(async (db) => {
+    const c = (await db.query(
+      `INSERT INTO campaigns (name, format, status, origin, stop_on_reply, quote_previous, started_at)
+       VALUES ($1, 'plain', 'active', 'direct', TRUE, FALSE, NOW()) RETURNING id`,
+      [`Email to ${lead.company || lead.email}`.slice(0, 120)],
+    )).rows[0];
+    await db.query(
+      'INSERT INTO campaign_steps (campaign_id, step_order, delay_days, subject, body_text) VALUES ($1, 1, 0, $2, $3)',
+      [c.id, step.subject, step.body_text],
+    );
+    return (await db.query(
+      `INSERT INTO campaign_leads (campaign_id, lead_id, email, send_attempt, next_send_at)
+       VALUES ($1, $2, $3, $4, COALESCE($5, NOW())) RETURNING *`,
+      [c.id, lead.id, lead.email, sendAttempt ? JSON.stringify(sendAttempt) : null, notBefore],
+    )).rows[0];
+  });
+}
 
 export default r;

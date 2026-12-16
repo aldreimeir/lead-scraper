@@ -487,7 +487,9 @@ export function ToastProvider({ children }) {
   const push = useCallback((message, tone = 'good') => {
     const id = Math.random().toString(36).slice(2);
     setToasts((t) => [...t, { id, message, tone }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'bad' ? 7000 : 4000);
+    // Long enough to read: a longer message stays up longer (up to 12 seconds).
+    const ms = Math.min(12000, Math.max(tone === 'bad' ? 7000 : 4000, String(message).length * 60));
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
   }, []);
   return (
     <ToastCtx.Provider value={push}>

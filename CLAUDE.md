@@ -96,6 +96,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.
 - Outreach queues, it never blasts: every email goes through the paced sender (Sydney hours, warm-up, caps).
+  A lead's one-off "Send now" (`POST /leads/:id/send`) sends at once only when `sendNowBlocker` allows it, under
+  the sender's lock; otherwise it's queued as a campaign with origin 'direct', which goes first.
 - A send is never repeated blind. `messages/send` is never retried automatically (`retry: false` in `gmail.js`);
   the sender stores what it's about to send (`campaign_leads.send_attempt`) before handing it over, and a later
   try looks in Sent first (`findSentCopy` in `mailbox.js`) and records a copy it finds instead of sending again.

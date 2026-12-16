@@ -62,11 +62,13 @@ function SendEmailModal({ lead, open, onClose, onSent }) {
       setBody(`Hi ${lead.first_name || 'there'},\n\n\n\nBest,\n`);
     }
   }, [open, lead.first_name]);
+  // Outside sending hours or over a limit it waits in the queue and goes first, and the answer says why.
   const send = () => run('send', async () => {
-    await post(`/leads/${lead.id}/send`, { subject, body_text: body });
+    const out = await post(`/leads/${lead.id}/send`, { subject, body_text: body });
     onSent();
     onClose();
-  }, { success: `Sent to ${lead.email}.` });
+    return out;
+  }, { success: (out) => (out?.queued ? out.message : `Sent to ${lead.email}.`) });
   return (
     <Modal
       open={open}
@@ -78,7 +80,7 @@ function SendEmailModal({ lead, open, onClose, onSent }) {
     >
       <div className="space-y-4">
         <Field label="Subject"><Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="A short, specific subject" autoFocus /></Field>
-        <Field label="Message" hint="Plain text, like a normal Gmail message. It counts towards today’s sending limit."><Textarea rows={11} value={body} onChange={(e) => setBody(e.target.value)} /></Field>
+        <Field label="Message" hint="Plain text, like a normal Gmail message. It keeps to the sending hours and limits: if it can’t go now, it waits in the queue and goes first."><Textarea rows={11} value={body} onChange={(e) => setBody(e.target.value)} /></Field>
       </div>
     </Modal>
   );

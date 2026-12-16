@@ -83,6 +83,10 @@ const PERSONAL_FIRST_EMAIL = `cl.next_step = 1 AND COALESCE(TRIM(l.personal_line
       OR EXISTS (SELECT 1 FROM step_variants v WHERE v.step_id = s.id AND v.active AND v.removed_at IS NULL
         AND STRPOS(LOWER(v.subject || ' ' || v.body_text), 'personal_line') > 0)))`;
 
+// What careful mode lets through: personal first emails, and one-off emails written by hand for a single
+// lead (a lead's "Send now" that had to wait: campaigns with origin 'direct').
+const CAREFUL_OK = `(c.origin = 'direct' OR (${PERSONAL_FIRST_EMAIL}))`;
+
 // The sender's to send: not paused by hand, and not waiting on a cadence task done by hand (a call,
 // a LinkedIn or Instagram message).
 export const SENDABLE = `cl.paused_at IS NULL AND NOT EXISTS (SELECT 1 FROM campaign_steps ts
@@ -104,7 +108,7 @@ export async function senderStatus() {
   // In careful mode: how many due emails are waiting for it to lift.
   const held = stats.careful.on ? await one(
     `SELECT COUNT(*) FILTER (WHERE cl.next_step > 1)::int AS follow_ups,
-            COUNT(*) FILTER (WHERE NOT (${PERSONAL_FIRST_EMAIL}) AND cl.next_step = 1)::int AS first_emails
+            COUNT(*) FILTER (WHERE NOT ${CAREFUL_OK} AND cl.next_step = 1)::int AS first_emails
      FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
      WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW() AND ${SENDABLE}`,
   ) : null;
@@ -150,6 +154,82 @@ export async function senderStatus() {
   };
 }
 
+/**
+ * Whether a one-off email (a lead's "Send now") may go straight away under the paced sender's rules:
+ * Gmail's own limit, sending hours and days off, today's and this hour's limits, and the limit per
+ * company a day. Returns null when it may, or { reason, notBefore } when it has to wait in the queue.
+ */
+export async function sendNowBlocker(settings, to, now = new Date()) {
+  const s = settings.sending;
+  const tz = s.timezone;
+  // The next sending day's opening (after today's limit, or the company's, is used up).
+  const nextDay = () => {
+    const p = zonedParts(now, tz);
+    const midnight = zonedTimeToUtc(p.year, p.month, p.day + 1, 0, 0, tz);
+    const w = windowInfo(midnight, s);
+    return w.open ? midnight : w.nextOpen;
+  };
+  const blockedUntil = await getState('sender:blocked_until');
+  if (blockedUntil && new Date(blockedUntil) > now) {
+    return { reason: 'Gmail’s daily sending limit for this mailbox has been reached', notBefore: new Date(blockedUntil) };
+  }
+  const win = windowInfo(now, s);
+  if (!win.open) {
+    return { reason: win.dayOff ? `No emails go out today (${win.dayOff})` : 'It’s outside sending hours', notBefore: win.nextOpen };
+  }
+  const stats = await sendStats(settings, now);
+  const cap = effectiveDailyCap(s, stats);
+  if (stats.sentToday >= cap) return { reason: `Today’s limit of ${cap} email${cap === 1 ? '' : 's'} has been reached`, notBefore: nextDay() };
+  if (stats.sentLastHour >= s.hourly_cap) return { reason: `This hour’s limit of ${s.hourly_cap} emails has been reached`, notBefore: null };
+  const domain = String(to).split('@')[1]?.toLowerCase() || '';
+  const domainCap = s.per_domain_daily_cap || 2;
+  const { n } = await one(
+    `SELECT COUNT(*)::int AS n FROM messages WHERE direction = 'out' AND kind IN ${OUT_KINDS} AND created_at >= $1
+       AND LOWER(SPLIT_PART(to_email, '@', 2)) = $2`,
+    [stats.todayStart, domain],
+  );
+  if (n >= domainCap) {
+    return { reason: `${n} emails have already gone to @${domain} today (the limit is ${domainCap} a day for each company)`, notBefore: nextDay() };
+  }
+  return null;
+}
+
+/**
+ * Runs fn while holding the sender's lock, so no other email goes out at the same moment (on this
+ * server or another). Waits up to waitMs for an email being sent to finish; returns { locked: false }
+ * if it's still going, otherwise { locked: true, value }.
+ */
+export async function withSenderLock(fn, { waitMs = 5000 } = {}) {
+  const client = await pool.connect();
+  let locked = false;
+  try {
+    const until = Date.now() + waitMs;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop
+      locked = (await client.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_KEY])).rows[0].ok;
+      if (locked || Date.now() >= until) break;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
+    if (!locked) return { locked: false };
+    return { locked: true, value: await fn() };
+  } finally {
+    if (locked) await client.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => {});
+    client.release();
+  }
+}
+
+/** After an email sent by hand, the paced sender waits as it would after one of its own. */
+export async function spaceNextSend(settings, now = new Date()) {
+  const stats = await sendStats(settings, now);
+  const cap = effectiveDailyCap(settings.sending, stats);
+  const win = windowInfo(now, settings.sending);
+  const gap = nextGapSeconds(settings.sending, { remainingToday: Math.max(1, cap - stats.sentToday), minutesLeft: win.minutesLeft });
+  const next = new Date(now.getTime() + gap * 1000);
+  const current = await getState('sender:next_send_after');
+  if (!current || new Date(current) < next) await setState('sender:next_send_after', next.toISOString());
+}
+
 async function setItem(id, fields) {
   const keys = Object.keys(fields);
   await query(`UPDATE campaign_leads SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...keys.map((k) => fields[k])]);
@@ -163,13 +243,9 @@ export function senderIdentity(settings, mailbox) {
   };
 }
 
-/**
- * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered }.
- * Used by the campaign loop, one-off sends and test sends.
- */
-export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false, messageId: plannedId, beforeDeliver }) {
-  const box = mailbox || await getMailbox();
-  const sender = senderIdentity(settings, box);
+/** Renders one email for a lead and runs the content checks (lint.js) on it as it would go out. */
+export function renderAndCheck({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, careful = false }) {
+  const sender = senderIdentity(settings, mailbox);
   const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html' || step.builder)
     ? unsubscribeUrl(config.unsubscribeBaseUrl, to, campaignLeadId) : null;
   const rendered = renderStep({ step, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub, careful });
@@ -183,7 +259,18 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     identity: { domain: config.sender.domain, signature: settings.sender.signature },
     booking: rendered.booking?.url,
   });
-  const errors = lint.issues.filter((i) => i.level === 'error');
+  return { sender, unsub, rendered, lint, errors: lint.issues.filter((i) => i.level === 'error') };
+}
+
+/**
+ * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered }.
+ * Used by the campaign loop, one-off sends and test sends.
+ */
+export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false, messageId: plannedId, beforeDeliver }) {
+  const box = mailbox || await getMailbox();
+  const {
+    sender, unsub, rendered, lint, errors,
+  } = renderAndCheck({ step, lead, campaign, settings, mailbox: box, to, previous, campaignLeadId, careful });
   if (errors.length && kind !== 'test') {
     const err = new Error(errors.map((e) => e.message).join(' '));
     err.contentError = true;
@@ -257,8 +344,8 @@ async function pickNext(settings, stats, { holdFollowUps = false, careful = fals
     `SELECT cl.*, c.name AS campaign_name, c.format, c.stop_on_reply, c.quote_previous, c.branding, c.daily_limit, c.origin
      FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
      WHERE c.status = 'active' AND cl.status IN ('pending', 'in_progress') AND cl.next_send_at <= NOW() AND ${SENDABLE}
-       ${careful ? `AND ${PERSONAL_FIRST_EMAIL}` : ''}
-     ORDER BY (cl.next_step > 1) DESC, cl.next_send_at ASC, cl.id ASC
+       ${careful ? `AND ${CAREFUL_OK}` : ''}
+     ORDER BY (c.origin = 'direct') DESC, (cl.next_step > 1) DESC, cl.next_send_at ASC, cl.id ASC
      LIMIT 200`,
   );
   if (!rows.length) return null;
@@ -288,7 +375,9 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
   if (lead.status === 'bounced') return setItem(item.id, { status: 'bounced' });
   // A call booked on the booking page (src/booking/) after they were added stops the sequence, like a reply.
   if (lead.booked_at && new Date(lead.booked_at) >= new Date(item.added_at)) return setItem(item.id, { status: 'replied', error: 'Booked a call' });
-  if (item.stop_on_reply && lead.replied_at) return setItem(item.id, { status: 'replied' });
+  // A one-off written by hand (origin 'direct') stops only for a reply that came after it was written.
+  if (item.stop_on_reply && lead.replied_at
+    && (item.origin !== 'direct' || new Date(lead.replied_at) >= new Date(item.added_at))) return setItem(item.id, { status: 'replied' });
   if (await isSuppressed(item.email)) return setItem(item.id, { status: 'unsubscribed', error: 'On the suppression list' });
   if (lead.no_solicit) return setItem(item.id, { status: 'skipped', error: 'Their website asks for no unsolicited email (Spam Act)' });
 

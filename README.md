@@ -118,7 +118,9 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   of email: a person, marketing / PR, general inbox, sales / wholesale, customer care, other or none; tier,
   Sydney check, why now, tag), your own tags (bulk add or remove), **Email selected** (opens Outreach with
   those leads picked), CSV import and export, a detail panel with the Sydney evidence and the why-now signs,
-  a personal line per lead, and a one-off plain-text email.
+  a personal line per lead, and a one-off plain-text email. The one-off keeps to the same sending hours and
+  limits as everything else: when it can't go straight away (outside sending hours, a day off, today's,
+  this hour's or the company's limit used up), it waits in the queue and goes first at the next chance.
 - **CSV import that fills in what you have.** Apollo exports work as they are, recognised by their columns:
   each person's name, job title, verified email and LinkedIn, and the company's phone, address, LinkedIn,
   Facebook and industry (matched to a sector where it clearly fits) go into the right fields, tagged `apollo`.
