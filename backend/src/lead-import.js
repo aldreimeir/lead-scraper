@@ -207,6 +207,10 @@ async function neverEmailed(lead) {
   return !used;
 }
 
+// The lead an address belongs to: its main email or one of its other addresses. Both halves use an index
+// (idx_leads_email, idx_leads_emails), so a big import doesn't read every lead for every row.
+export const LEAD_BY_EMAIL = 'SELECT * FROM leads WHERE LOWER(email) = $1 OR emails @> $2::jsonb ORDER BY id LIMIT 1';
+
 /** The lead a row belongs to: same website, same company email domain (.com and .com.au alike), or same address. */
 async function findLead(domains, emails) {
   const candidates = [];
@@ -225,10 +229,7 @@ async function findLead(domains, emails) {
   }
   for (const email of emails) {
     // eslint-disable-next-line no-await-in-loop
-    const lead = await one(
-      `SELECT * FROM leads WHERE LOWER(email) = $1 OR emails @> $2::jsonb ORDER BY id LIMIT 1`,
-      [email, JSON.stringify([{ email }])],
-    );
+    const lead = await one(LEAD_BY_EMAIL, [email, JSON.stringify([{ email }])]);
     if (lead) return lead;
   }
   return null;

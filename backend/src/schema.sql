@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS leads (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_leads_domain ON leads(domain) WHERE domain IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(LOWER(email));
+-- Finds the lead an address belongs to among each lead's other addresses (emails @> '[{"email": ...}]'), as the import does.
+CREATE INDEX IF NOT EXISTS idx_leads_emails ON leads USING GIN (emails jsonb_path_ops);
 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
 CREATE INDEX IF NOT EXISTS idx_leads_vertical ON leads(vertical);
 CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(quality_score DESC);

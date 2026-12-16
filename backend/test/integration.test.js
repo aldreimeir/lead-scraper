@@ -377,6 +377,25 @@ test('the leads export is sent in pieces, best leads first, and never held in me
   }
 });
 
+test('the import finds a lead by any of its addresses through indexes, not by reading every lead', { skip }, async () => {
+  const { LEAD_BY_EMAIL } = await import('../src/lead-import.js');
+  const client = await mods.db.pool.connect();
+  try {
+    // With table scans priced out, the plan shows which indexes the lookup can use.
+    await client.query('BEGIN');
+    await client.query('SET LOCAL enable_seqscan = off');
+    await client.query('SET LOCAL enable_indexscan = off');
+    const { rows } = await client.query(`EXPLAIN (FORMAT JSON) ${LEAD_BY_EMAIL}`, ['ava@brand.example', JSON.stringify([{ email: 'ava@brand.example' }])]);
+    const plan = JSON.stringify(rows[0]['QUERY PLAN']);
+    assert.match(plan, /"Index Name":"idx_leads_email"/, 'the main address');
+    assert.match(plan, /"Index Name":"idx_leads_emails"/, 'the other addresses');
+    assert.doesNotMatch(plan, /Seq Scan/);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);
