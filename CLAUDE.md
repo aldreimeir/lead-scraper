@@ -133,7 +133,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   booking API answers only allowed origins (`BOOKING_ORIGINS`), and a booked lead is never emailed by a sequence.
   Google emails the invitation to whatever address is typed in, so it carries nothing the visitor typed as a link or
   address, and only a short note (`invitationDetails` in `bookings.js`); the page takes at most `MAX_BOOKINGS_PER_DAY`
-  bookings in 24 hours.
+  bookings in 24 hours. A booking's event has a fixed id (`eventIdFor`), so a try whose answer from Google got lost
+  is found again, never added twice.
 - The Admin page and everything else count replies and booked calls, never opens or clicks.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

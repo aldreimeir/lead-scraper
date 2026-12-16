@@ -34,7 +34,7 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
     postmaster: { domains: ['humanstudios.co'], stats: [], compliance: null, disabled: false, queries: [] },
     // Google Calendar: busy times besides the events, the events made through the API (id -> event,
     // with deleted ones kept as status 'cancelled'), every call made, and other calendars it can read.
-    calendar: { busy: [], events: new Map(), calls: [], disabled: false, readable: [], nextId: 1 },
+    calendar: { busy: [], events: new Map(), calls: [], disabled: false, readable: [], nextId: 1, loseNextInsert: false, failNextGet: false },
   };
   const idToken = (email) => `e30.${Buffer.from(JSON.stringify({ email, email_verified: true })).toString('base64url')}.sig`;
   const POSTMASTER = 'https://www.googleapis.com/auth/postmaster.traffic.readonly';
@@ -140,20 +140,39 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
       if (ev) {
         const id = ev[2] ? decodeURIComponent(ev[2]) : null;
         if (!id && req.method === 'POST') {
-          const eid = `evt${c.nextId++}`;
+          // Like Google: an id the app chooses is 5-1024 of 0-9 and a-v, and can't be used twice (not even
+          // after the event was deleted).
+          const n = c.nextId++;
+          const eid = call.body.id ?? `evt${n}`;
+          if (!/^[0-9a-v]{5,1024}$/.test(eid)) {
+            return json(res, 400, { error: { code: 400, message: 'Invalid resource id value.', errors: [{ domain: 'global', reason: 'invalid' }] } });
+          }
+          if (c.events.has(eid)) {
+            return json(res, 409, { error: { code: 409, message: 'The requested identifier already exists.', errors: [{ domain: 'global', reason: 'duplicate' }] } });
+          }
           const meet = call.body.conferenceData?.createRequest && url.searchParams.get('conferenceDataVersion') === '1';
           const event = {
             ...call.body,
             id: eid,
             status: 'confirmed',
+            created: new Date().toISOString(),
             htmlLink: `https://calendar.example.test/event?eid=${eid}`,
             attendees: (call.body.attendees || []).map((a) => ({ ...a, responseStatus: 'needsAction' })),
-            ...(meet ? { hangoutLink: `https://meet.example.test/${eid}`, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: `https://meet.example.test/${eid}` }] } } : {}),
+            ...(meet ? { hangoutLink: `https://meet.example.test/evt${n}`, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: `https://meet.example.test/evt${n}` }] } } : {}),
           };
           c.events.set(eid, event);
+          // The event is added (and the invitation sent), but the answer is lost on the way back.
+          if (c.loseNextInsert) {
+            c.loseNextInsert = false;
+            return res.destroy();
+          }
           return json(res, 200, event);
         }
         const event = id ? c.events.get(id) : null;
+        if (req.method === 'GET' && c.failNextGet) {
+          c.failNextGet = false;
+          return json(res, 503, { error: { code: 503, message: 'The service is currently unavailable.', errors: [{ reason: 'backendError' }] } });
+        }
         if (!event) return json(res, 404, { error: { code: 404, message: 'Not Found', errors: [{ reason: 'notFound' }] } });
         if (req.method === 'GET') return json(res, 200, event);
         if (event.status === 'cancelled') return json(res, 410, { error: { code: 410, message: 'Resource has been deleted', errors: [{ reason: 'deleted' }] } });

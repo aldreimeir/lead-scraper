@@ -235,6 +235,9 @@ How it sends:
 - The invitation goes to whatever address is typed in, so it never carries links or email addresses from the form
   (they show as "[link removed]"), nor the website, and only the first 280 characters of a note. Admin shows
   everything they typed.
+- If Google's answer to a booking gets lost on the way back, the booking finds the call by its id rather than
+  adding it twice, so there's one event and one invitation. A call Google adds after the page has said it didn't go
+  through is taken off again at the next calendar check (Google tells the person).
 - The page takes at most 10 bookings in any 24 hours. Past that it asks people to email hello@humanstudios.co, and
   Admin and Settings → Booking say it has stopped and when it takes bookings again: check the latest calls for fakes.
 - Each booking is matched to its lead by email address, or by website domain: the lead shows as **Booked a call**,

@@ -338,7 +338,8 @@ function eventFor(b, data, slot, token) {
     attendees: [shown.name ? { email: data.email, displayName: shown.name } : { email: data.email }],
     guestsCanModify: false,
     reminders: { useDefault: true },
-    extendedProperties: { private: { hsBooking: '1' } },
+    // Only on our own copy of the event. The token is the one in the link above, for a try that finds this event.
+    extendedProperties: { private: { hsBooking: '1', hsToken: token } },
   };
   if (data.location === 'meet') {
     event.conferenceData = { createRequest: { requestId: randomId(16), conferenceSolutionKey: { type: 'hangoutsMeet' } } };
@@ -348,6 +349,81 @@ function eventFor(b, data, slot, token) {
     event.location = b.in_person_address;
   }
   return event;
+}
+
+/**
+ * A booking's event id: the same for every try at one booking (this person, this time, and how many bookings
+ * they've made before), so a try whose answer from Google got lost can't add the call twice. Google refuses an
+ * id it already has, and the next try finds that event instead. (Google takes ids made of 0-9 and a-v.)
+ */
+export function eventIdFor(email, start, before) {
+  const key = `${String(email).toLowerCase()}|${new Date(start).toISOString()}|${before}`;
+  return `hsb${crypto.createHash('sha256').update(key).digest('hex').slice(0, 40)}`;
+}
+
+const LOST_TRY_MS = 30 * 60000;
+
+/** This person's call at this time from a recent try whose answer got lost: on the calendar, but not saved here. */
+async function lostTry(db, eventId, data, slot) {
+  const event = await getEvent(eventId).catch(() => null);
+  if (!event || event.status === 'cancelled' || event.extendedProperties?.private?.hsBooking !== '1') return null;
+  if (new Date(event.start?.dateTime).getTime() !== slot.start.getTime()) return null;
+  if (!(event.attendees || []).some((a) => String(a.email || '').toLowerCase() === data.email)) return null;
+  if (event.created && Date.now() - Date.parse(event.created) > LOST_TRY_MS) return null;
+  const saved = (await db.query('SELECT 1 FROM bookings WHERE calendar_event_id = $1', [eventId])).rows[0];
+  return saved ? null : event;
+}
+
+// Tries whose answer got lost and that couldn't be found afterwards either (Google wasn't answering): the person
+// was told the booking didn't go through. If Google added the call after all, the calendar check takes it off
+// again (Google tells them), unless a later try found it and saved it. Event id -> when.
+const unconfirmed = new Map();
+const UNCONFIRMED_WAIT_MS = 5 * 60000;
+
+/** Adds the event. When Google's answer is lost (cut off, timed out, or a server error), it looks for it first. */
+async function addEvent(body, findLost) {
+  try {
+    return await insertEvent(body);
+  } catch (err) {
+    if (err.kind === 'network' || err.status >= 500 || err.status === 409) {
+      const lost = await findLost();
+      if (lost) return lost;
+      // The id is taken by an event that isn't this booking's (deleted in Google Calendar): add it under a new one.
+      if (err.status === 409) return insertEvent({ ...body, id: undefined });
+      unconfirmed.set(body.id, Date.now());
+    }
+    throw err;
+  }
+}
+
+/** Takes calls off the calendar that Google added after the booking page said they failed. Returns how many. */
+export async function checkUnconfirmed({ olderThan = UNCONFIRMED_WAIT_MS } = {}) {
+  let removed = 0;
+  for (const [id, at] of unconfirmed) {
+    if (Date.now() - at < olderThan) continue;
+    if (Date.now() - at > DAY_MS) {
+      unconfirmed.delete(id);
+      continue;
+    }
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const gone = await tx(async (db) => {
+        await db.query(LOCK);
+        if ((await db.query('SELECT 1 FROM bookings WHERE calendar_event_id = $1', [id])).rows[0]) return false;
+        const event = await getEvent(id);
+        return Boolean(event && event.status !== 'cancelled' && (await deleteEvent(id)));
+      });
+      if (gone) {
+        removed += 1;
+        console.warn('[booking] Took a call off the calendar that Google added after the booking page said it hadn’t gone through.');
+      }
+      unconfirmed.delete(id);
+    } catch {
+      // Google isn't answering: the next check tries again.
+    }
+  }
+  if (removed) forgetBusyTimes();
+  return removed;
 }
 
 // ---------------------------------------------------------------------------
@@ -468,7 +544,7 @@ export async function createBooking(input, { now = new Date(), source = null } =
     throw new BookingError(`We can’t take more bookings right now. Try again later, or email ${config.sender.expectedEmail}.`, 429, 'busy');
   }
 
-  const token = randomId(24);
+  let token = randomId(24);
   let event = null;
   try {
     const row = await tx(async (db) => {
@@ -478,8 +554,17 @@ export async function createBooking(input, { now = new Date(), source = null } =
         console.warn(`[booking] Turned a booking away: ${day.last_day} were made in the last 24 hours, the most the booking page takes in a day.`);
         throw new BookingError(`We can’t take more bookings right now. Try again later, or email ${config.sender.expectedEmail}.`, 429, 'busy');
       }
-      if (!(await stillFree(db, slot, b))) throw new BookingError('Someone has just booked that time. Pick another time.', 409, 'slot_gone');
-      event = await insertEvent(eventFor(b, data, slot, token));
+      const before = (await db.query('SELECT COUNT(*)::int AS n FROM bookings WHERE LOWER(email) = $1', [data.email])).rows[0].n;
+      const eventId = eventIdFor(data.email, slot.start, before);
+      const findLost = () => lostTry(db, eventId, data, slot);
+      if (await stillFree(db, slot, b)) {
+        event = await addEvent({ ...eventFor(b, data, slot, token), id: eventId }, findLost);
+      } else {
+        // Busy: perhaps with this person's own try at it, whose answer got lost.
+        event = await findLost();
+        if (!event) throw new BookingError('Someone has just booked that time. Pick another time.', 409, 'slot_gone');
+      }
+      token = event.extendedProperties?.private?.hsToken || token;
       const leadId = await matchLead(db, data);
       const inserted = (await db.query(
         `INSERT INTO bookings (token_hash, status, start_at, end_at, title, name, email, company, website, phone, notes, location,
@@ -627,6 +712,7 @@ async function doSync() {
       }
     }
   }
+  await checkUnconfirmed().catch(() => 0);
   if (changed) forgetBusyTimes();
   return { checked: rows.length, changed };
 }

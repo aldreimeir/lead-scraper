@@ -2640,6 +2640,52 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   await db.query(`DELETE FROM bookings WHERE token_hash LIKE 'limit-test-%'`);
   assert.equal((await api('GET', '/api/booking/setup')).data.booking_limit.full, false);
 
+  // Google adds the call but its answer is lost on the way back: the booking finds the event by its id instead
+  // of failing, so there's one event and one invitation, and the link in it works.
+  const eventsFor = (email) => [...mock.state.calendar.events.values()].filter((e) => e.attendees?.some((a) => a.email === email));
+  mock.state.calendar.loseNextInsert = true;
+  let addCalls = eventsMade().length;
+  r = await api('POST', '/api/public/booking', { ...form, start: later[42], email: 'fay@gmail.com' }, { headers: from('203.0.113.9') });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(eventsMade().length, addCalls + 1, 'Google was asked to add it once');
+  assert.equal(eventsFor('fay@gmail.com').length, 1);
+  assert.equal((await db.one('SELECT calendar_event_id FROM bookings WHERE email = $1', ['fay@gmail.com'])).calendar_event_id, eventsFor('fay@gmail.com')[0].id);
+  assert.ok(eventsFor('fay@gmail.com')[0].description.includes(`booking=${r.data.token}`), 'the link in the invitation works');
+  // When even looking for it fails, the person is asked to try again, and trying again finds it too.
+  mock.state.calendar.loseNextInsert = true;
+  mock.state.calendar.failNextGet = true;
+  addCalls = eventsMade().length;
+  r = await api('POST', '/api/public/booking', { ...form, start: later[43], email: 'gus@gmail.com' }, { headers: from('203.0.113.10') });
+  assert.deepEqual([r.status, r.data.code], [502, 'calendar']);
+  assert.equal(eventsFor('gus@gmail.com').length, 1, 'Google did add it');
+  r = await api('POST', '/api/public/booking', { ...form, start: later[43], email: 'gus@gmail.com' }, { headers: from('203.0.113.10') });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(eventsMade().length, addCalls + 1, 'and wasn’t asked to add it again');
+  assert.equal(eventsFor('gus@gmail.com').length, 1, 'one event, one invitation');
+  assert.ok(eventsFor('gus@gmail.com')[0].description.includes(`booking=${r.data.token}`), 'the link in the invitation works');
+  const gusToken = r.data.token;
+  assert.equal((await api('GET', `/api/public/booking/${gusToken}`, null, { headers: site })).data.booking.email, 'gus@gmail.com');
+  // Someone else can't take that time; the same person can book it again after cancelling (a new event).
+  r = await api('POST', '/api/public/booking', { ...form, start: later[43], email: 'hal@gmail.com' }, { headers: from('203.0.113.11') });
+  assert.deepEqual([r.status, r.data.code], [409, 'slot_gone']);
+  assert.equal((await api('POST', `/api/public/booking/${gusToken}/cancel`, {}, { headers: from('203.0.113.10') })).status, 200);
+  r = await api('POST', '/api/public/booking', { ...form, start: later[43], email: 'gus@gmail.com' }, { headers: from('203.0.113.12') });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.deepEqual(eventsFor('gus@gmail.com').map((e) => e.status), ['cancelled', 'confirmed']);
+  // A try that isn't repeated: the person was told it didn't go through, so if Google added the call after all,
+  // the calendar check takes it off again (and Google tells them). A try found and saved later stays.
+  mock.state.calendar.loseNextInsert = true;
+  mock.state.calendar.failNextGet = true;
+  r = await api('POST', '/api/public/booking', { ...form, start: later[44], email: 'ida@gmail.com' }, { headers: from('203.0.113.13') });
+  assert.deepEqual([r.status, r.data.code], [502, 'calendar']);
+  assert.deepEqual(eventsFor('ida@gmail.com').map((e) => e.status), ['confirmed']);
+  assert.equal(await bookings.checkUnconfirmed(), 0, 'not straight away: a second try may still find it');
+  assert.equal(await bookings.checkUnconfirmed({ olderThan: 0 }), 1);
+  assert.deepEqual(eventsFor('ida@gmail.com').map((e) => e.status), ['cancelled']);
+  assert.equal(mock.state.calendar.calls.filter((x) => x.method === 'DELETE').at(-1).query.sendUpdates, 'all');
+  assert.deepEqual(eventsFor('gus@gmail.com').map((e) => e.status), ['cancelled', 'confirmed']);
+  assert.equal(await bookings.checkUnconfirmed({ olderThan: 0 }), 0);
+
   // Google Calendar API switched off in Google Cloud: the page says booking isn't open, Settings says why.
   mock.state.calendar.disabled = true;
   fresh();
