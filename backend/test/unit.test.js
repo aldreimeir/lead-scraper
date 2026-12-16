@@ -542,16 +542,16 @@ describe('naming the people behind a brand', () => {
   const names = (t, ld) => people.findPeople(t, ld).map((p) => `${p.name}, ${p.title}`);
 
   it('reads founders from “founded by”, captions, team lists and JSON-LD', () => {
-    assert.deepEqual(names('Founded in Sydney in 1991 by sisters Nicky and Simone Zimmermann, the label is known for prints.'),
-      ['Nicky Zimmermann, Founder', 'Simone Zimmermann, Founder']);
+    assert.deepEqual(names('Founded in Sydney in 1991 by sisters Clara and Sophie Vellacourt, the label is known for prints.'),
+      ['Clara Vellacourt, Founder', 'Sophie Vellacourt, Founder']);
     assert.deepEqual(names('Our Team Jane Smith Founder & Creative Director Tom Lee Head of Marketing Ana Ng Marketing Manager'),
       ['Jane Smith, Founder', 'Tom Lee, Head of Marketing', 'Ana Ng, Marketing Manager']);
-    assert.deepEqual(names('Contact our Creative Director, Lucy Folk, for collaborations.'), ['Lucy Folk, Creative Director']);
+    assert.deepEqual(names('Contact our Creative Director, Lucy Harwood, for collaborations.'), ['Lucy Harwood, Creative Director']);
     assert.deepEqual(names('OUR FOUNDER JANE SMITH'), ['Jane Smith, Founder']);
-    assert.deepEqual(names('Dries van Noten, Founder'), ['Dries van Noten, Founder']);
-    assert.deepEqual(names('Zimmermann’s founder Nicky Zimmermann says the collection is about joy.'), ['Nicky Zimmermann, Founder']);
-    assert.deepEqual(names('', [{ name: 'Ruth Mastenbroek', title: 'Founder' }, { name: 'Shop Admin', title: 'Owner' }, { name: 'Tom Lee', title: 'Editor' }]),
-      ['Ruth Mastenbroek, Founder']);
+    assert.deepEqual(names('Joris van Wellinghoven, Founder'), ['Joris van Wellinghoven, Founder']);
+    assert.deepEqual(names('Vellacourt’s founder Clara Vellacourt says the collection is about joy.'), ['Clara Vellacourt, Founder']);
+    assert.deepEqual(names('', [{ name: 'Ruth Ellingham', title: 'Founder' }, { name: 'Shop Admin', title: 'Owner' }, { name: 'Tom Lee', title: 'Editor' }]),
+      ['Ruth Ellingham, Founder']);
   });
 
   it('ignores credits, sponsors, products and people who have moved on', () => {
@@ -579,28 +579,28 @@ describe('naming the people behind a brand', () => {
   });
 
   it('matches inboxes to the people they belong to', () => {
-    const team = [{ name: 'Jane Smith', title: 'Founder', weight: 100 }, { name: 'Nicky Zimmermann', title: 'Founder', weight: 100 }];
+    const team = [{ name: 'Jane Smith', title: 'Founder', weight: 100 }, { name: 'Clara Vellacourt', title: 'Founder', weight: 100 }];
     assert.equal(people.personForEmail('jane@brand.com', team)?.name, 'Jane Smith');
     assert.equal(people.personForEmail('jsmith@brand.com', team)?.name, 'Jane Smith');
     assert.equal(people.personForEmail('jane.smith@brand.com', team)?.name, 'Jane Smith');
-    assert.equal(people.personForEmail('nicky@zimmermann.com', team)?.name, 'Nicky Zimmermann');
+    assert.equal(people.personForEmail('clara@vellacourt.com', team)?.name, 'Clara Vellacourt');
     assert.equal(people.personForEmail('hello@brand.com', team), null);
     assert.equal(people.personForEmail('janet@brand.com', team), null);
   });
 
   it('prefers a named person’s own inbox over a generic one, and keeps greetings to the inbox owner', () => {
-    const team = people.mergePeople([people.findPeople('Nicky Zimmermann, Founder')]);
+    const team = people.mergePeople([people.findPeople('Clara Vellacourt, Founder')]);
     const ranked = score.rankEmails([
-      { email: 'info@zimmermann.com', via: 'mailto' },
-      { email: 'nicky@zimmermann.com', via: 'text' },
-    ], 'zimmermann.com', [], team);
-    assert.equal(ranked[0].email, 'nicky@zimmermann.com');
+      { email: 'info@vellacourt.com', via: 'mailto' },
+      { email: 'clara@vellacourt.com', via: 'text' },
+    ], 'vellacourt.com', [], team);
+    assert.equal(ranked[0].email, 'clara@vellacourt.com');
     assert.equal(ranked[0].role, 'personal');
-    assert.equal(ranked[0].firstName, 'Nicky');
+    assert.equal(ranked[0].firstName, 'Clara');
     assert.equal(ranked[0].person.title, 'Founder');
     assert.equal(ranked[1].firstName, null); // info@ is never greeted by the founder's name
     const scored = score.scoreLead({ primaryEmail: ranked[0], sydney: 'high', vertical: 'fashion', keyPerson: team[0], lux: { luxury: [], premium: [], mass: [] } });
-    assert.ok(scored.signals.some((s) => /names Nicky Zimmermann \(Founder\)/.test(s)), scored.signals.join('; '));
+    assert.ok(scored.signals.some((s) => /names Clara Vellacourt \(Founder\)/.test(s)), scored.signals.join('; '));
   });
 });
 
@@ -670,6 +670,25 @@ describe('the public repository', () => {
       }
     }
     assert.deepEqual([...new Set(found)], []);
+  });
+
+  it('tests name invented people, not real ones', async () => {
+    const fs = await import('node:fs');
+    const nodeCrypto = await import('node:crypto');
+    const hash = (v) => nodeCrypto.createHash('sha256').update(v).digest('hex');
+    // Real founders, and a made-up address for one of them, that these tests once used (as hashes).
+    const real = new Set(['3325bde124f5bff7bb1ba879319b9b3887b3f1c4c39fcaf5d0b8371348609e69', '437ab743a3bbe00949f67c9779002b21d2bf19b109bd78cc120c556a11dd7f99',
+      '10b612b3d44bcccf410a083cb18c20e004a126d7e17812f95cb32c91b7630399', 'ada70da60846b70fe7ed346084e973e16988bd741392d16253f37f8bdea5e0c0',
+      'd9469151e2695aabd5c487541f4b781af967055fc9fddf86e014418a59221b2e', '9eeab1625355400079bb687668fefcc21687146d9b53e8684e98c0911e6e34a3']);
+    for (const file of ['unit.test.js', 'integration.test.js']) {
+      const text = fs.readFileSync(new URL(file, import.meta.url), 'utf8').toLowerCase();
+      const words = text.match(/[a-z0-9.@-]+/g) || [];
+      let hits = 0;
+      words.forEach((w, i) => {
+        for (const v of [w, `${w} ${words[i + 1]}`, `${w} ${words[i + 1]} ${words[i + 2]}`]) if (real.has(hash(v))) hits += 1;
+      });
+      assert.equal(hits, 0, `${file} names a real person`);
+    }
   });
 });
 
