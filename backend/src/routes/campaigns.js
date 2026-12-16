@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { idParam, toId } from '../utils/input.js';
 import { query, one, tx } from '../db.js';
 import { getSettings } from '../settings.js';
 import { getMailbox } from '../email/mailbox.js';
@@ -8,11 +9,12 @@ import { TEMPLATES } from '../email/templates.js';
 import { composeAndSend, senderIdentity } from '../email/sender.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { unsubscribeUrl } from '../email/unsubscribe.js';
+import { parseIds } from '../email/recipients.js';
 import { config } from '../config.js';
 
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
-r.param('clId', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
+r.param('clId', idParam);
 
 function cleanSteps(steps) {
   return (Array.isArray(steps) ? steps : []).slice(0, 6).map((s, i) => ({
@@ -66,7 +68,7 @@ r.post('/campaigns', async (req, res) => {
     const c = (await db.query(
       `INSERT INTO campaigns (name, format, daily_limit, stop_on_reply, quote_previous, branding)
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [String(b.name || template.name).slice(0, 120), b.format === 'html' ? 'html' : 'plain', Number(b.daily_limit) || null,
+      [String(b.name || template.name).slice(0, 120), b.format === 'html' ? 'html' : 'plain', toId(b.daily_limit),
         b.stop_on_reply !== false, b.quote_previous !== false, JSON.stringify(b.branding || {})],
     )).rows[0];
     for (const s of steps) {
@@ -106,7 +108,7 @@ r.put('/campaigns/:id', async (req, res) => {
     await db.query(
       `UPDATE campaigns SET name = $2, format = $3, daily_limit = $4, stop_on_reply = $5, quote_previous = $6, branding = $7, updated_at = NOW() WHERE id = $1`,
       [existing.id, String(b.name ?? existing.name).slice(0, 120), (b.format ?? existing.format) === 'html' ? 'html' : 'plain',
-        b.daily_limit === undefined ? existing.daily_limit : (Number(b.daily_limit) || null),
+        b.daily_limit === undefined ? existing.daily_limit : toId(b.daily_limit),
         b.stop_on_reply ?? existing.stop_on_reply, b.quote_previous ?? existing.quote_previous, JSON.stringify(b.branding ?? existing.branding ?? {})],
     );
     if (Array.isArray(b.steps)) {
@@ -133,7 +135,7 @@ r.delete('/campaigns/:id', async (req, res) => {
 r.post('/campaigns/:id/leads', async (req, res) => {
   const campaign = await one('SELECT * FROM campaigns WHERE id = $1', [req.params.id]);
   if (!campaign) return res.status(404).json({ message: 'Not found' });
-  const ids = (req.body?.lead_ids || []).map(Number).filter(Boolean);
+  const ids = parseIds(req.body?.lead_ids);
   if (!ids.length) return res.status(400).json({ message: 'Select some leads first.' });
   const settings = await getSettings();
   const suppressions = await loadSuppressions();
@@ -246,7 +248,7 @@ r.post('/campaigns/:id/preview', async (req, res) => {
   const campaign = await one('SELECT * FROM campaigns WHERE id = $1', [req.params.id]);
   if (!campaign) return res.status(404).json({ message: 'Not found' });
   try {
-    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id, req.body?.draft);
+    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, toId(req.body?.lead_id), req.body?.draft);
     res.json({
       from: `${p.sender.name} <${p.sender.email}>`, to: p.lead.email, lead: { id: p.lead.id, company: p.lead.company, sample: !p.lead.id },
       subject: p.rendered.subject, text: p.rendered.text, html: p.rendered.html, missing: p.rendered.missing, lint: p.lint,
@@ -264,7 +266,7 @@ r.post('/campaigns/:id/test', async (req, res) => {
   const to = String(req.body?.to || mailbox.email).trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ message: 'Enter a valid email address.' });
   try {
-    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, req.body?.lead_id, req.body?.draft);
+    const p = await previewFor(campaign, Number(req.body?.step_order) || 1, toId(req.body?.lead_id), req.body?.draft);
     const settings = await getSettings();
     const draftFormat = req.body?.draft?.format;
     const camp = draftFormat ? { ...campaign, format: draftFormat === 'html' ? 'html' : 'plain' } : campaign;

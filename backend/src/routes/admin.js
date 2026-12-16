@@ -2,6 +2,7 @@
 // aren't tracked (a tracking pixel or redirected links push cold email into Promotions or spam), so
 // the steps are found → emailed → replied → booked.
 import { Router } from 'express';
+import { pageNumber } from '../utils/input.js';
 import { query, one } from '../db.js';
 import { getSettings } from '../settings.js';
 import { calendarConnection } from '../booking/calendar.js';
@@ -144,7 +145,7 @@ const PEOPLE = `
 
 r.get('/admin/people', async (req, res) => {
   const stage = STAGES.includes(req.query.stage) ? req.query.stage : (req.query.stage === 'contacted' ? 'contacted' : 'all');
-  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const page = pageNumber(req.query.page);
   const pageSize = 50;
   const params = [];
   const where = [];

@@ -1,6 +1,7 @@
 // The Reputation page's API: Google's spam rate for humanstudios.co (from Postmaster Tools), the app's
 // own early signs, careful mode, and the warning pop-up.
 import { Router } from 'express';
+import { idParam } from '../utils/input.js';
 import { one, tx } from '../db.js';
 import { getSettings } from '../settings.js';
 import { getOAuthClient } from '../email/gmail.js';
@@ -12,7 +13,7 @@ import { senderStatus } from '../email/sender.js';
 import { startGoogleSignIn, redirectUriFor } from './gmail.js';
 
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
 
 async function report(req) {
   const settings = await getSettings({ fresh: true });

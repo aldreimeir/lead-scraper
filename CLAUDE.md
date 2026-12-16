@@ -58,7 +58,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   (`sharedAvailability`), never the year's times worked out per visitor, the theme's `sections/hs-booking.liquid` asks for them while the
   script loads (`window.hsBookingTimes`, read by `earlyTimes` in widget.js), and the script shows the calendar's
   frame until they come; keep the page free of a "loading" line. A booking marks its lead `booked` (`booked_at`), which stops queued emails like a reply.
-  `src/routes/admin.js` feeds the Admin page (`/admin`).
+  `src/routes/admin.js` feeds the Admin page (`/admin`). Ids and numbers from a request go through `src/utils/input.js`
+  (`idParam`, `toId`, `pageNumber`, `intInRange`; `parseIds` for lists), so bad input is a 400 or a 404, never a server error.
   In production it also serves `frontend/dist`.
 - `frontend/`: React 19, Vite, Tailwind 3. `npm run dev` proxies `/api` to `localhost:4000`. The look follows
   humanstudios.co's flat style: `src/instrument.css` (the base; it keeps RawLeads' class names and layout) and

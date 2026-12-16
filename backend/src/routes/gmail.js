@@ -1,5 +1,6 @@
 // Gmail connection (OAuth walkthrough), domain DNS check, sending controls and the replies inbox.
 import { Router } from 'express';
+import { idParam } from '../utils/input.js';
 import { config, publicBaseUrl } from '../config.js';
 import { query, one } from '../db.js';
 import { makeToken, readToken, randomId } from '../crypto.js';
@@ -120,7 +121,7 @@ gmailPublic.get('/gmail/oauth/callback', async (req, res) => {
 // Authenticated API
 // ---------------------------------------------------------------------------
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
 
 r.get('/gmail/status', async (req, res) => {
   const status = await connectionStatus();

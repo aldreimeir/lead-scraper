@@ -1,8 +1,10 @@
 // Who can be emailed: the checks "Send to N leads" and adding people to a cadence both make.
+import { toId } from '../utils/input.js';
+
 export const RECENT_DAYS = 30; // don't cold-email the same lead twice inside a month
 
-export const parseIds = (v) => [...new Set((Array.isArray(v) ? v : String(v || '').split(','))
-  .map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n > 0))];
+export const parseIds = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').split(','))
+  .map(toId).filter(Boolean))];
 
 // A lead's fields for the checks, plus whether a send or a cadence already has them (busy): one
 // that's queued, waiting for a follow-up or in a cadence, even one that hasn't started yet. Two leads

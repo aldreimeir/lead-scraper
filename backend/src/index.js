@@ -28,6 +28,7 @@ import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
 import { startPostmasterSync, stopPostmasterSync } from './email/postmaster.js';
 import { googleSpamGuard } from './email/reputation.js';
+import { isBadValueError } from './utils/input.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distDir = process.env.FRONTEND_DIST || path.resolve(here, '../../frontend/dist');
@@ -143,6 +144,13 @@ export function createApp() {
   // ---- Errors
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {
+    // A value the database couldn't take (text where a number or date goes, a number out of range) came from the
+    // request: say so with a 400. It's still logged, in case a page sent it.
+    if (!err.status && !err.statusCode && isBadValueError(err)) {
+      console.warn(`[api] ${req.method} ${req.path}: value refused by the database (${err.code}): ${err.message}`);
+      if (res.headersSent) return;
+      return res.status(400).json({ message: 'One of the values sent isn’t valid. Check it and try again.' });
+    }
     const status = err.status || err.statusCode || 500;
     if (status >= 500) console.error(`[api] ${req.method} ${req.path}:`, err);
     if (res.headersSent) return;

@@ -5,6 +5,7 @@
 // bookings an hour.
 // Behind the login: Settings → Booking (connecting Google Calendar) and the bookings list.
 import { Router } from 'express';
+import { idParam } from '../utils/input.js';
 import { config, publicBaseUrl } from '../config.js';
 import { query, one } from '../db.js';
 import { getSettings } from '../settings.js';
@@ -154,7 +155,7 @@ bookingPublic.use((_req, res) => res.status(404).json({ message: 'Not found' }))
 // Behind the login: Settings → Booking, and the bookings list
 // ---------------------------------------------------------------------------
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
 
 async function setup(req) {
   const settings = await getSettings({ fresh: true });

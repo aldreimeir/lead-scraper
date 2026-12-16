@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { idParam, intInRange } from '../utils/input.js';
 import { query, one } from '../db.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 import { AREAS } from '../scraper/sydney.js';
@@ -11,7 +12,7 @@ import { normalizeWebsite } from '../scraper/filters.js';
 import { getSettings, getState, updateSettings } from '../settings.js';
 
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
 const pick = (arr, allowed) => (Array.isArray(arr) ? arr.filter((x) => allowed.includes(x)) : []);
 
 r.get('/scrape/options', async (_req, res) => {
@@ -119,8 +120,8 @@ r.post('/scrape-jobs', async (req, res) => {
     keywords: String(b.keywords || '').slice(0, 300) || null,
     seed_urls: seedUrls,
     sources: pick(b.sources, sourceStatus().map((s) => s.key)),
-    target_count: Math.min(500, Math.max(1, Number(b.target_count) || 50)),
-    min_score: Math.min(100, Math.max(0, Number(b.min_score ?? 40))),
+    target_count: intInRange(b.target_count, { min: 1, max: 500, fallback: 50 }),
+    min_score: intInRange(b.min_score, { min: 0, max: 100, fallback: 40 }),
     require_email: b.require_email !== false,
     strict_hq: Boolean(b.strict_hq),
     refresh_only: Boolean(b.refresh_only),

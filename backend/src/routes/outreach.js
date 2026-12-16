@@ -3,6 +3,7 @@
 // sends them one at a time inside Sydney business hours, under the daily cap and warm-up, and checks
 // every opt-out again just before each email. Replies, bounces and opt-outs stop a lead's follow-up.
 import { Router } from 'express';
+import { idParam, pageNumber, toId } from '../utils/input.js';
 import { config } from '../config.js';
 import { query, one, tx } from '../db.js';
 import { decrypt } from '../crypto.js';
@@ -29,7 +30,7 @@ import { LEAD_COLS, RECENT_DAYS, blockReason, parseIds } from '../email/recipien
 import { KIND_LABEL } from './cadences.js';
 
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
 
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const MAX_SEND = 1000;
@@ -354,8 +355,8 @@ function lintSteps(steps, settings) {
 }
 
 async function pickLead(leadId) {
-  const id = Number.parseInt(leadId, 10);
-  if (id > 0) {
+  const id = toId(leadId);
+  if (id) {
     const lead = await one('SELECT * FROM leads WHERE id = $1', [id]);
     if (lead) return lead;
   }
@@ -456,7 +457,7 @@ r.post('/outreach/send', async (req, res) => {
   }
   let input = b;
   if (b.template_id && !b.subject && !b.body && !b.builder && !b.builder_json) {
-    const t = await one('SELECT * FROM outreach_templates WHERE id = $1', [Number(b.template_id) || 0]);
+    const t = await one('SELECT * FROM outreach_templates WHERE id = $1', [toId(b.template_id) || 0]);
     if (!t) return res.status(404).json({ message: 'That template no longer exists.' });
     input = { ...b, subject: t.subject, body: t.body, builder: t.builder_json, mode: t.builder_json ? 'builder' : 'plain' };
   }
@@ -500,7 +501,7 @@ r.post('/outreach/send', async (req, res) => {
       `INSERT INTO campaigns (name, format, status, origin, template_id, stop_on_reply, quote_previous, started_at)
        VALUES ($1, $2, 'active', 'outreach', $3, TRUE, TRUE, NOW()) RETURNING *`,
       // 'plain' even for a designed first email: that step carries its own HTML, and follow-ups are plain replies.
-      [name, 'plain', Number(b.template_id) || null],
+      [name, 'plain', toId(b.template_id)],
     )).rows[0];
     for (const s of steps) {
       // eslint-disable-next-line no-await-in-loop
@@ -574,12 +575,12 @@ const HISTORY_FILTERS = {
 };
 
 r.get('/outreach/history', async (req, res) => {
-  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const page = pageNumber(req.query.page);
   const pageSize = 50;
   const where = [];
   const params = [];
   if (HISTORY_FILTERS[req.query.status]) where.push(HISTORY_FILTERS[req.query.status]);
-  if (req.query.campaign) { params.push(Number(req.query.campaign) || 0); where.push(`cl.campaign_id = $${params.length}`); }
+  if (req.query.campaign) { params.push(toId(req.query.campaign) || 0); where.push(`cl.campaign_id = $${params.length}`); }
   if (req.query.search) {
     params.push(`%${String(req.query.search).trim()}%`);
     where.push(`(cl.email ILIKE $${params.length} OR l.company ILIKE $${params.length} OR cl.first_subject ILIKE $${params.length})`);

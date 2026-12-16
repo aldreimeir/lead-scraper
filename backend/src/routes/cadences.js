@@ -12,6 +12,7 @@
 // Each person's progress (GET /outreach/people/:clId) works for every send, cadence or not: it's what
 // opens when an email is clicked in History, in a cadence's People list or on a lead.
 import { Router } from 'express';
+import { idParam, pageNumber, toId } from '../utils/input.js';
 import { config } from '../config.js';
 import { query, one, tx } from '../db.js';
 import { getSettings } from '../settings.js';
@@ -30,7 +31,7 @@ import { LEAD_COLS, blockReason, parseIds } from '../email/recipients.js';
 
 const r = Router();
 for (const p of ['id', 'clId', 'stepId']) {
-  r.param(p, (req, res, next, v) => (/^\d+$/.test(v) ? next() : res.status(404).json({ message: 'Not found' })));
+  r.param(p, idParam);
 }
 
 export const STEP_KINDS = ['email', 'call', 'linkedin', 'instagram', 'task'];
@@ -44,10 +45,7 @@ const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const ACTIVE = "('pending', 'in_progress')";
 const STOPPED = "('bounced', 'unsubscribed', 'cancelled', 'failed', 'skipped')";
 
-const positiveInt = (v) => {
-  const n = Number.parseInt(v, 10);
-  return Number.isInteger(n) && n > 0 ? n : null;
-};
+const positiveInt = toId;
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
 function dayBounds(tz, now = new Date()) {
@@ -661,7 +659,7 @@ r.get('/cadences/:id/people', async (req, res) => {
   if (!c) return res.status(404).json({ message: 'Not found' });
   const settings = await getSettings();
   const { end } = dayBounds(settings.sending.timezone);
-  const page = Math.max(1, positiveInt(req.query.page) || 1);
+  const page = pageNumber(req.query.page);
   const pageSize = 50;
   const params = [c.id];
   const p = (v) => { params.push(v); return `$${params.length}`; };

@@ -1,4 +1,8 @@
 import { Router } from 'express';
+import {
+  httpError, idParam, intInRange, pageNumber, toId,
+} from '../utils/input.js';
+import { parseIds } from '../email/recipients.js';
 import multer from 'multer';
 import { query, one, tx } from '../db.js';
 import { parseCsv, stringifyCsv } from '../utils/csv.js';
@@ -21,8 +25,21 @@ import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 import { importLeads } from '../lead-import.js';
 
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+r.param('id', idParam);
+const MAX_IMPORT_MB = 5;
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMPORT_MB * 1024 * 1024, files: 1 } });
+
+// The import's one CSV file, with a clear answer when the upload is too big or isn't a single file called "file".
+function csvUpload(req, res, next) {
+  upload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ message: `The file is over ${MAX_IMPORT_MB} MB. Split it into smaller files and import each one.` });
+    }
+    if (err instanceof multer.MulterError) return res.status(400).json({ message: 'Upload one CSV file at a time.' });
+    return next(err);
+  });
+}
 
 const SORTS = {
   score: 'quality_score DESC NULLS LAST, created_at DESC',
@@ -47,8 +64,16 @@ function buildFilter(q) {
   if (q.tier) add('tier = ANY($?)', String(q.tier).split(','));
   if (q.status) add('status = ANY($?)', String(q.status).split(','));
   if (q.sydney) add('sydney_confidence = ANY($?)', String(q.sydney).split(','));
-  if (q.job) add('scrape_job_id = $?', Number(q.job));
-  if (q.min_score) add('quality_score >= $?', Number(q.min_score));
+  if (q.job) {
+    const job = toId(q.job);
+    if (!job) throw httpError(400, 'That search number isn’t valid.');
+    add('scrape_job_id = $?', job);
+  }
+  if (q.min_score) {
+    const min = Number(q.min_score);
+    if (!Number.isFinite(min) || min < 0 || min > 100) throw httpError(400, 'The minimum score must be a number from 0 to 100.');
+    add('quality_score >= $?', Math.ceil(min));
+  }
   if (q.has_email === 'true') where.push('email IS NOT NULL');
   if (q.has_email === 'false') where.push('email IS NULL');
   if (q.email_type) {
@@ -63,8 +88,8 @@ function buildFilter(q) {
 
 r.get('/leads', async (req, res) => {
   const { sql, params } = buildFilter(req.query);
-  const pageSize = Math.min(500, Math.max(10, Number(req.query.page_size) || 50));
-  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = intInRange(req.query.page_size, { min: 10, max: 500, fallback: 50 });
+  const page = pageNumber(req.query.page);
   const order = SORTS[req.query.sort] || SORTS.score;
   // How many leads of each kind of email the other filters leave, for the Email filter's choices.
   const others = buildFilter({ ...req.query, email_type: '' });
@@ -106,7 +131,7 @@ r.get('/leads/tags', async (_req, res) => {
 
 // Adds and/or removes tags on many leads at once. A lead keeps at most 20 tags.
 r.post('/leads/bulk-tag', async (req, res) => {
-  const ids = (req.body?.ids || []).map(Number).filter(Boolean).slice(0, 5000);
+  const ids = parseIds(req.body?.ids).slice(0, 5000);
   const add = cleanTags(req.body?.add || []);
   const remove = cleanTags(req.body?.remove || []);
   if (!ids.length) return res.status(400).json({ message: 'No leads selected.' });
@@ -179,7 +204,7 @@ r.delete('/leads/:id', async (req, res) => {
 });
 
 r.post('/leads/bulk-delete', async (req, res) => {
-  const ids = (req.body?.ids || []).map(Number).filter(Boolean);
+  const ids = parseIds(req.body?.ids);
   if (!ids.length) return res.status(400).json({ message: 'No leads selected.' });
   const { rowCount } = await query('DELETE FROM leads WHERE id = ANY($1)', [ids]);
   res.json({ deleted: rowCount });
@@ -213,7 +238,7 @@ r.post('/leads', async (req, res) => {
 
 // A CSV of leads: the app's own columns, or an export from Apollo or a similar tool. A row for a business that's
 // already a lead adds its new people and details to that lead (lead-import.js) instead of being skipped.
-r.post('/leads/import', upload.single('file'), async (req, res) => {
+r.post('/leads/import', csvUpload, async (req, res) => {
   if (!req.file) return res.status(400).json({ message: 'Upload a CSV file.' });
   let rows;
   try {

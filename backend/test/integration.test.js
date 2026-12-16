@@ -248,6 +248,75 @@ test("the health check says whether the database answers, but not why it doesn't
   assert.ok(logged.mock.calls.some((c) => /railway_admin/.test(c.arguments.join(' '))), 'the reason goes to the server log');
 });
 
+test('bad input gets a clear answer, never a server error', { skip }, async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const made = { leads: [], campaigns: [], jobs: [] };
+  try {
+    // Page numbers and sizes that aren't whole numbers in range are read as the nearest sensible one.
+    for (const q of ['page=1e400', 'page=1e308', 'page=-3', 'page=abc', 'page=99999999999999999999', 'page_size=12.5', 'page_size=1e400']) {
+      const r = await api('GET', `/api/leads?${q}`);
+      assert.equal(r.status, 200, `${q}: ${JSON.stringify(r.data)}`);
+    }
+    for (const path of ['/api/outreach/history?page=99999999999999999999', '/api/outreach/history?campaign=99999999999',
+      '/api/outreach/history?campaign=1e400', '/api/admin/people?page=99999999999999999999', '/api/cadences/tasks?cadence=99999999999']) {
+      const r = await api('GET', path);
+      assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.data)}`);
+    }
+    // Filters that can't match anything say what's wrong.
+    let r = await api('GET', '/api/leads?job=abc');
+    assert.deepEqual([r.status, r.data.message], [400, 'That search number isn’t valid.']);
+    assert.equal((await api('GET', '/api/leads?job=99999999999')).status, 400);
+    assert.equal((await api('GET', '/api/leads/export.csv?job=abc')).status, 400);
+    r = await api('GET', '/api/leads?min_score=abc');
+    assert.deepEqual([r.status, r.data.message], [400, 'The minimum score must be a number from 0 to 100.']);
+    assert.equal((await api('GET', '/api/leads?min_score=40.5')).status, 200);
+
+    // An id no row can have is simply not found.
+    for (const path of ['/api/leads/99999999999999999999', '/api/leads/2147483648', '/api/campaigns/99999999999', '/api/cadences/99999999999']) {
+      assert.equal((await api('GET', path)).status, 404, path);
+    }
+
+    // Lists of ids that aren't a list of ids.
+    r = await api('POST', '/api/leads/bulk-delete', { ids: 'abc' });
+    assert.deepEqual([r.status, r.data.message], [400, 'No leads selected.']);
+    assert.equal((await api('POST', '/api/leads/bulk-delete', { ids: [99999999999] })).status, 400);
+    assert.equal((await api('POST', '/api/leads/bulk-tag', { ids: { a: 1 }, add: ['vip'] })).status, 400);
+
+    // Numbers stored on a campaign or a search.
+    r = await api('POST', '/api/campaigns', { template: 'brands', name: 'Bad input', daily_limit: '1e400' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    made.campaigns.push(r.data.campaign.id);
+    assert.equal(r.data.campaign.daily_limit, null);
+    r = await api('POST', `/api/campaigns/${r.data.campaign.id}/preview`, { step_order: 1, lead_id: 'abc' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    // Anything else the database can't take is the request's fault, and said so.
+    r = await api('PUT', `/api/campaigns/${made.campaigns[0]}`, { stop_on_reply: 'abc' });
+    assert.deepEqual([r.status, r.data.message], [400, 'One of the values sent isn’t valid. Check it and try again.']);
+    r = await api('POST', '/api/scrape-jobs', { verticals: ['art'], sources: ['starter'], target_count: '1e400', min_score: 'abc' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    made.jobs.push(r.data.job.id);
+    assert.deepEqual([r.data.job.target_count, r.data.job.min_score], [500, 40]);
+    await api('POST', `/api/scrape-jobs/${r.data.job.id}/cancel`);
+
+    // Imports: a file that's too big, or not sent as the one CSV file.
+    const form = (name, size) => {
+      const f = new FormData();
+      f.append(name, new Blob(['company,email\n', 'x'.repeat(size)], { type: 'text/csv' }), 'leads.csv');
+      return f;
+    };
+    r = await api('POST', '/api/leads/import', form('file', 6 * 1024 * 1024), { raw: true });
+    assert.deepEqual([r.status, r.data.message], [413, 'The file is over 5 MB. Split it into smaller files and import each one.']);
+    r = await api('POST', '/api/leads/import', form('upload', 10), { raw: true });
+    assert.deepEqual([r.status, r.data.message], [400, 'Upload one CSV file at a time.']);
+
+    assert.deepEqual(errors.mock.calls.map((c) => String(c.arguments[0])).filter((m) => m.startsWith('[api]')), [], 'no server errors');
+  } finally {
+    await mods.db.query('DELETE FROM campaigns WHERE id = ANY($1)', [made.campaigns]);
+    await mods.db.query('DELETE FROM scrape_jobs WHERE id = ANY($1)', [made.jobs]);
+  }
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

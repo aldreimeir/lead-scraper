@@ -1,5 +1,6 @@
 // Settings, suppression list and the dashboard summary.
 import { Router } from 'express';
+import { idParam } from '../utils/input.js';
 import { config, publicBaseUrl } from '../config.js';
 import { query, one, tx } from '../db.js';
 import { getSettings, updateSettings } from '../settings.js';
@@ -12,7 +13,7 @@ import { postmasterConnection } from '../email/postmaster.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 
 const r = Router();
-r.param('id', (req, res, next, id) => (/^\d+$/.test(id) ? next() : res.status(404).json({ message: 'Not found' })));
+r.param('id', idParam);
 
 function meta(req) {
   const base = publicBaseUrl(req);
