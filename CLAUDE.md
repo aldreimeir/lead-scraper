@@ -96,6 +96,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.
 - Outreach queues, it never blasts: every email goes through the paced sender (Sydney hours, warm-up, caps).
+- A send is never repeated blind. `messages/send` is never retried automatically (`retry: false` in `gmail.js`);
+  the sender stores what it's about to send (`campaign_leads.send_attempt`) before handing it over, and a later
+  try looks in Sent first (`findSentCopy` in `mailbox.js`) and records a copy it finds instead of sending again.
 - Searches survive restarts (every push to `main` restarts the server): the server running a search renews a
   lease on it (`src/jobs/lease.js`); on SIGTERM it hands the search back ('queued' with a `paused_reason`), and a
   search whose lease runs out is taken over by the next server, which carries it on with its counts and leads

@@ -337,6 +337,138 @@ test('Gmail daily limit holds sending instead of failing the lead', { skip }, as
   await mods.settings.setState('sender:blocked_until', null);
 });
 
+/** Captures what the server logs while `fn` runs. */
+async function captureLogs(fn) {
+  const lines = [];
+  const saved = { log: console.log, warn: console.warn, error: console.error };
+  for (const k of Object.keys(saved)) console[k] = (...args) => { lines.push(args.map(String).join(' ')); };
+  try {
+    await fn();
+  } finally {
+    Object.assign(console, saved);
+  }
+  return lines;
+}
+
+/** A new lead with a working mail domain, queued in its own one-step-at-a-time campaign. */
+async function queuedLead(company, email) {
+  const r = await api('POST', '/api/leads', { company, email, website: `https://${email.split('@')[1]}`, vertical: 'fashion' });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  await mods.db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [email.split('@')[1]]);
+  const c = await api('POST', '/api/campaigns', { template: 'brands', name: `For ${company}` });
+  assert.equal((await api('POST', `/api/campaigns/${c.data.campaign.id}/leads`, { lead_ids: [r.data.lead.id] })).data.added, 1);
+  assert.equal((await api('POST', `/api/campaigns/${c.data.campaign.id}/start`)).status, 200);
+  return mods.db.one('SELECT * FROM campaign_leads WHERE campaign_id = $1', [c.data.campaign.id]);
+}
+const itemNow = (id) => mods.db.one('SELECT * FROM campaign_leads WHERE id = $1', [id]);
+/** Ends these test-only sequences and forgets their emails, so later tests keep the whole day's limit. */
+async function retire(ids) {
+  await mods.db.query(`UPDATE campaign_leads SET status = 'completed' WHERE id = ANY($1::int[])`, [ids]);
+  await mods.db.query('DELETE FROM messages WHERE campaign_lead_id = ANY($1::int[])', [ids]);
+}
+const outFor = async (id) => (await mods.db.query(`SELECT * FROM messages WHERE campaign_lead_id = $1 AND direction = 'out'`, [id])).rows;
+
+test('an email whose answer gets lost is never sent twice: the next try finds it in Sent', { skip }, async () => {
+  const lines = await captureLogs(async () => {
+    // Gmail takes the email, but the answer never arrives.
+    const item = await queuedLead('Atelier Lost', 'studio@atelierlost.com.au');
+    const before = mock.state.sent.length;
+    mock.state.dropNextSend = true;
+    assert.equal(await tick(), 'send_failed');
+    assert.equal(mock.state.sent.length, before + 1, 'Gmail got it once, and it wasn’t sent again straight away');
+    let cl = await itemNow(item.id);
+    assert.equal(cl.status, 'pending');
+    assert.ok(cl.send_attempt?.message_id, 'what was sent is remembered');
+    assert.ok(new Date(cl.next_send_at) > new Date(), 'held before the next try');
+
+    // The next try looks in Sent, finds it there, and records it instead of sending it again.
+    await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [item.id]);
+    assert.equal(await tick(), 'sent');
+    assert.equal(mock.state.sent.length, before + 1, 'still one copy');
+    assert.ok(mock.state.searches.some((q) => /in:sent/.test(q) && q.includes('to:studio@atelierlost.com.au')));
+    cl = await itemNow(item.id);
+    assert.equal(cl.status, 'in_progress');
+    assert.equal(cl.next_step, 2);
+    assert.equal(cl.send_attempt, null);
+    const copy = mock.state.sent.at(-1);
+    assert.equal(cl.thread_id, copy.threadId, 'the follow-up will go in the same thread');
+    assert.equal(cl.last_rfc_message_id, copy.gmailMessageId);
+    const out = await outFor(item.id);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].gmail_message_id, copy.id);
+    assert.equal(out[0].subject, header(copy, 'Subject'));
+
+    // Google fails with its own error: the email may or may not have gone. Nothing is resent at once;
+    // the next try finds nothing in Sent, so it goes once.
+    const item2 = await queuedLead('Gone Parfums', 'hello@goneparfums.com.au');
+    const before2 = mock.state.sent.length;
+    mock.state.failNextSend = { status: 503, reason: 'backendError', message: 'Backend Error' };
+    assert.equal(await tick(), 'send_failed');
+    assert.equal(mock.state.sent.length, before2);
+    assert.ok((await itemNow(item2.id)).send_attempt?.message_id);
+    await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [item2.id]);
+    assert.equal(await tick(), 'sent');
+    assert.equal(mock.state.sent.length, before2 + 1, 'sent once');
+    assert.equal((await outFor(item2.id)).length, 1);
+
+    // A refusal (4xx) means it didn't go: the attempt is forgotten and the next try just sends.
+    const item3 = await queuedLead('Maison Refused', 'info@maisonrefused.com.au');
+    mock.state.failNextSend = { status: 400, reason: 'invalidArgument', message: 'Invalid To header' };
+    assert.equal(await tick(), 'send_failed');
+    assert.equal((await itemNow(item3.id)).send_attempt, null);
+    await retire([item.id, item2.id, item3.id]);
+  });
+  assert.ok(lines.some((l) => /found in Sent, recorded without sending again/.test(l)));
+});
+
+test('a server that stops between Gmail taking an email and recording it: the next server records it, nobody gets it twice', { skip }, async () => {
+  const item = await queuedLead('Studio Crash', 'press@studiocrash.com.au');
+  const before = mock.state.sent.length;
+  // The database goes away just after Gmail takes the email, as it would if the server died then.
+  await mods.db.query(`CREATE OR REPLACE FUNCTION test_lost_write() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'server stopped'; END $$ LANGUAGE plpgsql`);
+  await mods.db.query('CREATE TRIGGER test_lost_write BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION test_lost_write()');
+  try {
+    assert.equal(await tick(), 'send_failed');
+  } finally {
+    await mods.db.query('DROP TRIGGER test_lost_write ON messages');
+  }
+  assert.equal(mock.state.sent.length, before + 1, 'Gmail has it');
+  let cl = await itemNow(item.id);
+  assert.equal(cl.status, 'pending');
+  assert.equal(await tick(), 'idle', 'held for 30 minutes, not resent');
+  await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [item.id]);
+  assert.equal(await tick(), 'sent');
+  assert.equal(mock.state.sent.length, before + 1, 'one copy');
+  cl = await itemNow(item.id);
+  assert.equal(cl.status, 'in_progress');
+  assert.equal((await outFor(item.id)).length, 1);
+  await retire([item.id]);
+});
+
+test('a restart while an email is going out lets it finish and records it once', { skip }, async () => {
+  const item = await queuedLead('Maison Restart', 'hello@maisonrestart.com.au');
+  const before = mock.state.sent.length;
+  mock.state.sendDelayMs = 600;
+  await mods.settings.setState('sender:next_send_after', null);
+  try {
+    mods.sender.startSender({ firstTickMs: 0 });
+    for (let i = 0; i < 150 && mock.state.sent.length === before; i += 1) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(mock.state.sent.length, before + 1, 'the email reached Gmail');
+  } finally {
+    // Railway asks the server to stop while Gmail is still answering.
+    await mods.sender.stopSender({ waitMs: 5000 });
+    mock.state.sendDelayMs = 0;
+  }
+  const cl = await itemNow(item.id);
+  assert.equal(cl.status, 'in_progress', 'recorded before the server stopped');
+  assert.equal((await outFor(item.id)).length, 1);
+  assert.equal(cl.send_attempt, null);
+  await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() + INTERVAL \'3 days\' WHERE id = $1', [item.id]);
+  assert.equal(await tick(), 'idle');
+  assert.equal(mock.state.sent.length, before + 1, 'not sent again by the next server');
+  await retire([item.id]);
+});
+
 test('dashboard, lists, export and disconnect', { skip }, async () => {
   const dash = await api('GET', '/api/dashboard');
   assert.equal(dash.status, 200, JSON.stringify(dash.data));
@@ -595,6 +727,44 @@ test('Outreach: "Send to N leads" queues; the sender sends over SMTP one at a ti
   assert.match(h.sends.find((x) => x.id === cl.id).detail, /Thursday at 10/);
   assert.equal(await mods.db.one(`SELECT 1 AS x FROM messages WHERE from_email = 'friend@example.com'`), null);
   assert.deepEqual((await mods.inbox.syncInbox()).counts, {}, 'each message is read once');
+});
+
+test('over SMTP too, an email whose answer gets lost is found in Sent instead of going twice', { skip }, async () => {
+  smtp.state.onAccepted = (raw) => imap.fileSent(raw); // Gmail files a copy of what it takes in Sent
+  try {
+    const item = await queuedLead('Label Dropped', 'hello@labeldropped.com.au');
+    const before = smtp.state.sent.length;
+    smtp.state.dropNext = true;
+    assert.equal(await tick(), 'send_failed');
+    assert.equal(smtp.state.sent.length, before + 1);
+    let cl = await itemNow(item.id);
+    assert.ok(cl.send_attempt?.message_id);
+    await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [item.id]);
+    assert.equal(await tick(), 'sent');
+    assert.equal(smtp.state.sent.length, before + 1, 'one copy');
+    cl = await itemNow(item.id);
+    assert.equal(cl.status, 'in_progress');
+    assert.equal(cl.last_rfc_message_id, smtp.state.sent.at(-1).parsed.messageId);
+    assert.equal((await outFor(item.id)).length, 1);
+
+    // With Sent hidden from IMAP there's nowhere to look, so the email stops with a clear reason
+    // rather than risk going twice.
+    imap.box.showSent = false;
+    const item2 = await queuedLead('Label Hidden', 'hello@labelhidden.com.au');
+    smtp.state.dropNext = true;
+    assert.equal(await tick(), 'send_failed');
+    await mods.db.query('UPDATE campaign_leads SET next_send_at = NOW() WHERE id = $1', [item2.id]);
+    assert.equal(await tick(), 'send_failed');
+    const cl2 = await itemNow(item2.id);
+    assert.equal(cl2.status, 'failed');
+    assert.match(cl2.error, /Show in IMAP/);
+    assert.equal(smtp.state.sent.length, before + 2, 'not sent a second time');
+    await retire([item.id, item2.id]);
+  } finally {
+    imap.box.showSent = true;
+    smtp.state.onAccepted = null;
+    smtp.state.dropNext = false;
+  }
 });
 
 test('Outreach: designed email is multipart and safe; follow-ups wait for a fresh inbox; cancel, preview and test send', { skip }, async () => {

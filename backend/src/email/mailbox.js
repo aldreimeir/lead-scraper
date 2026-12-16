@@ -8,8 +8,8 @@ import { config } from '../config.js';
 import { query, one } from '../db.js';
 import { encrypt, decrypt } from '../crypto.js';
 import { getState, setState } from '../settings.js';
-import { getAccount as getGmailAccount, sendRaw as gmailSendRaw } from './gmail.js';
-import { verifyImapLogin } from './imap.js';
+import { getAccount as getGmailAccount, sendRaw as gmailSendRaw, findSentCopy as gmailFindSentCopy } from './gmail.js';
+import { verifyImapLogin, findSentMessage } from './imap.js';
 import { isLoopback } from './mailbox-hosts.js';
 import { connectFailure, CONNECT_TEXT } from './connect-errors.js';
 
@@ -21,7 +21,7 @@ export const PROVIDERS = {
 };
 
 export class MailError extends Error {
-  constructor(message, { code, responseCode, retryable = false, reconnect = false, dailyLimit = false, blocked = null } = {}) {
+  constructor(message, { code, responseCode, retryable = false, reconnect = false, dailyLimit = false, blocked = null, outcomeUnknown = false } = {}) {
     super(message);
     this.code = code;
     this.responseCode = responseCode;
@@ -29,6 +29,8 @@ export class MailError extends Error {
     this.reconnect = reconnect; // the app password stopped working: someone has to save a new one
     this.dailyLimit = dailyLimit; // Google's daily sending limit: hold until tomorrow
     this.blocked = blocked; // the mail server couldn't be reached at all: 'timeout', 'refused', ...
+    // The connection dropped with no answer, so the email may have gone: look in Sent before resending.
+    this.outcomeUnknown = outcomeUnknown;
   }
 }
 
@@ -285,10 +287,35 @@ async function smtpSend(raw, { from, to }) {
     // caller keeps the Message-ID it wrote into the message itself.
     return { id: null, threadId: null, messageId: null };
   } catch (err) {
-    throw mailErrorFrom(err);
+    const e = mailErrorFrom(err);
+    // The server never answered (it didn't refuse): the email may have gone before the line dropped.
+    if (!e.responseCode && ['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'ECONNRESET'].includes(e.code)) e.outcomeUnknown = true;
+    throw e;
   } finally {
     transport.close();
   }
+}
+
+/**
+ * Looks in hello@'s Sent mail for an email that may have gone without the app hearing back: sent to `to`
+ * since `since`, with this Message-ID (or, through the Gmail API, which gives each email its own
+ * Message-ID, this subject). Returns { id, threadId, messageId } when it's there, null when it isn't.
+ * Throws when the mailbox can't be asked, or has no Sent folder to look in.
+ */
+export async function findSentCopy({ to, since, subject, messageId, mailbox } = {}) {
+  const box = mailbox || await getMailbox();
+  if (box.kind === 'gmail_api') return gmailFindSentCopy({ to, since, subject, messageId });
+  if (box.kind === 'smtp') {
+    const acct = await getMailAccount();
+    const pass = acct?.password_enc ? decrypt(acct.password_enc) : null;
+    if (!pass) throw new MailError('Email isn’t connected.', { reconnect: true });
+    const found = await findSentMessage(acct, pass, { messageId, since });
+    if (found === null) {
+      throw new MailError('Couldn’t check whether this email already went: hello@’s Sent folder isn’t shown over IMAP. In Gmail’s settings → Labels, tick “Show in IMAP” for Sent Mail.', { code: 'NO_SENT_FOLDER' });
+    }
+    return found ? { id: null, threadId: null, messageId } : null;
+  }
+  throw new MailError('Email isn’t connected.', { reconnect: true });
 }
 
 /**

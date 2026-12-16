@@ -25,6 +25,8 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
     revoked: [],
     tokenCalls: [],
     failNextSend: null, // { status, reason, message }
+    dropNextSend: false, // take the next email, then drop the connection before answering (a lost answer)
+    sendDelayMs: 0, // wait this long before answering a send
     accounts: { 'at-good': 'hello@humanstudios.co', 'at-refreshed': 'hello@humanstudios.co', 'at-wrong': 'someone.else@gmail.com' },
     nextId: 1,
     // Postmaster Tools: the domains the signed-in account can see, its daily numbers
@@ -51,7 +53,7 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
   function addMessage({ threadId, labelIds, headers, text }) {
     const id = `msg${state.nextId++}`;
     state.historyId += 1;
-    const m = { id, threadId: threadId || `thr${id}`, labelIds, headers, text, historyId: state.historyId };
+    const m = { id, threadId: threadId || `thr${id}`, labelIds, headers, text, historyId: state.historyId, internalDate: Date.now() };
     state.messages.set(id, m);
     return m;
   }
@@ -192,6 +194,13 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
       headers.push({ name: 'Message-ID', value: gmailMessageId });
       const msg = addMessage({ threadId, labelIds: ['SENT'], headers, text: parsed.body });
       state.sent.push({ ...parsed, id: msg.id, threadId: msg.threadId, gmailMessageId });
+      if (state.dropNextSend) {
+        // Gmail has the email, but the answer never reaches the app.
+        state.dropNextSend = false;
+        req.socket.destroy();
+        return undefined;
+      }
+      if (state.sendDelayMs) await new Promise((resolve) => setTimeout(resolve, state.sendDelayMs));
       return json(res, 200, { id: msg.id, threadId: msg.threadId, labelIds: ['SENT'] });
     }
 
@@ -215,8 +224,17 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
       });
     }
     if (path === 'messages') {
-      const inbox = [...state.messages.values()].filter((x) => x.labelIds.includes('INBOX'));
-      return json(res, 200, { messages: inbox.map((x) => ({ id: x.id, threadId: x.threadId })), resultSizeEstimate: inbox.length });
+      // Search, as far as the app uses it: "in:sent to:someone@x.com after:<unix seconds>".
+      const q = url.searchParams.get('q') || '';
+      state.searches = [...(state.searches || []), q];
+      const label = /\bin:sent\b/i.test(q) ? 'SENT' : 'INBOX';
+      const to = q.match(/\bto:(\S+)/i)?.[1]?.toLowerCase();
+      const after = Number(q.match(/\bafter:(\d+)/i)?.[1] || 0) * 1000;
+      const hits = [...state.messages.values()]
+        .filter((x) => x.labelIds.includes(label) && x.internalDate >= after)
+        .filter((x) => !to || String(x.headers.find((h) => h.name.toLowerCase() === 'to')?.value || '').toLowerCase().includes(to));
+      if (label === 'SENT') hits.reverse(); // newest first, as Gmail lists them
+      return json(res, 200, { messages: hits.map((x) => ({ id: x.id, threadId: x.threadId })), resultSizeEstimate: hits.length });
     }
     return json(res, 404, { error: { code: 404, message: `Unknown path ${path}` } });
   });

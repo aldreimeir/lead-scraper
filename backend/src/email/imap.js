@@ -142,3 +142,29 @@ export async function fetchNewMessages(acct, pass, state = {}, { lookbackDays = 
   out.sort((a, b) => a.uid - b.uid);
   return { messages: out, uidValidity, lastUid };
 }
+
+/**
+ * Looks in Sent (or All Mail) for the email with this Message-ID, sent since `since`. Gmail keeps the
+ * Message-ID of mail sent over SMTP and files a copy in Sent. Returns true or false; returns null when
+ * the mailbox shows no Sent or All Mail folder over IMAP, so there's nowhere to look. Throws when the
+ * mailbox can't be reached.
+ */
+export async function findSentMessage(acct, pass, { messageId, since } = {}) {
+  const client = clientFactory(imapOptions(acct, pass));
+  await client.connect();
+  try {
+    const boxes = (await client.list()) || [];
+    const folder = boxes.find((b) => b.specialUse === '\\Sent') || boxes.find((b) => b.specialUse === '\\All');
+    if (!folder) return null;
+    const lock = await client.getMailboxLock(folder.path, { readOnly: true });
+    try {
+      const day = since ? new Date(new Date(since).getTime() - 86400000) : undefined;
+      const uids = (await client.search({ header: { 'message-id': messageId }, ...(day ? { since: day } : {}) }, { uid: true })) || [];
+      return uids.length > 0;
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await client.logout().catch(() => client.close?.());
+  }
+}

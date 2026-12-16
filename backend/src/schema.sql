@@ -362,6 +362,9 @@ CREATE TABLE IF NOT EXISTS step_variants (
 CREATE INDEX IF NOT EXISTS idx_step_variants_step ON step_variants(step_id);
 ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ; -- this person paused by hand
 ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS last_step_at TIMESTAMPTZ; -- when they last finished a step
+-- An email handed to Gmail whose answer never came (or the server stopped mid-send): its Message-ID,
+-- subject and text, so the next try looks in Sent before sending it again. Cleared once it's recorded.
+ALTER TABLE campaign_leads ADD COLUMN IF NOT EXISTS send_attempt JSONB;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS variant_id INTEGER; -- the A/B variant sent (step_variants.id)
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS body_text TEXT; -- the whole email as sent, for the person's timeline
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS step_id INTEGER; -- the step it was sent for, whatever its number becomes

@@ -4,7 +4,9 @@ import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 
 export async function startMockSmtp({ user, pass }) {
-  const state = { sent: [], rejectNext: null };
+  // dropNext: take the next email, then drop the connection before answering (a lost answer).
+  // onAccepted(raw): called for every email taken, as Gmail files a copy in Sent.
+  const state = { sent: [], rejectNext: null, dropNext: false, onAccepted: null };
   const server = new SMTPServer({
     authOptional: false,
     allowInsecureAuth: true, // loopback only; the app requires TLS for any other host
@@ -34,6 +36,13 @@ export async function startMockSmtp({ user, pass }) {
           envelope: { from: session.envelope.mailFrom?.address, to: session.envelope.rcptTo.map((r) => r.address) },
           header: (name) => parsed.headers.get(name.toLowerCase()),
         });
+        state.onAccepted?.(raw.toString('utf8'));
+        if (state.dropNext) {
+          state.dropNext = false;
+          const conn = [...server.connections].find((c) => c.session?.id === session.id);
+          conn?._socket?.destroy();
+          return undefined;
+        }
         return cb();
       });
     },
@@ -44,7 +53,9 @@ export async function startMockSmtp({ user, pass }) {
 
 /** Minimal imapflow look-alike: connect / getMailboxLock / search / fetch / logout. */
 export function createFakeImap({ user, pass }) {
-  const box = { user, pass, uidValidity: 7001, messages: [], connects: 0, nextUid: 101 };
+  // sent: Gmail's "[Gmail]/Sent Mail", where a copy of everything sent over SMTP lands. showSent: false
+  // hides it from IMAP, as Gmail's "Show in IMAP" setting can.
+  const box = { user, pass, uidValidity: 7001, messages: [], sent: [], showSent: true, connects: 0, nextUid: 101 };
   class FakeImapClient {
     constructor(options) {
       this.options = options;
@@ -65,13 +76,27 @@ export function createFakeImap({ user, pass }) {
 
     async logout() {}
 
-    async getMailboxLock() {
+    async list() {
+      return [{ path: 'INBOX' }, ...(box.showSent ? [{ path: '[Gmail]/Sent Mail', specialUse: '\\Sent' }] : [])];
+    }
+
+    async getMailboxLock(path = 'INBOX') {
+      if (path === '[Gmail]/Sent Mail') {
+        this.mailbox = { path, uidValidity: BigInt(box.uidValidity + 1), uidNext: box.nextUid };
+        this.selected = box.sent;
+        return { release() {} };
+      }
+      this.selected = box.messages;
       const uids = box.messages.map((m) => m.uid);
       this.mailbox = { path: 'INBOX', uidValidity: BigInt(box.uidValidity), uidNext: (uids.length ? Math.max(...uids) : box.nextUid - 1) + 1 };
       return { release() {} };
     }
 
     async search(q) {
+      if (q.header?.['message-id']) {
+        const want = String(q.header['message-id']).trim().toLowerCase();
+        return (this.selected || box.messages).filter((m) => m.messageId?.toLowerCase() === want).map((m) => m.uid);
+      }
       if (q.since) return box.messages.filter((m) => m.date >= q.since).map((m) => m.uid);
       if (q.uid) {
         const from = Number(String(q.uid).split(':')[0]);
@@ -92,6 +117,14 @@ export function createFakeImap({ user, pass }) {
   return {
     box,
     factory: (options) => new FakeImapClient(options),
+    /** Files a copy of an email sent over SMTP in Sent, as Gmail does. */
+    fileSent(raw) {
+      const uid = box.nextUid;
+      box.nextUid += 1;
+      const messageId = String(raw).match(/^Message-ID:\s*(<[^>\r\n]+>)/im)?.[1] || null;
+      box.sent.push({ uid, date: new Date(), source: String(raw), messageId });
+      return uid;
+    },
     /** Delivers a message to the fake inbox. */
     receive({ from, to = box.user, subject, text, inReplyTo, references, messageId, headers = {} }) {
       const uid = box.nextUid;

@@ -12,12 +12,14 @@ export const GMAIL_SCOPES = [
 ];
 
 export class GmailError extends Error {
-  constructor(message, { status, code, retryable = false, reconnect = false } = {}) {
+  constructor(message, { status, code, retryable = false, reconnect = false, outcomeUnknown = false } = {}) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryable = retryable;
     this.reconnect = reconnect; // the user must reconnect (token revoked / expired / scopes missing)
+    // A send Gmail may have taken without the answer arriving: look in Sent before sending it again.
+    this.outcomeUnknown = outcomeUnknown;
   }
 }
 
@@ -147,7 +149,12 @@ export async function getAccessToken({ force = false } = {}) {
 }
 
 /** Authenticated Gmail API call with retry on rate limits / server errors and one token refresh on 401. */
-export async function gmailApi(path, { method = 'GET', body, params, accessToken, attempt = 0 } = {}) {
+/**
+ * One Gmail API call. Network failures, rate limits and Google's own errors are retried a few times,
+ * except with `retry: false`: sending an email is never repeated here, because a send whose answer got
+ * lost may already have gone (the sender looks in Sent before trying again).
+ */
+export async function gmailApi(path, { method = 'GET', body, params, accessToken, attempt = 0, retry = true } = {}) {
   const token = accessToken || await getAccessToken();
   const url = `${config.google.gmailApiBase}/gmail/v1/users/me/${path}${params ? `?${new URLSearchParams(params)}` : ''}`;
   let resp;
@@ -159,6 +166,9 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
       signal: AbortSignal.timeout(30000),
     });
   } catch (err) {
+    if (!retry) {
+      throw new GmailError(`Gmail didn’t answer, so it isn’t known whether this went: ${err.message}`, { retryable: true, outcomeUnknown: true });
+    }
     if (attempt < 3) {
       await sleep(1000 * 2 ** attempt);
       return gmailApi(path, { method, body, params, accessToken, attempt: attempt + 1 });
@@ -166,9 +176,10 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
     throw new GmailError(`Could not reach Gmail: ${err.message}`, { retryable: true });
   }
   if (resp.status === 401 && attempt === 0 && !accessToken) {
+    // Gmail turned the request away before doing anything, so repeating it with a fresh token is safe.
     memToken = null;
     await getAccessToken({ force: true });
-    return gmailApi(path, { method, body, params, attempt: attempt + 1 });
+    return gmailApi(path, { method, body, params, attempt: attempt + 1, retry });
   }
   const json = await resp.json().catch(() => ({}));
   if (resp.ok) return json;
@@ -176,7 +187,7 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
   const reason = json.error?.errors?.[0]?.reason || json.error?.status || '';
   const message = json.error?.message || `Gmail API error ${resp.status}`;
   const rateLimited = resp.status === 429 || /rateLimitExceeded|userRateLimitExceeded/.test(reason);
-  if ((rateLimited || resp.status >= 500) && attempt < 3) {
+  if (retry && (rateLimited || resp.status >= 500) && attempt < 3) {
     await sleep(2000 * 2 ** attempt + Math.random() * 1000);
     return gmailApi(path, { method, body, params, accessToken, attempt: attempt + 1 });
   }
@@ -185,6 +196,8 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
     code: reason,
     retryable: rateLimited || resp.status >= 500,
     reconnect: resp.status === 401 || (resp.status === 403 && /insufficient|scope|permission/i.test(message)),
+    // Google's own failure can come after the email was handed on; a refusal (4xx) means it didn't go.
+    outcomeUnknown: !retry && resp.status >= 500,
   });
 }
 
@@ -270,6 +283,7 @@ export async function sendRaw(raw, { threadId } = {}) {
   const sent = await gmailApi('messages/send', {
     method: 'POST',
     body: { raw: Buffer.from(raw).toString('base64url'), ...(threadId ? { threadId } : {}) },
+    retry: false,
   });
   let messageId = null;
   try {
@@ -277,6 +291,30 @@ export async function sendRaw(raw, { threadId } = {}) {
     messageId = (meta.payload?.headers || []).find((h) => h.name.toLowerCase() === 'message-id')?.value || null;
   } catch { /* the stored local Message-ID is used instead */ }
   return { id: sent.id, threadId: sent.threadId, messageId };
+}
+
+const squash = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * Looks in Sent for an email to `to` sent since `since` (a few minutes' slack for clocks) with this
+ * Message-ID or, as Gmail gives API sends its own Message-ID, this subject. Returns
+ * { id, threadId, messageId } or null. Throws a GmailError when Gmail can't be asked.
+ */
+export async function findSentCopy({ to, since, subject, messageId }) {
+  const after = Math.floor((new Date(since).getTime() - 5 * 60000) / 1000);
+  const list = await gmailApi('messages', { params: { q: `in:sent to:${to} after:${after}`, maxResults: '10' } });
+  for (const { id } of list.messages || []) {
+    const meta = await gmailApi(`messages/${id}`, {
+      params: [['format', 'metadata'], ['metadataHeaders', 'Message-ID'], ['metadataHeaders', 'Subject'], ['metadataHeaders', 'To']],
+    });
+    const headers = meta.payload?.headers || [];
+    const value = (name) => headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || '';
+    if (!squash(value('To')).includes(squash(to))) continue;
+    const sameId = messageId && squash(value('Message-ID')) === squash(messageId);
+    const sameSubject = subject && squash(value('Subject')) === squash(subject);
+    if (sameId || sameSubject) return { id: meta.id || id, threadId: meta.threadId || null, messageId: value('Message-ID') || null };
+  }
+  return null;
 }
 
 export async function getMessageMeta(id) {

@@ -8,7 +8,7 @@ import {
   getSettings, updateSettings, getState, setState, onSenderDomain,
 } from '../settings.js';
 import { GmailError } from './gmail.js';
-import { getMailbox, deliver, inboxFresh, markMailAccount } from './mailbox.js';
+import { getMailbox, deliver, inboxFresh, markMailAccount, findSentCopy } from './mailbox.js';
 import { buildMime, makeMessageId } from './mime.js';
 import { renderStep } from './compose.js';
 import { lintEmail } from './lint.js';
@@ -162,7 +162,7 @@ export function senderIdentity(settings, mailbox) {
  * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered }.
  * Used by the campaign loop, one-off sends and test sends.
  */
-export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false }) {
+export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false, messageId: plannedId, beforeDeliver }) {
   const box = mailbox || await getMailbox();
   const sender = senderIdentity(settings, box);
   const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html' || step.builder)
@@ -184,11 +184,12 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     err.contentError = true;
     throw err;
   }
-  const messageId = makeMessageId(sender.email.split('@')[1]);
+  const messageId = plannedId || makeMessageId(sender.email.split('@')[1]);
+  const subject = `${subjectPrefix}${rendered.subject}`;
   const raw = await buildMime({
     from: { name: sender.name, address: sender.email },
     to,
-    subject: `${subjectPrefix}${rendered.subject}`,
+    subject,
     text: rendered.text,
     html: rendered.html,
     // Only ever an address on the sending domain (settings refuse any other).
@@ -198,13 +199,26 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     messageId,
     listUnsubscribe: settings.compliance.list_unsubscribe_header ? { url: unsub, mailto: sender.email } : null,
   });
+  if (beforeDeliver) await beforeDeliver({ messageId, subject, text: rendered.text });
   const sent = await deliver(raw, { threadId, from: sender.email, to, mailbox: box });
   const rfcId = sent.messageId || messageId;
   // Gmail API sends report Gmail's thread; SMTP sends are threaded by Message-ID, so that's the key.
   return { gmailId: sent.id, threadId: sent.threadId || null, threadKey: sent.threadId || rfcId, rfcId, rendered, lint };
 }
 
+/** True when the error shows the email didn't go: Gmail or the mail server answered and refused it. */
+function definitelyNotSent(err) {
+  if (err.outcomeUnknown || err.checkingSent) return false;
+  return Boolean(err.reconnect || err.dailyLimit || err.contentError
+    || (err.status >= 400 && err.status < 500) || (Number(err.responseCode) >= 400));
+}
+
 async function handleSendError(item, err, settings, mailbox) {
+  // An email that may have gone keeps its record, so the next try looks in Sent before sending again.
+  if (item.send_attempt && definitelyNotSent(err)) {
+    await setItem(item.id, { send_attempt: null });
+    item.send_attempt = null;
+  }
   if (err.reconnect) {
     if (mailbox?.kind === 'gmail_api') {
       await query(`UPDATE gmail_account SET status = 'error', last_error = $1 WHERE id = 1`, [err.message]);
@@ -292,12 +306,34 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
   const previous = item.next_step > 1 && !newThread ? { text: item.last_body_text, sentAt: item.last_sent_at, subject: item.first_subject } : null;
   const references = [item.first_rfc_message_id, item.last_rfc_message_id].filter(Boolean);
   const campaign = { format: item.format, quote_previous: item.quote_previous, branding: item.branding };
+  // An earlier try may have gone without the app hearing back (Gmail's answer got lost, or the server
+  // stopped mid-send). Look in Sent first: if it's there, record it instead of sending it again.
+  const attempt = item.send_attempt;
+  if (attempt?.message_id) {
+    let copy;
+    try {
+      copy = await findSentCopy({ to: item.email, since: attempt.started_at, subject: attempt.subject, messageId: attempt.message_id, mailbox });
+    } catch (err) {
+      err.checkingSent = true;
+      await handleSendError(item, err, settings, mailbox);
+      throw err;
+    }
+    if (copy) {
+      const rfcId = copy.messageId || attempt.message_id;
+      const found = {
+        gmailId: copy.id || null, threadId: copy.threadId || null, threadKey: copy.threadId || rfcId, rfcId,
+        rendered: { subject: attempt.subject, text: attempt.text || '' },
+      };
+      await recordSent(item, step, lead, mailbox, found, { variantId: attempt.variant_id || null, newThread, settings });
+      console.log(`[sender] step ${step.step_order} of “${item.campaign_name}” (lead ${lead.id}) had already gone: found in Sent, recorded without sending again`);
+      return found;
+    }
+  }
+
   // A cadence email with A/B variants: this person gets the variant sent least so far.
   const variant = await chooseVariant(step, { careful });
   const toSend = stepWithVariant(step, variant);
 
-  // Mark as being sent first, so a crash mid-send can't produce a duplicate on the next tick.
-  await setItem(item.id, { next_send_at: new Date(Date.now() + 30 * 60000) });
   let sent;
   try {
     sent = await composeAndSend({
@@ -305,13 +341,29 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
       threadId: isFollowUp ? item.thread_id : undefined,
       inReplyTo: isFollowUp ? item.last_rfc_message_id : undefined,
       references: isFollowUp && references.length ? [...new Set(references)] : undefined,
+      // The same Message-ID on every try, so a copy that went can always be found.
+      messageId: attempt?.message_id || undefined,
+      // Note what's about to go before handing it to Gmail, and hold this lead for 30 minutes: if the
+      // answer never comes (or the server stops mid-send), the next try finds it in Sent instead of
+      // sending it twice.
+      beforeDeliver: async ({ messageId, subject, text }) => {
+        item.send_attempt = { started_at: new Date().toISOString(), message_id: messageId, subject, text: text.slice(0, 20000), variant_id: variant?.id || null };
+        await setItem(item.id, { next_send_at: new Date(Date.now() + 30 * 60000), send_attempt: JSON.stringify(item.send_attempt) });
+      },
     });
   } catch (err) {
-    if (err.contentError) return setItem(item.id, { status: 'failed', error: err.message });
+    if (err.contentError) return setItem(item.id, { status: 'failed', error: err.message, send_attempt: null });
     await handleSendError(item, err, settings, mailbox);
     throw err;
   }
 
+  await recordSent(item, step, lead, mailbox, sent, { variantId: variant?.id || null, newThread, settings });
+  console.log(`[sender] sent step ${step.step_order} of “${item.campaign_name}” (lead ${lead.id})`);
+  return sent;
+}
+
+/** Records an email that went: the message, the person's next step, and the lead as contacted. */
+async function recordSent(item, step, lead, mailbox, sent, { variantId = null, newThread = false, settings }) {
   const now = new Date();
   await tx(async (db) => {
     await db.query(
@@ -319,7 +371,7 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
          snippet, gmail_message_id, gmail_thread_id, rfc_message_id, variant_id, body_text, step_id)
        VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [item.campaign_id, item.id, lead.id, step.step_order, item.email, mailbox.email, sent.rendered.subject,
-        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId, variant?.id || null, sent.rendered.text.slice(0, 20000), step.id],
+        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId, variantId, sent.rendered.text.slice(0, 20000), step.id],
     );
     const next = (await db.query(
       'SELECT step_order, delay_days FROM campaign_steps WHERE campaign_id = $1 AND step_order > $2 ORDER BY step_order LIMIT 1',
@@ -328,7 +380,7 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
     // An email that starts a new thread becomes the thread later emails reply in.
     await db.query(
       `UPDATE campaign_leads SET
-         status = $2, next_step = $3, next_send_at = $4, attempts = 0, error = NULL,
+         status = $2, next_step = $3, next_send_at = $4, attempts = 0, error = NULL, send_attempt = NULL,
          thread_id = CASE WHEN $10 THEN $5 ELSE COALESCE(thread_id, $5) END,
          first_rfc_message_id = CASE WHEN $10 THEN $6 ELSE COALESCE(first_rfc_message_id, $6) END,
          last_rfc_message_id = $6, first_subject = CASE WHEN $10 THEN $7 ELSE COALESCE(first_subject, $7) END,
@@ -343,8 +395,6 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
       [lead.id],
     );
   });
-  console.log(`[sender] sent step ${step.step_order} of “${item.campaign_name}” to ${item.email}`);
-  return sent;
 }
 
 async function completeFinishedCampaigns() {
@@ -427,9 +477,9 @@ function tickNow() {
   if (inflight) return;
   inflight = senderTick().catch(() => {}).finally(() => { inflight = null; });
 }
-export function startSender() {
+export function startSender({ firstTickMs = 5000 } = {}) {
   timer = setInterval(tickNow, config.workers.senderTickMs);
-  firstTick = setTimeout(tickNow, 5000);
+  firstTick = setTimeout(tickNow, firstTickMs);
 }
 /** Stops sending; resolves once an email being sent right now has gone and been recorded (or after waitMs). */
 export async function stopSender({ waitMs = 15000 } = {}) {

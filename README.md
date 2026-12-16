@@ -339,6 +339,10 @@ reputation clean.
 - Unsubscribes, bounces, "not interested" replies and your do-not-contact list are re-checked
   **right before every send**.
 - A lead can't be queued twice, and anyone who has replied is never auto-emailed again.
+- **Never the same email twice by accident.** If Gmail (or the mail server) takes an email but its answer
+  never arrives, or the server stops mid-send, the app doesn't send it again blind: the next try looks in
+  Sent first and, if it went, records it instead. With an app password this needs Sent Mail shown in IMAP
+  (Gmail's default).
 - **Soft bounces** ("mailbox full", "not accepting mail"): the first one pushes that person's follow-up back
   4 days; a second within a month stops emailing the address for good.
 - **Auto-pause:** sending stops, with the reason on the dashboard, if:
