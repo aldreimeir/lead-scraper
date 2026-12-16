@@ -6,6 +6,7 @@ import { query, one } from '../db.js';
 import { getSettings } from '../settings.js';
 import { calendarConnection } from '../booking/calendar.js';
 import { adminBooking, BOOKING_LEAD_COLS } from './booking.js';
+import { bookingLimit } from '../booking/bookings.js';
 
 const r = Router();
 
@@ -18,7 +19,7 @@ const FROM_OUTREACH = `EXISTS (SELECT 1 FROM messages m WHERE m.direction = 'out
 r.get('/admin/overview', async (_req, res) => {
   const settings = await getSettings();
   const tz = settings.sending.timezone || 'Australia/Sydney';
-  const [totals, weekly, upcoming, recent, calendar] = await Promise.all([
+  const [totals, weekly, upcoming, recent, calendar, limit] = await Promise.all([
     one(`SELECT
        (SELECT COUNT(*)::int FROM leads) AS leads,
        (SELECT COUNT(*)::int FROM leads WHERE COALESCE(email, '') <> '') AS leads_with_email,
@@ -86,6 +87,7 @@ r.get('/admin/overview', async (_req, res) => {
       [tz],
     ),
     calendarConnection(),
+    bookingLimit(),
   ]);
   res.json({
     totals,
@@ -99,6 +101,7 @@ r.get('/admin/overview', async (_req, res) => {
     upcoming: upcoming.rows.map(adminBooking),
     recent: recent.rows,
     calendar: { connected: calendar.connected, email: calendar.email, ok: calendar.check ? calendar.check.ok : null },
+    booking_limit: limit,
     timeZone: tz,
   });
 });

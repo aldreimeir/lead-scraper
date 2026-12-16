@@ -2587,6 +2587,59 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   r = await api('POST', `/api/bookings/${moved.id}/cancel`, { reason: 'Clash' });
   assert.deepEqual([r.status, r.data.booking.status, r.data.booking.cancelled_by], [200, 'cancelled', 'owner']);
 
+  // What a visitor types goes into the invitation Google emails to the address they gave, so it carries no
+  // links or other addresses, and only the start of a long note. The booking keeps all of it, for Admin.
+  const eventsMade = () => mock.state.calendar.calls.filter((x) => x.method === 'POST' && x.path === 'calendars/primary/events');
+  r = await api('POST', '/api/public/booking', {
+    ...form,
+    start: later[40],
+    email: 'dee@gmail.com',
+    name: 'Dee https://evil.example/win',
+    company: 'Prize Co www.evil.example',
+    website: 'evil.example/claim',
+    phone: 'visit evil.example',
+    notes: `Claim your prize at evil.example/claim or EVIL.COM, or write to win@evil.example. ${'More text. '.repeat(120)}`,
+  }, { headers: from('203.0.113.7') });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  const invite = eventsMade().at(-1).body;
+  const ownLink = `https://www.humanstudios.co/pages/book-a-call?booking=${r.data.token}`;
+  assert.ok(invite.description.includes(`To change or cancel: ${ownLink}`), 'our own link to change or cancel stays');
+  const typed = `${invite.summary}\n${invite.description.replace(ownLink, '')}\n${JSON.stringify(invite.attendees)}`;
+  assert.doesNotMatch(typed.replaceAll('dee@gmail.com', ''), /evil|https?:|www\.|@/i, typed);
+  assert.equal(invite.summary, 'Initial consultation b: Human Studios × Prize Co');
+  assert.deepEqual(invite.attendees, [{ email: 'dee@gmail.com', displayName: 'Dee' }]);
+  assert.match(invite.description, /Notes: Claim your prize at \[link removed\] or \[link removed\], or write to \[link removed\] More text/);
+  const noteLine = invite.description.split('\n').find((x) => x.startsWith('Notes: '));
+  assert.ok(noteLine.length <= 300 && noteLine.endsWith('…'), noteLine);
+  assert.doesNotMatch(invite.description, /Phone:|Website:/, 'no phone line without a phone number, and no website');
+  const dee = await db.one('SELECT name, company, website, notes FROM bookings WHERE email = $1', ['dee@gmail.com']);
+  assert.deepEqual([dee.name, dee.company, dee.website], ['Dee https://evil.example/win', 'Prize Co www.evil.example', 'evil.example/claim']);
+  assert.ok(dee.notes.includes('evil.example/claim') && dee.notes.length > 1000, 'the full note is kept for Admin');
+
+  // The booking page takes so many bookings in 24 hours; past that it turns people away, and Admin and
+  // Settings → Booking say so (and when it takes them again).
+  let limit = (await api('GET', '/api/admin/overview')).data.booking_limit;
+  assert.deepEqual([limit.full, limit.last_day, limit.reopens_at], [false, 5, null]);
+  for (let i = limit.last_day; i < limit.per_day; i += 1) {
+    await db.query(
+      `INSERT INTO bookings (token_hash, status, start_at, end_at, name, email, created_at)
+       VALUES ($1, 'cancelled', NOW(), NOW(), 'Earlier', $2, NOW() - INTERVAL '2 hours')`,
+      [`limit-test-${i}`, `earlier${i}@gmail.com`],
+    );
+  }
+  const before = eventsMade().length;
+  r = await api('POST', '/api/public/booking', { ...form, start: later[41], email: 'eve@gmail.com' }, { headers: from('203.0.113.8') });
+  assert.deepEqual([r.status, r.data.code], [429, 'busy']);
+  assert.match(r.data.message, /hello@humanstudios\.co/);
+  assert.equal(eventsMade().length, before, 'nothing was added to the calendar');
+  limit = (await api('GET', '/api/admin/overview')).data.booking_limit;
+  assert.deepEqual([limit.full, limit.last_day], [true, limit.per_day]);
+  const reopens = Date.parse(limit.reopens_at) - Date.now();
+  assert.ok(reopens > 21 * 3600000 && reopens < 22 * 3600000, `takes bookings again in ${reopens / 3600000} hours`);
+  assert.equal((await api('GET', '/api/booking/setup')).data.booking_limit.full, true);
+  await db.query(`DELETE FROM bookings WHERE token_hash LIKE 'limit-test-%'`);
+  assert.equal((await api('GET', '/api/booking/setup')).data.booking_limit.full, false);
+
   // Google Calendar API switched off in Google Cloud: the page says booking isn't open, Settings says why.
   mock.state.calendar.disabled = true;
   fresh();

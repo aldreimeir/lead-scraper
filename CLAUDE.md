@@ -131,6 +131,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 - The booking page carries no booking service's name, logo or link: it's this app's own scheduler, in the site's
   look. Don't bring back an embedded third-party scheduler. Booking tokens are stored only as hashes, the public
   booking API answers only allowed origins (`BOOKING_ORIGINS`), and a booked lead is never emailed by a sequence.
+  Google emails the invitation to whatever address is typed in, so it carries nothing the visitor typed as a link or
+  address, and only a short note (`invitationDetails` in `bookings.js`); the page takes at most `MAX_BOOKINGS_PER_DAY`
+  bookings in 24 hours.
 - The Admin page and everything else count replies and booked calls, never opens or clicks.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website.

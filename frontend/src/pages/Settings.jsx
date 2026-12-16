@@ -8,6 +8,7 @@ import {
   useAction, useReducedMotion, useTheme,
 } from '../components/ui.jsx';
 import { IconExternal, IconSearch } from '../components/Icons.jsx';
+import BookingLimitNote from '../components/BookingLimitNote.jsx';
 import { linkifyPlain } from './outreach/parts.jsx';
 import { fmtDate, n, timeAgo } from '../format.js';
 
@@ -617,6 +618,7 @@ function BookingSettings({ settings, onSaved }) {
   return (
     <>
       {returned && <Callout tone={returned.tone} title={returned.title} className="mb-6" action={<Button size="sm" variant="ghost" onClick={() => setReturned(null)}>Close</Button>}>{returned.text}</Callout>}
+      <BookingLimitNote limit={setup?.booking_limit} className="mb-6" action={<Link to="/admin" className="kbtn">See the calls</Link>} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
           <Card title="The call" subtitle="What people book on the booking page. The page is in the site’s own look, with no booking service’s name or logo on it.">

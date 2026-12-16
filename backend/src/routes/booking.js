@@ -12,7 +12,7 @@ import { getOAuthClient } from '../email/gmail.js';
 import { rateLimiter } from '../utils/ratelimit.js';
 import {
   availability, sharedAvailability, createBooking, findByToken, rescheduleBooking, cancelBooking, publicBooking, syncBookings,
-  BookingError, LOCATION_LABEL,
+  BookingError, LOCATION_LABEL, bookingLimit,
 } from '../booking/bookings.js';
 import {
   calendarConnection, calendarAuthUrl, checkCalendar, disconnectCalendar, CALENDAR_API_LIBRARY_URL,
@@ -166,6 +166,7 @@ async function setup(req) {
     widget: { scriptUrl: `${base}/book/widget.js`, pageUrl: `${base}/book` },
     publicBaseUrl: base,
     publicBaseUrlSet: Boolean(config.publicBaseUrl),
+    booking_limit: await bookingLimit(),
   };
 }
 

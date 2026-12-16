@@ -20,6 +20,10 @@ export const STUDIO_NAME = 'Human Studios';
 export const LOCATION_LABEL = { meet: 'Video call', phone: 'Phone call', in_person: 'In person' };
 const MAX_UPCOMING_PER_PERSON = 2;
 const MAX_BOOKINGS_PER_HOUR = 20; // more than this in an hour means something's wrong
+// New bookings in any 24 hours. Each one makes Google email an invitation from our calendar to the
+// address typed in, so past this the page stops taking them for a while, and Admin says so.
+export const MAX_BOOKINGS_PER_DAY = 10;
+const DAY_MS = 86400000;
 
 export class BookingError extends Error {
   constructor(message, status = 400, code = 'invalid') {
@@ -273,29 +277,65 @@ export function manageUrl(b, token) {
   return url.href;
 }
 
+// What a visitor types goes into the invitation Google emails to the address they gave, from our calendar.
+// So the invitation carries no links or other email addresses (no one can use the form to send someone a
+// link in our name) and only the start of a long note. The booking keeps everything, for Admin.
+const DOT = '[.\\u3002\\uff0e\\uff61]'; // a full stop, or one of the look-alikes some scripts use
+const LINKISH = new RegExp([
+  '(?:https?|ftp)://\\S+',
+  `www${DOT}\\S+`,
+  `[^\\s@]+@[^\\s@]+${DOT}[a-z]{2,}\\S*`,
+  `\\b\\d{1,3}(?:${DOT}\\d{1,3}){3}\\b(?:[/:?#]\\S*)?`,
+  `\\b[a-z0-9-]+(?:${DOT}[a-z0-9-]+)*${DOT}[a-z]{2,24}\\b(?:[/:?#]\\S*)?`,
+].join('|'), 'gi');
+const LINK_REMOVED = '[link removed]';
+const INVITE_NOTE_MAX = 280;
+
+/** Text from the form on one line, with any links or email addresses taken out (or marked as removed). */
+function noLinks(v, { mark = false } = {}) {
+  const s = String(v ?? '').replace(LINKISH, mark ? ` ${LINK_REMOVED} ` : ' ');
+  return line(s, 2400).replace(/(?:\s*\[link removed\]){2,}/g, ` ${LINK_REMOVED}`).replace(/\[link removed\] ([,.;:!?])/g, `${LINK_REMOVED}$1`).trim();
+}
+
+/** At most `max` characters, cut at a word and ended with "…". */
+function clip(v, max) {
+  if (v.length <= max) return v;
+  const cut = v.slice(0, max - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:!?-]+$/, '')}…`;
+}
+
+/** The parts of a booking that go into the calendar invitation. */
+export function invitationDetails(data) {
+  const name = clip(noLinks(data.name), 60);
+  const company = clip(noLinks(data.company), 60);
+  const notes = clip(noLinks(data.notes, { mark: true }), INVITE_NOTE_MAX);
+  const phone = /^\+?[\d\s().-]{6,40}$/.test(data.phone || '') ? data.phone : '';
+  return { name, company, notes, phone, who: company || name };
+}
+
 function eventFor(b, data, slot, token) {
-  const who = data.company || data.name;
+  const shown = invitationDetails(data);
   const lines = [
     `${b.title} with ${STUDIO_NAME} (${b.duration_minutes} minutes).`,
     b.description,
     '',
-    `Name: ${data.name}`,
-    data.company && `Company: ${data.company}`,
-    data.website && `Website: ${data.website}`,
+    shown.name ? `Name: ${shown.name}` : null,
+    shown.company ? `Company: ${shown.company}` : null,
     `Email: ${data.email}`,
-    data.phone && `Phone: ${data.phone}`,
-    data.location === 'phone' && `We’ll call ${data.phone}.`,
-    data.notes && '',
-    data.notes && `Notes: ${data.notes}`,
+    shown.phone ? `Phone: ${shown.phone}` : null,
+    data.location === 'phone' ? `We’ll call ${data.phone}.` : null,
+    shown.notes ? '' : null,
+    shown.notes ? `Notes: ${shown.notes}` : null,
     '',
     `To change or cancel: ${manageUrl(b, token)}`,
-  ].filter((x) => x !== false && x !== null && x !== undefined);
+  ].filter((x) => x !== null);
   const event = {
-    summary: `${b.title}: ${STUDIO_NAME} × ${who}`,
+    summary: shown.who ? `${b.title}: ${STUDIO_NAME} × ${shown.who}` : `${b.title}: ${STUDIO_NAME}`,
     description: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
     start: { dateTime: slot.start.toISOString(), timeZone: b.timezone },
     end: { dateTime: slot.end.toISOString(), timeZone: b.timezone },
-    attendees: [{ email: data.email, displayName: data.name }],
+    attendees: [shown.name ? { email: data.email, displayName: shown.name } : { email: data.email }],
     guestsCanModify: false,
     reminders: { useDefault: true },
     extendedProperties: { private: { hsBooking: '1' } },
@@ -387,6 +427,27 @@ export function publicBooking(row, settings) {
   };
 }
 
+/**
+ * Bookings made in the last 24 hours, against the daily limit, for the booking page and Admin's warning.
+ * reopens_at: when the oldest of them is a day old, so the page takes bookings again (once it's full).
+ */
+export async function bookingLimit(db = { query }) {
+  const { rows: [row] } = await db.query(
+    `SELECT COUNT(*)::int AS n,
+       (SELECT created_at FROM bookings WHERE created_at > NOW() - INTERVAL '24 hours'
+        ORDER BY created_at DESC OFFSET $1 LIMIT 1) AS nth
+     FROM bookings WHERE created_at > NOW() - INTERVAL '24 hours'`,
+    [MAX_BOOKINGS_PER_DAY - 1],
+  );
+  const full = row.n >= MAX_BOOKINGS_PER_DAY;
+  return {
+    per_day: MAX_BOOKINGS_PER_DAY,
+    last_day: row.n,
+    full,
+    reopens_at: full && row.nth ? new Date(new Date(row.nth).getTime() + DAY_MS).toISOString() : null,
+  };
+}
+
 /** Books a call: checks the time is still free, adds the calendar event (Google emails the invitation) and saves it. */
 export async function createBooking(input, { now = new Date(), source = null } = {}) {
   const settings = await getSettings({ fresh: true });
@@ -412,6 +473,11 @@ export async function createBooking(input, { now = new Date(), source = null } =
   try {
     const row = await tx(async (db) => {
       await db.query(LOCK);
+      const day = await bookingLimit(db);
+      if (day.full) {
+        console.warn(`[booking] Turned a booking away: ${day.last_day} were made in the last 24 hours, the most the booking page takes in a day.`);
+        throw new BookingError(`We can’t take more bookings right now. Try again later, or email ${config.sender.expectedEmail}.`, 429, 'busy');
+      }
       if (!(await stillFree(db, slot, b))) throw new BookingError('Someone has just booked that time. Pick another time.', 409, 'slot_gone');
       event = await insertEvent(eventFor(b, data, slot, token));
       const leadId = await matchLead(db, data);

@@ -232,6 +232,11 @@ How it sends:
   in Google Calendar. Visitors see times in their own time zone, with Sydney time one click away.
 - A booking goes straight into the calendar with a Google Meet link (or their phone number), and Google sends the
   invitation. People get a private link to move or cancel the call, and the invitation carries it too.
+- The invitation goes to whatever address is typed in, so it never carries links or email addresses from the form
+  (they show as "[link removed]"), nor the website, and only the first 280 characters of a note. Admin shows
+  everything they typed.
+- The page takes at most 10 bookings in any 24 hours. Past that it asks people to email hello@humanstudios.co, and
+  Admin and Settings → Booking say it has stopped and when it takes bookings again: check the latest calls for fakes.
 - Each booking is matched to its lead by email address, or by website domain: the lead shows as **Booked a call**,
   emails still queued for them stop (as a reply would stop them), and new campaigns skip them.
 - Every ten minutes the app checks the calendar for calls deleted or moved there, or declined by the guest.

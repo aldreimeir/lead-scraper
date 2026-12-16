@@ -8,6 +8,7 @@ import { useApi, useDebounced } from '../hooks.js';
 import { PageHeader } from '../components/Layout.jsx';
 import LeadDrawer from '../components/LeadDrawer.jsx';
 import WeeklyCharts from '../components/WeeklyCharts.jsx';
+import BookingLimitNote from '../components/BookingLimitNote.jsx';
 import {
   Badge, Button, Callout, Card, Chip, ConfirmButton, Empty, ErrorNote, Input, Loading, Progress, Segmented, Stat, StatusBadge, Tabs, useAction,
 } from '../components/ui.jsx';
@@ -309,6 +310,7 @@ export default function Admin() {
           Until it can, the booking page shows no free times. Settings → Booking says what’s wrong.
         </Callout>
       )}
+      <BookingLimitNote limit={data.booking_limit} className="mb-6" />
 
       <div className="stats-row !grid-cols-2 md:!grid-cols-3 xl:!grid-cols-5">
         <Stat label="Leads found" value={n(t.leads)} sub={`${n(t.leads_with_email)} with an email · ${n(t.leads_week)} this week`} series={series('found')} />
