@@ -4,7 +4,9 @@ import {
 } from '../utils/input.js';
 import { parseIds } from '../email/recipients.js';
 import multer from 'multer';
-import { query, one, tx } from '../db.js';
+import {
+  query, one, tx, pool,
+} from '../db.js';
 import { parseCsv, stringifyCsv } from '../utils/csv.js';
 import { cleanEmail } from '../scraper/crawl/extract.js';
 import { classifyEmail } from '../scraper/score.js';
@@ -108,19 +110,56 @@ r.get('/leads', async (req, res) => {
   res.json({ rows, total: total.n, page, pageSize, email_types: emailTypes });
 });
 
+// Sent in pieces of EXPORT_CHUNK leads read through a cursor, so a big export never sits in memory whole.
+const EXPORT_CHUNK = 1000;
+const drainedOrClosed = (res) => new Promise((resolve) => {
+  const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
+  res.on('drain', done);
+  res.on('close', done);
+});
+
 r.get('/leads/export.csv', async (req, res) => {
   const { sql, params } = buildFilter(req.query);
-  const { rows } = await query(
-    `SELECT company, email, email_role, contact_name, first_name, website_url, domain, vertical, lead_type, category, suburb, postcode,
-       phone, instagram, linkedin, quality_score, tier, sydney_confidence, sydney_evidence, price_median, status, source, email_source_url,
-       contact_form_url, notes, array_to_string(tags, '; ') AS tags,
-       (SELECT string_agg(s->>'label', '; ') FROM jsonb_array_elements(why_now) s) AS why_now, created_at
-     FROM leads ${sql} ORDER BY quality_score DESC NULLS LAST`,
-    params,
-  );
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="sydney-leads-${new Date().toISOString().slice(0, 10)}.csv"`);
-  res.send(stringifyCsv(rows));
+  const client = await pool.connect();
+  let open = false;
+  try {
+    await client.query('BEGIN READ ONLY');
+    open = true;
+    await client.query(
+      `DECLARE lead_export NO SCROLL CURSOR FOR
+       SELECT company, email, email_role, contact_name, first_name, website_url, domain, vertical, lead_type, category, suburb, postcode,
+         phone, instagram, linkedin, quality_score, tier, sydney_confidence, sydney_evidence, price_median, status, source, email_source_url,
+         contact_form_url, notes, array_to_string(tags, '; ') AS tags,
+         (SELECT string_agg(s->>'label', '; ') FROM jsonb_array_elements(why_now) s) AS why_now, created_at
+       FROM leads ${sql} ORDER BY quality_score DESC NULLS LAST, id`,
+      params,
+    );
+    let columns = null;
+    while (!res.destroyed) {
+      // eslint-disable-next-line no-await-in-loop
+      const { rows, fields } = await client.query(`FETCH ${EXPORT_CHUNK} FROM lead_export`);
+      if (!columns) {
+        columns = fields.map((f) => f.name);
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="sydney-leads-${new Date().toISOString().slice(0, 10)}.csv"`);
+        res.write(stringifyCsv([], columns));
+      }
+      if (!rows.length) break;
+      // eslint-disable-next-line no-await-in-loop
+      if (!res.write(stringifyCsv(rows, columns, { header: false }))) await drainedOrClosed(res);
+    }
+    await client.query('CLOSE lead_export');
+    await client.query('COMMIT');
+    open = false;
+    res.end();
+  } catch (err) {
+    if (open) await client.query('ROLLBACK').catch(() => {});
+    if (!res.headersSent) throw err;
+    console.error('[export] stopped part-way:', err.message);
+    res.destroy(err); // cut short: the download fails instead of looking complete
+  } finally {
+    client.release();
+  }
 });
 
 // Every tag in use, most used first (for the tag filter and the bulk "Tag" menu).

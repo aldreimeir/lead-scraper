@@ -349,6 +349,34 @@ test('Settings warns when the database connection crosses the internet unchecked
   }
 });
 
+test('the leads export is sent in pieces, best leads first, and never held in memory whole', { skip }, async () => {
+  const { rows } = await mods.db.query(
+    `INSERT INTO leads (company, domain, email, quality_score, notes)
+     SELECT 'Chunktest ' || g, 'chunktest' || g || '.com.au', 'hello@chunktest' || g || '.com.au', g % 97,
+       CASE WHEN g = 1234 THEN '=1+2' END
+     FROM generate_series(1, 2500) g RETURNING id`,
+  );
+  try {
+    const res = await fetch(`${base}/api/leads/export.csv?search=chunktest`, { headers: { Cookie: cookieHeader() } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-length'), null, 'streamed, not built whole first');
+    assert.equal(res.headers.get('transfer-encoding'), 'chunked');
+    const lines = (await res.text()).trim().split('\n');
+    assert.match(lines[0], /^company,email,email_role,/);
+    assert.equal(lines.length, 2501, 'every lead, across several pieces');
+    const scoreAt = lines[0].split(',').indexOf('quality_score');
+    const scores = lines.slice(1).map((l) => Number(l.split(',')[scoreAt]));
+    assert.ok(scores.every((v, i) => i === 0 || v <= scores[i - 1]), 'best leads first');
+    assert.ok(lines.some((l) => l.includes(",'=1+2,")), 'still safe to open in a spreadsheet');
+    // Nothing matches: the header alone, so the file still says what its columns are.
+    const none = await api('GET', '/api/leads/export.csv?search=no-such-lead-anywhere');
+    assert.equal(none.data, `${lines[0]}\n`);
+    assert.equal(mods.db.pool.waitingCount, 0);
+  } finally {
+    await mods.db.query('DELETE FROM leads WHERE id = ANY($1)', [rows.map((x) => x.id)]);
+  }
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

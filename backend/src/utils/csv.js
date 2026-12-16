@@ -23,6 +23,6 @@ export function safeCell(value) {
   return FORMULA_START.test(value) && !PLAIN_NUMBER.test(value) ? `'${value}` : value;
 }
 
-export function stringifyCsv(rows, columns) {
-  return stringify(rows, { header: true, columns, cast: { string: safeCell } });
+export function stringifyCsv(rows, columns, { header = true } = {}) {
+  return stringify(rows, { header, columns, cast: { string: safeCell } });
 }
