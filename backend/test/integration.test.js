@@ -317,6 +317,20 @@ test('bad input gets a clear answer, never a server error', { skip }, async (t) 
   }
 });
 
+test('the database has time limits, and a slow or missing database is a clear "try again"', { skip }, async (t) => {
+  const show = async (name) => (await mods.db.query(`SHOW ${name}`)).rows[0][name];
+  assert.equal(await show('statement_timeout'), '2min');
+  assert.equal(await show('idle_in_transaction_session_timeout'), '5min');
+  t.mock.method(console, 'error', () => {});
+  const query = t.mock.method(mods.db.pool, 'query');
+  query.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); });
+  let r = await api('GET', '/api/leads');
+  assert.deepEqual([r.status, r.data.message], [503, 'The database took too long to answer. Try again in a moment.']);
+  query.mock.mockImplementationOnce(async () => { throw new Error('timeout exceeded when trying to connect'); });
+  r = await api('GET', '/api/leads');
+  assert.deepEqual([r.status, r.data.message], [503, 'The database isn’t answering right now. Try again in a minute.']);
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

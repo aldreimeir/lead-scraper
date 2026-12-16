@@ -2083,3 +2083,33 @@ describe('booking page: the form and who may use it', () => {
     assert.equal(bookingsMod.hashToken('x').length, 64);
   });
 });
+
+describe('database time limits', () => {
+  it('every connection has a limit for connecting, for one statement and for a transaction left open', async () => {
+    const { poolConfig } = await import('../src/db.js');
+    const c = poolConfig('postgres://u:p@db.example:5432/app');
+    assert.equal(c.connectionTimeoutMillis, 15_000);
+    assert.equal(c.statement_timeout, 120_000);
+    assert.equal(c.idle_in_transaction_session_timeout, 300_000);
+    assert.equal(c.keepAlive, true);
+  });
+
+  it('a database that never answers gives an error instead of a request that waits for ever', async () => {
+    const net = await import('node:net');
+    const pg = (await import('pg')).default;
+    const { poolConfig } = await import('../src/db.js');
+    const sockets = [];
+    const server = net.createServer((s) => sockets.push(s)); // accepts, then says nothing
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const pool = new pg.Pool(poolConfig(`postgres://u:p@127.0.0.1:${server.address().port}/app`, { connectionTimeoutMillis: 300 }));
+    const started = Date.now();
+    try {
+      await assert.rejects(pool.query('SELECT 1'), /timeout/i);
+      assert.ok(Date.now() - started < 5000, `gave up after ${Date.now() - started} ms`);
+    } finally {
+      await pool.end().catch(() => {});
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});

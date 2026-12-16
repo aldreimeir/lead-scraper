@@ -151,6 +151,13 @@ export function createApp() {
       if (res.headersSent) return;
       return res.status(400).json({ message: 'One of the values sent isn’t valid. Check it and try again.' });
     }
+    // The database's time limits (db.js): it took too long, or couldn't be reached. Worth trying again.
+    if (!err.status && (err.code === '57014' || /timeout exceeded when trying to connect|connection timeout/i.test(err.message || ''))) {
+      console.error(`[api] ${req.method} ${req.path}: database too slow or unreachable:`, err.message);
+      if (res.headersSent) return;
+      const slow = err.code === '57014';
+      return res.status(503).json({ message: slow ? 'The database took too long to answer. Try again in a moment.' : 'The database isn’t answering right now. Try again in a minute.' });
+    }
     const status = err.status || err.statusCode || 500;
     if (status >= 500) console.error(`[api] ${req.method} ${req.path}:`, err);
     if (res.headersSent) return;
