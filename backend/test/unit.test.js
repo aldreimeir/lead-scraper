@@ -2203,4 +2203,37 @@ describe('the dashboard', async () => {
     }
     assert.match(ui, /<label id=\{labelId\}/, 'a Field’s label has the id its controls point at');
   });
+
+  it('keeps text in the light theme’s status colours readable (4.5:1) on every light surface', () => {
+    const css = readFileSync(new URL('instrument.css', DASH), 'utf8') + readFileSync(new URL('studio.css', DASH), 'utf8');
+    const block = (selector) => css.slice(css.indexOf(`${selector}{`), css.indexOf('}', css.indexOf(`${selector}{`)));
+    const light = block('[data-theme="light"]');
+    const value = (src, name) => (src.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, 'i')) || [])[1];
+    const rgb = (h) => h.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16));
+    const lum = (c) => c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const over = (tint, alpha, base) => tint.map((v, i) => v * alpha + base[i] * (1 - alpha));
+    const surfaces = ['#ffffff', value(light, 'page'), value(light, 'surface-2'), value(light, 'select-bg')].map(rgb);
+    assert.equal(surfaces.length, 4);
+    // Each status colour's own tint, as the badges, the cadence labels and the warning boxes use it.
+    const tints = { green: [[127, 143, 106], 0.15], yellow: [[200, 164, 74], 0.14], red: [[208, 80, 80], 0.1], blue: [[91, 142, 196], 0.12] };
+    for (const [name, [tint, alpha]] of Object.entries(tints)) {
+      const ink = value(light, name);
+      assert.ok(ink, `--${name} is set for the light theme`);
+      for (const base of surfaces) {
+        for (const bg of [base, over(tint, alpha, base)]) {
+          assert.ok(ratio(rgb(ink), bg) >= 4.5, `--${name} ${ink} on ${bg.map(Math.round)}: ${ratio(rgb(ink), bg).toFixed(2)}:1`);
+        }
+      }
+    }
+    assert.equal(value(light, 'done'), value(light, 'green'), 'the "done" sage matches the green text');
+    // A filter's count is faded, but not below 4.5:1.
+    const fade = Number((css.match(/\[data-theme="light"\] \.pill-count \{ opacity: ([\d.]+)/) || [])[1]);
+    const count = over(rgb(value(light, 'cream-300')), fade, rgb('#ffffff'));
+    assert.ok(ratio(count, rgb('#ffffff')) >= 4.5 && ratio(over(rgb(value(light, 'cream-300')), fade, surfaces[2]), surfaces[2]) >= 4.5, `count at opacity ${fade}`);
+    // Warnings and errors in the Outreach tab take the theme's inks, not the old fixed gold and reds (2.3–3.8:1 on white).
+    const fixed = files().filter((f) => /#(d4a54a|e05252|ef4444|f87171)\b/i.test(readFileSync(f, 'utf8'))).map((f) => f.pathname.split('/frontend/src/')[1]);
+    assert.deepEqual(fixed, []);
+  });
 });

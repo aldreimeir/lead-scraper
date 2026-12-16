@@ -583,7 +583,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{counts.total.toLocaleString()} with email · {counts.ready.toLocaleString()} ready</span>
           {selectedIds.size > 0 && <span style={{ fontSize: 12, color: 'var(--teal)', fontWeight: 600 }}>{selectedIds.size} selected</span>}
         </div>
-        {handoffNote && <div style={{ fontSize: 12, color: '#d4a54a', margin: '-4px 0 10px', lineHeight: 1.5 }}>⚠ {handoffNote}</div>}
+        {handoffNote && <div style={{ fontSize: 12, color: 'var(--warn-ink)', margin: '-4px 0 10px', lineHeight: 1.5 }}>⚠ {handoffNote}</div>}
         <div className="table-wrap" style={{ maxHeight: 240, overflowY: 'auto' }}>
           <table>
             <thead>
@@ -631,7 +631,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
         </div>
       )}
 
-      {sameWording && <div style={{ fontSize: 12, color: '#d4a54a', lineHeight: 1.5, marginBottom: 10 }}>⚠ {sameWording}</div>}
+      {sameWording && <div style={{ fontSize: 12, color: 'var(--warn-ink)', lineHeight: 1.5, marginBottom: 10 }}>⚠ {sameWording}</div>}
 
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <button type="button" className="btn btn-teal" disabled={sending || !selectedIds.size} onClick={send} style={{ minWidth: 180 }}>
@@ -705,7 +705,7 @@ function SendResult({ result }) {
           Skipped: {result.skipped.map((s) => `${s.count} × ${s.reason}`).join(' · ')}
         </div>
       )}
-      {(result.warnings || []).map((w) => <div key={w} style={{ fontSize: 12, color: '#d4a54a', marginTop: 2 }}>⚠ {w}</div>)}
+      {(result.warnings || []).map((w) => <div key={w} style={{ fontSize: 12, color: 'var(--warn-ink)', marginTop: 2 }}>⚠ {w}</div>)}
     </div>
   );
 }

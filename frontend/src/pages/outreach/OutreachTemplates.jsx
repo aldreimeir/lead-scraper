@@ -202,7 +202,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                       <button type="button" aria-label="Move down" onClick={(e) => { e.stopPropagation(); moveBlock(idx, idx + 1); }} disabled={idx === blocks.length - 1}
                         style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted)', fontSize: 13, padding: '0 3px', opacity: idx === blocks.length - 1 ? 0.25 : 1 }}>↓</button>
                       <button type="button" aria-label="Delete block" onClick={(e) => { e.stopPropagation(); deleteBlock(idx); }}
-                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#f87171', fontSize: 16, padding: '0 3px' }}>×</button>
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--err-ink)', fontSize: 16, padding: '0 3px' }}>×</button>
                     </div>
                     {editingIdx === idx && <BlockEditor block={block} onChange={updateBlock} />}
                   </div>

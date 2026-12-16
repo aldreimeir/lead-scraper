@@ -106,7 +106,7 @@ export default function OutreachHistory() {
             {' '}· {q.sent_today}/{q.daily_cap} sent today
             {q.queued > 0 && q.finish && <> · done by {q.finish.label}</>}
           </div>
-          <div style={{ flex: 1, minWidth: 160, fontSize: 12, color: status?.paused || !status?.connected || status?.authHold ? '#d4a54a' : 'var(--muted)' }}>
+          <div style={{ flex: 1, minWidth: 160, fontSize: 12, color: status?.paused || !status?.connected || status?.authHold ? 'var(--warn-ink)' : 'var(--muted)' }}>
             {senderLine(status)}
             {status && !status.connected && <> · <Link to="/outreach/settings" className="link">Connect</Link></>}
             {status?.connected && !status.paused && status.authHold && <> · <Link to="/outreach/settings" className="link">Open settings</Link></>}
@@ -126,7 +126,7 @@ export default function OutreachHistory() {
         <div className="pill-group">
           {FILTERS.map(([k, label, countKey]) => (
             <button key={k || 'all'} type="button" className={`pill${filter === k ? ' active' : ''}`} onClick={() => { setFilter(k); setPage(1); if (params.get('status')) setParams((p) => { p.delete('status'); return p; }, { replace: true }); }}>
-              {label}{counts[countKey] != null && <span style={{ opacity: 0.6, marginLeft: 5, fontVariantNumeric: 'tabular-nums' }}>{counts[countKey]}</span>}
+              {label}{counts[countKey] != null && <span className="pill-count">{counts[countKey]}</span>}
             </button>
           ))}
         </div>
@@ -179,7 +179,7 @@ export default function OutreachHistory() {
                         {STATUS_LABEL[r.status] || r.status}
                       </span>
                     </td>
-                    <td style={{ padding: '8px 12px', color: ['failed', 'bounced'].includes(r.status) ? '#ef4444' : 'var(--muted)', fontSize: 12, maxWidth: 320 }}>{r.detail || ''}</td>
+                    <td style={{ padding: '8px 12px', color: ['failed', 'bounced'].includes(r.status) ? 'var(--err-ink)' : 'var(--muted)', fontSize: 12, maxWidth: 320 }}>{r.detail || ''}</td>
                     <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {r.can_cancel && (
                         <button type="button" className="btn btn-sm" disabled={busy === `c${r.id}`} onClick={(e) => { e.stopPropagation(); cancelOne(r.id); }}

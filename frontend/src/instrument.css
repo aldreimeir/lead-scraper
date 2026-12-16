@@ -33,6 +33,7 @@
   --accent-glow:rgba(250,250,250,.06); --accent-glow2:rgba(250,250,250,.1);
   --text:#fafafa; --dim:#c7c7c7; --muted:#9e9e9e; --faint:#7a7a7a;
   --red:#d05050; --green:#7f8f6a; --yellow:#c8a44a;
+  --warn-ink:#d4a54a; --err-ink:#e05252; /* warning and error text in the Outreach tab */
   --blue:#5B8EC4; --purple:#9B6EC4;
   --teal:var(--ink); --teal2:#8c8c8c;
   --teal-glow:rgba(250,250,250,.06); --border-teal:rgba(250,250,250,.25);
@@ -52,12 +53,15 @@
   --overlay:rgba(0,0,0,.35); --pop-shadow:0 4px 20px rgba(0,0,0,.15);
   --panel-900:#ffffff; --panel-800:#f7f7f7; --panel-700:#ffffff; --panel-600:#f2f2f2; --panel-500:#e5e5e5;
   --cream-100:#000000; --cream-300:#3d3d3d; --cream-500:#6b6b6b;
-  --signal:#000000; --signal-dim:#737373; --signal-glow:#000000; --done:#6f7d56;
+  --signal:#000000; --signal-dim:#737373; --signal-glow:#000000; --done:#5c6847;
   --surf3:#fafafa;
   --accent-dim:#737373; --accent-glow:rgba(0,0,0,.05); --accent-glow2:rgba(0,0,0,.08);
   --text:#000000; --dim:#333333; --muted:#5c5c5c; --faint:#737373;
   /* gold and blue a shade darker than on DARK so they stay readable on white */
-  --green:#6f7d56; --red:#8b0000; --yellow:#8a6d1f; --blue:#3a6fa8;
+  /* Darker than the DARK panel's status colours so text in them reads at 4.5:1 on white, the page grey, sage and
+     their own tinted badges (checked with axe). */
+  --green:#5c6847; --red:#8b0000; --yellow:#7e631c; --blue:#36679c;
+  --warn-ink:var(--yellow); --err-ink:var(--red);
   --teal2:#5c5c5c; --teal-glow:rgba(0,0,0,.05); --border-teal:rgba(0,0,0,.25);
   --accent-rgb:0,0,0;
   /* Selected rows take the brand's one tint, a pale sage */

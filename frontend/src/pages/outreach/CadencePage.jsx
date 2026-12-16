@@ -146,7 +146,7 @@ function VersionTabs({ step, labels, selected, onSelect, onAdd, readOnly }) {
             title={v.active ? `Version ${labels[vi]}: ${v.sent} sent` : `Version ${labels[vi]} is switched off`}
             style={{ textDecoration: v.active ? 'none' : 'line-through', opacity: v.active ? 1 : 0.7 }}>
             {labels[vi]}
-            {v.sent > 0 && <span style={{ opacity: 0.6, marginLeft: 5, fontVariantNumeric: 'tabular-nums' }}>{v.sent}</span>}
+            {v.sent > 0 && <span className="pill-count">{v.sent}</span>}
           </button>
         );
       })}
@@ -638,7 +638,7 @@ function PeopleTab({ cadence, onChanged }) {
         <div className="pill-group">
           {PEOPLE_VIEWS.map(([k, label, countKey]) => (
             <button key={k || 'all'} type="button" className={`pill${view === k ? ' active' : ''}`} onClick={() => { setView(k); setPage(1); }}>
-              {label}{counts[countKey] != null && <span style={{ opacity: 0.6, marginLeft: 5, fontVariantNumeric: 'tabular-nums' }}>{counts[countKey]}</span>}
+              {label}{counts[countKey] != null && <span className="pill-count">{counts[countKey]}</span>}
             </button>
           ))}
         </div>

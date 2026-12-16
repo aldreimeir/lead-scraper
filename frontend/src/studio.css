@@ -132,6 +132,9 @@ textarea { line-height: 1.6; resize: vertical; }
 .pill .pill-led { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
 .pill.active .pill-led { background: var(--on-ink); }
 .pill:disabled { opacity: .35; }
+/* A count beside a filter's name (History, a cadence's People): quieter than the name, still 4.5:1 on LIGHT. */
+.pill-count { margin-left: 5px; font-variant-numeric: tabular-nums; opacity: .6; }
+[data-theme="light"] .pill-count { opacity: .8; }
 
 /* Toggle switch with a label beside it (settings rows) */
 .switch-row { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; }

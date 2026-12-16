@@ -123,11 +123,11 @@ export function InboxCheck({ lint, issues, loading, error }) {
         <span style={panelLabel}>INBOX CHECK</span>
         {loading
           ? <span className="spin" style={{ width: 12, height: 12 }} />
-          : lint && <span style={{ fontSize: 11, fontWeight: 700, color: all.some((i) => i.level === 'error') ? '#e05252' : lint.score >= 85 ? 'var(--teal)' : '#d4a54a' }}>
+          : lint && <span style={{ fontSize: 11, fontWeight: 700, color: all.some((i) => i.level === 'error') ? 'var(--err-ink)' : lint.score >= 85 ? 'var(--teal)' : 'var(--warn-ink)' }}>
             {all.some((i) => i.level === 'error') ? 'Fix before sending' : lint.score >= 85 ? 'Reads like a personal email' : 'Could look like marketing'}
           </span>}
       </div>
-      {error && <div style={{ fontSize: 12, color: '#e05252', lineHeight: 1.5 }}>{error}</div>}
+      {error && <div style={{ fontSize: 12, color: 'var(--err-ink)', lineHeight: 1.5 }}>{error}</div>}
       {!error && !all.length && lint && <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 6 }}>✓ No spam triggers found. Opt-out line and unsubscribe link are added to every email.</div>}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
         {all.map((i) => (
