@@ -2317,6 +2317,9 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.match(r.headers.get('content-type'), /javascript/);
   assert.equal(r.headers.get('cross-origin-resource-policy'), 'cross-origin');
   assert.match(r.data, /data-hs-booking/);
+  // Keyboard and screen-reader use (checked in a browser with Playwright; this keeps them in the script): the month's
+  // days are one Tab stop that the arrow keys move within, and fields that need fixing are marked aria-invalid.
+  for (const part of [/tabindex="' \+ \(key === stop \? '0' : '-1'\)/, /'ArrowRight'/, /aria-invalid/, /aria-describedby/]) assert.match(r.data, part);
   r = await api('GET', '/book');
   assert.equal(r.status, 200);
   assert.match(r.data, /<div data-hs-booking/);

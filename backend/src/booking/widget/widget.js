@@ -191,14 +191,18 @@
   var WEEK = '<div class="hsb__week" aria-hidden="true"><span>mon</span><span>tue</span><span>wed</span><span>thu</span><span>fri</span><span>sat</span><span>sun</span></div>';
 
   // ---- The widget ----------------------------------------------------------------------------
+  var instances = 0;
+
   function Booking(root) {
     this.root = root;
+    this.uid = 'hsb' + (instances += 1);
     this.api = root.getAttribute('data-api') || API;
     this.fallbackEmail = root.getAttribute('data-email') || 'hello@humanstudios.co';
     this.state = { view: 'loading', mode: 'new', data: null, tz: null, day: null, slot: null, month: null, booking: null, token: null, note: '', tone: '' };
     var self = this;
     root.classList.add('hsb');
     root.addEventListener('click', function (e) { self.onClick(e); });
+    root.addEventListener('keydown', function (e) { self.onKey(e); });
     root.addEventListener('submit', function (e) { self.onSubmit(e); });
     root.addEventListener('change', function (e) { if (e.target.name === 'location') self.togglePhone(); });
     var token = new URLSearchParams(window.location.search).get('booking');
@@ -355,13 +359,17 @@
     var firstDow = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7; // Monday first
     var count = new Date(Date.UTC(y, m, 0)).getUTCDate();
     var cells = '';
+    // The month's days are one stop for the Tab key (the chosen day, or the first free one), and the arrow keys
+    // move between them, so the times are a few presses away rather than one press per day.
+    var prefix = y + '-' + pad(m) + '-';
+    var stop = s.day && s.day.indexOf(prefix) === 0 && days[s.day] ? s.day : keys.filter(function (k) { return k.indexOf(prefix) === 0; })[0];
     for (var i = 0; i < firstDow; i += 1) cells += '<span aria-hidden="true"></span>';
     for (var d = 1; d <= count; d += 1) {
-      var key = y + '-' + pad(m) + '-' + pad(d);
+      var key = prefix + pad(d);
       var free = days[key] ? days[key].length : 0;
       var label = keyLabel(key) + (free ? ', ' + free + (free === 1 ? ' time' : ' times') + ' free' : ', no times free');
       cells += '<button type="button" class="hsb__day" data-action="day" data-day="' + key + '"'
-        + (free ? ' data-free' : ' disabled') + (key === today ? ' data-today' : '')
+        + (free ? ' data-free tabindex="' + (key === stop ? '0' : '-1') + '"' : ' disabled') + (key === today ? ' data-today' : '')
         + ' aria-pressed="' + (key === s.day) + '" aria-label="' + esc(label) + '">' + d + '</button>';
     }
     return '<div class="hsb__cal"><div class="hsb__month"><span aria-live="polite">' + esc(monthLabel(y, m)) + '</span><span class="hsb__nav">'
@@ -389,7 +397,7 @@
 
   Booking.prototype.noteHtml = function () {
     var s = this.state;
-    return '<p class="hsb__note" role="status"' + (s.tone ? ' data-tone="' + esc(s.tone) + '"' : '') + '>' + esc(s.note || '') + '</p>';
+    return '<p class="hsb__note" id="' + this.uid + '-note" role="status"' + (s.tone ? ' data-tone="' + esc(s.tone) + '"' : '') + '>' + esc(s.note || '') + '</p>';
   };
 
   Booking.prototype.pickView = function () {
@@ -511,18 +519,29 @@
     var s = this.state;
     var a = el.getAttribute('data-action');
     if (a === 'retry') return this.state.token ? this.openBooking(this.state.token) : this.load();
-    if (a === 'day') return this.set({ day: el.getAttribute('data-day'), note: '', tone: '' });
+    // A click from the keyboard (Enter or Space) has no mouse presses (detail 0).
+    var byKeys = e.detail === 0;
+    if (a === 'day') {
+      var picked = el.getAttribute('data-day');
+      this.set({ day: picked, note: '', tone: '' });
+      var first = byKeys && this.root.querySelector('.hsb__slot');
+      if (!first) return this.refocus('[data-day="' + picked + '"]');
+      first.focus({ preventScroll: true });
+      return this.bringIntoView(first);
+    }
     if (a === 'month') {
       var step = Number(el.getAttribute('data-step'));
       var n = s.month.y * 12 + (s.month.m - 1) + step;
-      return this.set({ month: { y: Math.floor(n / 12), m: (n % 12) + 1 } });
+      this.set({ month: { y: Math.floor(n / 12), m: (n % 12) + 1 } });
+      return this.refocus('[data-action="month"][data-step="' + step + '"]:not([disabled])', '.hsb__day[tabindex="0"]');
     }
     if (a === 'tz') {
       this.state.tz = el.getAttribute('data-tz');
       var days = this.days();
       if (!days[s.day]) this.state.day = Object.keys(days).sort()[0] || null;
       if (this.state.day) { var f = this.state.day.split('-').map(Number); this.state.month = { y: f[0], m: f[1] }; }
-      return this.render();
+      this.render();
+      return this.refocus('[data-action="tz"]');
     }
     if (a === 'slot') {
       this.set({ slot: el.getAttribute('data-slot'), view: s.mode === 'move' ? 'confirm-move' : 'form', note: '', tone: '' });
@@ -552,6 +571,66 @@
       return this.load();
     }
     return undefined;
+  };
+
+  // The arrow keys move between the month's free days (left and right a day, up and down a week; Home and End
+  // the first and last), and the day they land on becomes the calendar's stop for the Tab key.
+  Booking.prototype.onKey = function (e) {
+    var el = e.target;
+    if (!el || !el.classList || !el.classList.contains('hsb__day') || e.altKey || e.ctrlKey || e.metaKey) return;
+    var all = Array.prototype.slice.call(this.root.querySelectorAll('.hsb__day'));
+    var at = all.indexOf(el);
+    var free = function (b) { return b && !b.disabled; };
+    var next = null;
+    var walk = function (from, dir) {
+      for (var j = from; j >= 0 && j < all.length; j += dir) if (free(all[j])) return all[j];
+      return null;
+    };
+    if (e.key === 'ArrowRight') next = walk(at + 1, 1);
+    else if (e.key === 'ArrowLeft') next = walk(at - 1, -1);
+    else if (e.key === 'ArrowDown') next = walk(at + 7, 1);
+    else if (e.key === 'ArrowUp') next = walk(at - 7, -1);
+    else if (e.key === 'Home') next = walk(0, 1);
+    else if (e.key === 'End') next = walk(all.length - 1, -1);
+    else return;
+    e.preventDefault();
+    if (!next || next === el) return;
+    all.forEach(function (b) { if (free(b)) b.setAttribute('tabindex', b === next ? '0' : '-1'); });
+    next.focus();
+  };
+
+  // After the widget is drawn again, the focus goes back to where it was (or the first of these that's there).
+  Booking.prototype.refocus = function () {
+    for (var i = 0; i < arguments.length; i += 1) {
+      var el = this.root.querySelector(arguments[i]);
+      if (el) {
+        el.focus({ preventScroll: true });
+        return;
+      }
+    }
+  };
+
+  // Scrolls just enough to show an element the focus has moved to, clear of the site's header.
+  Booking.prototype.bringIntoView = function (el) {
+    var r = el.getBoundingClientRect();
+    var cover = headerCover();
+    if (r.top < cover + 8) window.scrollBy(0, r.top - cover - 16);
+    else if (r.bottom > window.innerHeight - 8) window.scrollBy(0, r.bottom - window.innerHeight + 16);
+  };
+
+  // A field that needs fixing says so to screen readers too, and points at the note that says what to add.
+  Booking.prototype.markField = function (input, bad) {
+    if (!input) return;
+    var wrap = input.closest('.hsb__field');
+    if (bad) {
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', this.uid + '-note');
+      if (wrap) wrap.setAttribute('data-invalid', '');
+    } else {
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+      if (wrap) wrap.removeAttribute('data-invalid');
+    }
   };
 
   Booking.prototype.togglePhone = function () {
@@ -636,9 +715,8 @@
     var problems = [];
     var mark = function (name, bad) {
       var input = form.elements[name];
-      var wrap = input && input.closest('.hsb__field');
-      if (wrap) { if (bad) wrap.setAttribute('data-invalid', ''); else wrap.removeAttribute('data-invalid'); }
-      if (bad) problems.push(input);
+      self.markField(input, bad);
+      if (bad && input) problems.push(input);
     };
     var needs = [];
     var email = String(v.email || '').trim();
@@ -672,6 +750,13 @@
       self.state.busy = false;
       if (err.code === 'slot_gone') return self.load(err.message, 'error');
       self.set({ view: 'form', note: err.message || 'something went wrong. try again.', tone: 'error' });
+      // The server named a field to fix (name, email or phone): mark it, and put the focus there.
+      var again = self.root.querySelector('form');
+      var named = again && /^(name|email|phone)$/.test(err.code || '') ? again.elements[err.code] : null;
+      if (named) {
+        self.markField(named, true);
+        named.focus();
+      }
       return undefined;
     });
   };

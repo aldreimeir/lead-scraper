@@ -235,6 +235,8 @@ How it sends:
 - The invitation goes to whatever address is typed in, so it never carries links or email addresses from the form
   (they show as "[link removed]"), nor the website, and only the first 280 characters of a note. Admin shows
   everything they typed.
+- It works from the keyboard: the month's days are one stop for the Tab key, the arrow keys move between free days,
+  and choosing a day moves to its first time. Fields that need fixing are marked for screen readers.
 - If Google's answer to a booking gets lost on the way back, the booking finds the call by its id rather than
   adding it twice, so there's one event and one invitation. A call Google adds after the page has said it didn't go
   through is taken off again at the next calendar check (Google tells the person).
