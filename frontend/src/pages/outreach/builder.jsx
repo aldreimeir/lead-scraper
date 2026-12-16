@@ -274,9 +274,9 @@ export function ColorInput({ label, value, onChange }) {
     <div>
       {label && <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 5 }}>{label}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, background: 'var(--glass)', border: '1px solid var(--border)', borderRadius: 0, padding: '4px 9px' }}>
-        <input type="color" value={/^#[0-9a-f]{6}$/i.test(value || '') ? value : '#000000'} onChange={(e) => onChange(e.target.value)}
+        <input type="color" value={/^#[0-9a-f]{6}$/i.test(value || '') ? value : '#000000'} onChange={(e) => onChange(e.target.value)} aria-label={label || 'Colour'}
           style={{ width: 20, height: 20, border: 'none', background: 'none', cursor: 'pointer', padding: 0, borderRadius: 3 }} />
-        <input type="text" value={value || ''} onChange={(e) => onChange(e.target.value)}
+        <input type="text" value={value || ''} onChange={(e) => onChange(e.target.value)} aria-label={`${label || 'Colour'} (hex code)`}
           style={{ background: 'transparent', border: 'none', color: 'var(--text)', fontSize: 12, fontFamily: 'monospace', width: 66, outline: 'none', boxShadow: 'none', padding: 0 }} />
       </div>
     </div>
@@ -314,7 +314,7 @@ export function BlockEditor({ block, onChange }) {
       {lbl('TEXT')}
       <div style={{ marginBottom: 10 }}>
         {fieldLbl('Type')}
-        <select value={block.textType || 'p'} onChange={(e) => upd({ textType: e.target.value })} style={{ width: '100%' }}>
+        <select value={block.textType || 'p'} onChange={(e) => upd({ textType: e.target.value })} style={{ width: '100%' }} aria-label="Type">
           <option value="p">Paragraph</option>
           <option value="h1">Heading — H1 (Large)</option>
           <option value="h2">Heading — H2 (Medium)</option>
@@ -323,7 +323,7 @@ export function BlockEditor({ block, onChange }) {
       </div>
       <div style={{ marginBottom: 10 }}>
         {fieldLbl('Content')}
-        <textarea value={block.content || ''} onChange={(e) => upd({ content: e.target.value })}
+        <textarea value={block.content || ''} onChange={(e) => upd({ content: e.target.value })} aria-label="Content"
           style={{ width: '100%', minHeight: 80, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.6, resize: 'vertical' }} />
       </div>
       <div style={{ ...grid2, marginBottom: 10 }}>
@@ -337,17 +337,17 @@ export function BlockEditor({ block, onChange }) {
     <div style={panelStyle}>
       {lbl('BUTTON')}
       <div style={{ ...grid2, marginBottom: 10 }}>
-        <div>{fieldLbl('Button label')}<input value={block.content || ''} onChange={(e) => upd({ content: e.target.value })} style={{ width: '100%' }} /></div>
-        <div>{fieldLbl('Link (https://…)')}<input value={block.url || ''} onChange={(e) => upd({ url: e.target.value })} style={{ width: '100%' }} /></div>
+        <div>{fieldLbl('Button label')}<input aria-label="Button label" value={block.content || ''} onChange={(e) => upd({ content: e.target.value })} style={{ width: '100%' }} /></div>
+        <div>{fieldLbl('Link (https://…)')}<input aria-label="Link" value={block.url || ''} onChange={(e) => upd({ url: e.target.value })} style={{ width: '100%' }} /></div>
       </div>
       <div style={{ ...grid2, marginBottom: 10 }}>
         <ColorInput label="Background" value={block.bgColor || '#D86C2D'} onChange={(v) => upd({ bgColor: v })} />
         <ColorInput label="Text color" value={block.textColor || '#0b0f1a'} onChange={(v) => upd({ textColor: v })} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(64px, 1fr))', gap: 8, marginBottom: 10 }}>
-        <div>{fieldLbl('Radius (px)')}<input type="number" value={block.radius != null ? block.radius : 10} onChange={(e) => upd({ radius: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
-        <div>{fieldLbl('Padding X')}<input type="number" value={block.paddingX != null ? block.paddingX : 24} onChange={(e) => upd({ paddingX: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
-        <div>{fieldLbl('Padding Y')}<input type="number" value={block.paddingY != null ? block.paddingY : 14} onChange={(e) => upd({ paddingY: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
+        <div>{fieldLbl('Radius (px)')}<input aria-label="Radius (px)" type="number" value={block.radius != null ? block.radius : 10} onChange={(e) => upd({ radius: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
+        <div>{fieldLbl('Padding X')}<input aria-label="Padding X" type="number" value={block.paddingX != null ? block.paddingX : 24} onChange={(e) => upd({ paddingX: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
+        <div>{fieldLbl('Padding Y')}<input aria-label="Padding Y" type="number" value={block.paddingY != null ? block.paddingY : 14} onChange={(e) => upd({ paddingY: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
       </div>
       {fieldLbl('Alignment')}
       <AlignBtns value={block.align || 'center'} onChange={(v) => upd({ align: v })} />
@@ -359,13 +359,13 @@ export function BlockEditor({ block, onChange }) {
       {lbl('IMAGE')}
       <div style={{ marginBottom: 10 }}>
         {fieldLbl('Image URL')}
-        <input value={block.src || ''} onChange={(e) => upd({ src: e.target.value })} placeholder="https://…" style={{ width: '100%' }} />
+        <input aria-label="Image URL" value={block.src || ''} onChange={(e) => upd({ src: e.target.value })} placeholder="https://…" style={{ width: '100%' }} />
         <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 5, lineHeight: 1.5 }}>
           Use an https:// link to an image on your site. Images push cold email towards Promotions, so use one at most.
         </div>
       </div>
       <div style={grid2}>
-        <div>{fieldLbl('Alt text')}<input value={block.alt || ''} onChange={(e) => upd({ alt: e.target.value })} style={{ width: '100%' }} /></div>
+        <div>{fieldLbl('Alt text')}<input aria-label="Alt text" value={block.alt || ''} onChange={(e) => upd({ alt: e.target.value })} style={{ width: '100%' }} /></div>
         <div>{fieldLbl('Alignment')}<AlignBtns value={block.align || 'center'} onChange={(v) => upd({ align: v })} /></div>
       </div>
     </div>
@@ -376,7 +376,7 @@ export function BlockEditor({ block, onChange }) {
       {lbl('SPACER')}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         {fieldLbl('Height (px)')}
-        <input type="number" value={block.height || 24} onChange={(e) => upd({ height: parseInt(e.target.value, 10) || 0 })} style={{ width: 90 }} />
+        <input aria-label="Height (px)" type="number" value={block.height || 24} onChange={(e) => upd({ height: parseInt(e.target.value, 10) || 0 })} style={{ width: 90 }} />
       </div>
     </div>
   );

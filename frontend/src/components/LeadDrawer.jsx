@@ -4,7 +4,7 @@ import { del, patch, post } from '../api.js';
 import { useApi } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import {
-  Badge, Button, Callout, ConfirmButton, Drawer, Field, Input, Loading, Modal, Select, StatusBadge, Textarea, useAction,
+  Badge, Button, Callout, ConfirmButton, Drawer, Field, Input, Loading, Modal, Select, StatusBadge, Textarea, useAction, useFieldControl,
 } from './ui.jsx';
 import { IconExternal, IconGlobe, IconInstagram, IconMail, IconPhone } from './Icons.jsx';
 import { fmtDate, hostname, label, ROLE_LABEL, shortUrl, TIER_LABEL } from '../format.js';
@@ -21,6 +21,7 @@ export function SydneyBadge({ confidence }) {
 /** Multi-chip input for a lead's own tags. */
 export function TagInput({ value, onChange, suggestions = [] }) {
   const [text, setText] = useState('');
+  const tie = useFieldControl();
   const add = (raw) => {
     const t = raw.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
     if (t && !value.includes(t) && value.length < 20) onChange([...value, t]);
@@ -35,6 +36,7 @@ export function TagInput({ value, onChange, suggestions = [] }) {
         </span>
       ))}
       <input
+        {...tie}
         className="chip-input"
         value={text}
         list="lead-tag-suggestions"

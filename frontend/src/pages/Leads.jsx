@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, get, post, qs } from '../api.js';
 import { useApi, useDebounced } from '../hooks.js';
@@ -173,10 +173,11 @@ function AddLeadModal({ open, onClose, onDone }) {
 }
 
 function FilterSelect({ label, value, onChange, children }) {
+  const id = useId();
   return (
     <div className="filter-group">
-      <div className="flabel">{label}</div>
-      <Select value={value} onChange={(e) => onChange(e.target.value)} className="!py-2.5">{children}</Select>
+      <label className="flabel" htmlFor={id}>{label}</label>
+      <Select id={id} value={value} onChange={(e) => onChange(e.target.value)} className="!py-2.5">{children}</Select>
     </div>
   );
 }
@@ -357,7 +358,7 @@ export default function Leads() {
               <tbody>
                 {rows.map((l) => (
                   <tr key={l.id} className={cx('clickable', selected.has(l.id) && 'selected')} onClick={() => setOpenLead({ id: l.id })}>
-                    <td onClick={(e) => e.stopPropagation()}><Checkbox checked={selected.has(l.id)} onChange={() => toggle(l.id)} /></td>
+                    <td onClick={(e) => e.stopPropagation()}><Checkbox checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.company}`} /></td>
                     <td className="max-w-[260px]">
                       <div className="td-main truncate">{l.company}</div>
                       <div className="td-sub truncate">{l.domain || hostname(l.website_url)}</div>

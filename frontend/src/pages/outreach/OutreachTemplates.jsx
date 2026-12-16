@@ -242,7 +242,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
               <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.1em', color: 'var(--muted)', marginBottom: 12 }}>Email Styling</div>
               <div style={{ marginBottom: 12 }}>
                 <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 5 }}>Font</div>
-                <select value={style.font} onChange={(e) => setStyle((s) => ({ ...s, font: e.target.value }))} style={{ width: '100%' }}>
+                <select value={style.font} onChange={(e) => setStyle((s) => ({ ...s, font: e.target.value }))} style={{ width: '100%' }} aria-label="Font">
                   {BUILDER_FONTS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
                 </select>
               </div>

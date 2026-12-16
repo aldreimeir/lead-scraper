@@ -2153,3 +2153,54 @@ describe('monthly limits on the paid search APIs', () => {
     assert.equal(billingMonth(new Date('2027-01-01T08:00:00Z')), '2027-01');
   });
 });
+
+// The dashboard's own code, read as text: the backend tests can't load React, so these keep what the browser checks
+// (axe and Playwright, in the commit messages) found fixed from coming back.
+describe('the dashboard', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const DASH = new URL('../../frontend/src/', import.meta.url);
+  const files = (dir = DASH, out = []) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) files(new URL(`${e.name}/`, dir), out);
+      else if (/\.jsx?$/.test(e.name)) out.push(new URL(e.name, dir));
+    }
+    return out;
+  };
+  const where = (url, src, index) => `${url.pathname.split('/frontend/src/')[1]}:${src.slice(0, index).split('\n').length}`;
+
+  it('gives every form control a name a screen reader can read out', () => {
+    const unnamed = [];
+    for (const file of files()) {
+      if (file.pathname.endsWith('/components/ui.jsx')) continue; // the shared controls themselves, checked below
+      const src = readFileSync(file, 'utf8');
+      const re = /<(input|select|textarea|Input|Select|Textarea|Range|Checkbox)\b/g;
+      for (let m = re.exec(src); m; m = re.exec(src)) {
+        let end = m.index;
+        for (let depth = 0; end < src.length; end += 1) {
+          if (src[end] === '{') depth += 1;
+          else if (src[end] === '}') depth -= 1;
+          else if (src[end] === '>' && depth === 0) break;
+        }
+        const tag = src.slice(m.index, end + 1);
+        if (/type="hidden"/.test(tag)) continue;
+        const before = src.slice(0, m.index);
+        const inside = (el) => (before.match(new RegExp(`<${el}\\b`, 'g')) || []).length > (before.match(new RegExp(`</${el}>`, 'g')) || []).length;
+        const named = /aria-label(ledby)?=|\bid=|\{\.\.\.tie\}/.test(tag) // its own name, a <label htmlFor>, or its Field's (TagInput)
+          || (!/^select$/i.test(m[1]) && /placeholder=/.test(tag))
+          || (/^[A-Z]/.test(m[1]) && /\blabel=|(Checkbox.*\btitle=)/.test(tag)) // components that name themselves from a label
+          || inside('label')
+          || (/^[A-Z]/.test(m[1]) && inside('Field')); // the shared controls take the Field's label
+        if (!named) unnamed.push(`${where(file, src, m.index)} ${tag.replace(/\s+/g, ' ').slice(0, 90)}`);
+      }
+    }
+    assert.deepEqual(unnamed, [], 'give these an aria-label, a <label>, or put them in a <Field>');
+    // The shared controls take their name and hint from the Field around them.
+    const ui = readFileSync(new URL('components/ui.jsx', DASH), 'utf8');
+    for (const name of ['Input', 'Textarea', 'Select', 'Range']) {
+      const start = ui.indexOf(`export function ${name}(`);
+      assert.ok(start >= 0, `${name} is in ui.jsx`);
+      assert.match(ui.slice(start, ui.indexOf('\n}\n', start)), /useFieldControl\(/, `${name} is named by its Field`);
+    }
+    assert.match(ui, /<label id=\{labelId\}/, 'a Field’s label has the id its controls point at');
+  });
+});

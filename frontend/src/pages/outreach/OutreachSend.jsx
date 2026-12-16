@@ -274,7 +274,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.12em', color: 'var(--muted)', flexShrink: 0 }}>TEMPLATE</span>
         {templates.length > 0 && (
-          <select style={{ maxWidth: 240, fontSize: 13 }} defaultValue=""
+          <select style={{ maxWidth: 240, fontSize: 13 }} defaultValue="" aria-label="Load a template"
             onChange={(e) => { const t = templates.find((x) => String(x.id) === e.target.value); loadTemplate(t); e.target.value = ''; }}>
             <option value="" disabled>Load a template…</option>
             {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -425,7 +425,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
               <div className="glass" style={{ padding: 14 }}>
                 <div style={{ ...panelLabel, marginBottom: 10 }}>EMAIL STYLING</div>
                 <label style={{ fontSize: 11, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>Font</label>
-                <select style={{ width: '100%', marginBottom: 10, fontSize: 12 }} value={style.font} onChange={(e) => setStyle((s) => ({ ...s, font: e.target.value }))}>
+                <select style={{ width: '100%', marginBottom: 10, fontSize: 12 }} value={style.font} aria-label="Font" onChange={(e) => setStyle((s) => ({ ...s, font: e.target.value }))}>
                   {BUILDER_FONTS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
                 </select>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>

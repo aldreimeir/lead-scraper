@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { STATUS_TONE, label as statusLabel } from '../format.js';
 
 // Building blocks in the flat humanstudios.co style (classes live in instrument.css and studio.css).
@@ -89,35 +89,61 @@ export function Button({ variant = 'secondary', size, loading, className, childr
   );
 }
 
+// A Field's label names the controls inside it (aria-labelledby) and its hint or error describes them, so a screen
+// reader reads "Daily limit, 40, The most emails in a day…" instead of an unnamed box. A control that has a name of
+// its own (aria-label, aria-labelledby) keeps it.
+const FieldCtx = createContext(null);
+
+/** Props that tie a control to the Field around it; spread them before the control's own props. */
+export function useFieldControl(props = {}) {
+  const field = useContext(FieldCtx);
+  if (!field) return {};
+  const tie = {};
+  if (field.labelId && !props['aria-label'] && !props['aria-labelledby']) tie['aria-labelledby'] = field.labelId;
+  if (field.noteId && !props['aria-describedby']) tie['aria-describedby'] = field.noteId;
+  if (field.invalid && props['aria-invalid'] === undefined) tie['aria-invalid'] = true;
+  return tie;
+}
+
 export function Field({ label, hint, error, children, className, htmlFor }) {
+  const uid = useId();
+  const labelId = label ? `${uid}label` : undefined;
+  const noteId = error || hint ? `${uid}note` : undefined;
+  const ctx = useMemo(() => ({ labelId, noteId, invalid: Boolean(error) }), [labelId, noteId, error]);
+  // Without htmlFor, clicking the label puts the cursor in the first control, as a linked label would.
+  const focusFirst = htmlFor ? undefined : (e) => e.currentTarget.parentElement?.querySelector('input:not([type=hidden]), select, textarea')?.focus();
   return (
-    <div className={className}>
-      {label && <label className="flabel" htmlFor={htmlFor}>{label}</label>}
-      {children}
-      {error ? <p className="ferr">{error}</p> : hint ? <p className="fhint">{hint}</p> : null}
-    </div>
+    <FieldCtx.Provider value={ctx}>
+      <div className={className}>
+        {label && <label id={labelId} className="flabel" htmlFor={htmlFor} onClick={focusFirst}>{label}</label>}
+        {children}
+        {error ? <p id={noteId} className="ferr">{error}</p> : hint ? <p id={noteId} className="fhint">{hint}</p> : null}
+      </div>
+    </FieldCtx.Provider>
   );
 }
 
 const sized = (className) => (/(^|\s)(w-|max-w-|flex-1|min-w-)/.test(className || '') ? className : cx('w-full', className));
 
 export function Input({ className, ...rest }) {
-  return <input className={sized(className)} {...rest} />;
+  return <input className={sized(className)} {...useFieldControl(rest)} {...rest} />;
 }
 
 export function Textarea({ className, ...rest }) {
-  return <textarea className={sized(className)} {...rest} />;
+  return <textarea className={sized(className)} {...useFieldControl(rest)} {...rest} />;
 }
 
 export function Select({ className, children, ...rest }) {
-  return <select className={sized(className)} {...rest}>{children}</select>;
+  return <select className={sized(className)} {...useFieldControl(rest)} {...rest}>{children}</select>;
 }
 
 /** Hardware fader. */
 export function Range({ value, min = 0, max = 100, step = 1, onChange, className, ...rest }) {
   const fill = max > min ? ((Number(value) - min) / (max - min)) * 100 : 0;
+  const tie = useFieldControl(rest);
   return (
     <input
+      {...tie}
       type="range"
       min={min}
       max={max}
@@ -194,12 +220,13 @@ export function Segmented({ options, value, onChange, className, block }) {
   );
 }
 
-export function Checkbox({ checked, onChange, label, indeterminate, className, title }) {
+/** A tick box; with no visible label, give it a name for screen readers with aria-label (e.g. "Select Aesop"). */
+export function Checkbox({ checked, onChange, label, indeterminate, className, title, 'aria-label': ariaLabel }) {
   const ref = useRef(null);
   useEffect(() => { if (ref.current) ref.current.indeterminate = Boolean(indeterminate); }, [indeterminate]);
   return (
     <label className={cx('inline-flex cursor-pointer items-center gap-2', className)} title={title}>
-      <input ref={ref} type="checkbox" checked={Boolean(checked)} onChange={(e) => onChange(e.target.checked)} />
+      <input ref={ref} type="checkbox" checked={Boolean(checked)} onChange={(e) => onChange(e.target.checked)} aria-label={label ? undefined : ariaLabel || title} />
       {label && <span className="text-[13px] text-cream-300">{label}</span>}
     </label>
   );
