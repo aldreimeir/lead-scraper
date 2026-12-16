@@ -722,6 +722,9 @@ export default function Settings() {
       <PageHeader title="Settings" subtitle="Sending limits, your signature and the safeguards that keep email out of spam. The Gmail connection is in Outreach → Settings." />
       <Tabs className="!mb-6" tabs={TABS} value={current} onChange={(k) => navigate(`/settings/${k}`)} />
       {!standalone.includes(current) && <ErrorNote error={error} onRetry={reload} />}
+      {!standalone.includes(current) && data?.meta?.database?.warning && (
+        <div className="mb-6"><Callout tone="warn" title="The database connection isn’t private">{data.meta.database.warning}</Callout></div>
+      )}
       {current === 'suppressions' && <Suppressions />}
       {current === 'display' && <DisplaySettings />}
       {!standalone.includes(current) && (!data ? !error && <Loading /> : (

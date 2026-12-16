@@ -331,6 +331,24 @@ test('the database has time limits, and a slow or missing database is a clear "t
   assert.deepEqual([r.status, r.data.message], [503, 'The database isn’t answering right now. Try again in a minute.']);
 });
 
+test('Settings warns when the database connection crosses the internet unchecked', { skip }, async () => {
+  let r = await api('GET', '/api/settings');
+  assert.deepEqual(r.data.meta.database, { kind: 'local', warning: null });
+  const { config } = await import('../src/config.js');
+  const before = config.databaseUrl;
+  try {
+    config.databaseUrl = 'postgres://u:p@roundhouse.proxy.rlwy.net:41234/railway';
+    r = await api('GET', '/api/settings');
+    assert.equal(r.data.meta.database.kind, 'unverified');
+    assert.match(r.data.meta.database.warning, /without checking the database’s certificate/);
+    assert.doesNotMatch(JSON.stringify(r.data.meta), /u:p@|41234/, 'the address itself isn’t shown');
+    config.databaseUrl = 'postgres://u:p@postgres.railway.internal:5432/railway';
+    assert.deepEqual((await api('GET', '/api/settings')).data.meta.database, { kind: 'private', warning: null });
+  } finally {
+    config.databaseUrl = before;
+  }
+});
+
 test('Gmail connect walkthrough: client, OAuth, wrong account refused, connected', { skip }, async () => {
   let s = (await api('GET', '/api/gmail/status')).data;
   assert.equal(s.connected, false);

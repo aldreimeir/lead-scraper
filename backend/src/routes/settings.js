@@ -2,7 +2,9 @@
 import { Router } from 'express';
 import { idParam } from '../utils/input.js';
 import { config, publicBaseUrl } from '../config.js';
-import { query, one, tx } from '../db.js';
+import {
+  query, one, tx, databaseLink,
+} from '../db.js';
 import { getSettings, updateSettings } from '../settings.js';
 import { sourceStatus } from '../scraper/discovery.js';
 import { addSuppression } from '../email/suppress.js';
@@ -29,6 +31,8 @@ function meta(req) {
     workersDisabled: config.workers.disabled,
     encryptionKeySet: Boolean(process.env.ENCRYPTION_KEY),
     scraperConcurrency: config.scraper.concurrency,
+    // Whether the link to the database is private or checked (db.js); a warning in Settings when it isn't.
+    database: (({ kind, warning }) => ({ kind, warning }))(databaseLink(config.databaseUrl)),
   };
 }
 

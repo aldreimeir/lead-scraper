@@ -2113,3 +2113,33 @@ describe('database time limits', () => {
     }
   });
 });
+
+describe('the link to the database', () => {
+  it('knows a private or checked link from one that crosses the internet unchecked', async () => {
+    const { databaseLink, poolConfig } = await import('../src/db.js');
+    const d = (url, ca = '') => {
+      const l = databaseLink(url, ca);
+      return [l.kind, l.ssl, Boolean(l.warning)];
+    };
+    // Railway's private network, and a database on this machine: as before, no warning.
+    assert.deepEqual(d('postgres://u:p@postgres.railway.internal:5432/railway'), ['private', { rejectUnauthorized: false }, false]);
+    assert.deepEqual(d('postgres://u:p@127.0.0.1:5432/app'), ['local', undefined, false]);
+    assert.deepEqual(d('postgres://u:p@localhost/app'), ['local', undefined, false]);
+    // Railway's public address: still connects as before (TLS, certificate not checked), with a warning saying what to do.
+    const pub = databaseLink('postgres://u:p@roundhouse.proxy.rlwy.net:41234/railway', '');
+    assert.deepEqual([pub.kind, pub.ssl], ['unverified', { rejectUnauthorized: false }]);
+    assert.match(pub.warning, /\$\{\{Postgres\.DATABASE_URL\}\}.*private network/);
+    assert.match(databaseLink('postgres://u:p@db.example.com/app', '').warning, /unencrypted/);
+    assert.deepEqual(d('postgres://u:p@db.example.com/app?sslmode=no-verify'), ['unverified', { rejectUnauthorized: false }, true]);
+    // Checked: by pg (sslmode=verify-full), or against a CA certificate given in DATABASE_CA_CERT.
+    assert.deepEqual(d('postgres://u:p@db.example.com/app?sslmode=verify-full'), ['verified', undefined, false]);
+    const pem = '-----BEGIN CERTIFICATE-----\\nMIIB\\n-----END CERTIFICATE-----';
+    const viaCa = databaseLink('postgres://u:p@db.example.com:5432/app?sslmode=require', pem);
+    assert.deepEqual([viaCa.kind, viaCa.ssl, viaCa.warning], ['verified', { ca: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----', rejectUnauthorized: true }, null]);
+    assert.equal(viaCa.url, 'postgres://u:p@db.example.com:5432/app', 'the URL’s own ssl setting would replace the check, so it goes');
+    assert.equal(d('not a url')[0], 'unknown');
+    // The pool connects the way the link says.
+    const c = poolConfig('postgres://u:p@roundhouse.proxy.rlwy.net:41234/railway');
+    assert.deepEqual([c.connectionString, c.ssl], ['postgres://u:p@roundhouse.proxy.rlwy.net:41234/railway', { rejectUnauthorized: false }]);
+  });
+});

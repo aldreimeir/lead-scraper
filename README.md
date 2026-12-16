@@ -418,7 +418,7 @@ from the `Dockerfile` in this repo, and `railway.json` already selects it.
 
    | Variable | Value |
    |---|---|
-   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (the private network; not `DATABASE_PUBLIC_URL`) |
    | `AUTH_USER` | your login name, e.g. `admin` |
    | `AUTH_PASSWORD` | a strong password (10+ characters) |
    | `SESSION_SECRET` | output of `openssl rand -hex 32` |
@@ -707,7 +707,8 @@ then a search crawling its places and the next search skipping the ones just che
 
 | Name | Required | Purpose |
 |---|---|---|
-| `DATABASE_URL` | yes | Postgres connection string |
+| `DATABASE_URL` | yes | Postgres connection string. On Railway use the private one (`${{Postgres.DATABASE_URL}}`, on `*.railway.internal`): Settings warns when the connection crosses the internet without checking the database's certificate |
+| `DATABASE_CA_CERT` | no | For a database reached over the internet: its CA certificate (PEM), so the app checks it's talking to the real database. `sslmode=verify-full` in `DATABASE_URL` does the same with the usual public certificates |
 | `AUTH_USER` / `AUTH_PASSWORD` | yes | Dashboard login (password 10+ characters in production). A new password signs out every device |
 | `SESSION_SECRET` | yes | Signs logins. Keep it stable: unsubscribe links have their own key in the database, but links sent before it existed still use this one |
 | `ENCRYPTION_KEY` | yes | Encrypts the app password and Gmail connection at rest |
