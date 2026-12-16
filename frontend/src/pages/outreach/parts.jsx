@@ -1,4 +1,5 @@
 // Small pieces shared by the Outreach views, copied from RawLeads' OutreachTab.
+import { useScrollRegion } from '../../components/ui.jsx';
 
 // Source badges in the recipients table (map pin = Google Maps, globe = web & editorial, pen = added by you).
 export const SRC_ICON = {
@@ -51,6 +52,7 @@ export const panelLabel = { fontSize: 10, fontWeight: 700, letterSpacing: '.1em'
 /** Gmail-style reading pane: subject, sender row, then the email. */
 export function ReadingPane({ subject, fromName, fromEmail, to, children, bodyStyle, onBodyClick, compact = false }) {
   const initial = (fromName || 'H').trim()[0]?.toUpperCase() || 'H';
+  const scroll = useScrollRegion('Email preview');
   return (
     <div style={{ borderRadius: 0, overflow: 'hidden', border: '1px solid var(--border)' }}>
       <div style={{ background: 'var(--surf)', borderBottom: '1px solid var(--border)' }}>
@@ -77,7 +79,7 @@ export function ReadingPane({ subject, fromName, fromEmail, to, children, bodySt
           </div>
         </div>
       </div>
-      <div style={{ maxHeight: 'calc(100vh - 360px)', minHeight: 420, overflowY: 'auto', background: '#f6f8fc', ...bodyStyle }} onClick={onBodyClick}>
+      <div {...scroll} style={{ maxHeight: 'calc(100vh - 360px)', minHeight: 420, overflowY: 'auto', background: '#f6f8fc', ...bodyStyle }} onClick={onBodyClick}>
         {children}
       </div>
     </div>

@@ -2257,4 +2257,29 @@ describe('the dashboard', async () => {
     assert.match(read('pages/Settings.jsx'), /docTitle=\{`Settings: \$\{/);
     assert.match(read('pages/Outreach.jsx'), /usePageTitle\(`Outreach: \$\{/);
   });
+
+  it('lets the keyboard reach boxes that scroll: a long snippet, the email preview, a search’s activity', () => {
+    const read = (path) => readFileSync(new URL(path, DASH), 'utf8');
+    const ui = read('components/ui.jsx');
+    const fn = (src, name) => src.slice(src.indexOf(`export function ${name}(`), src.indexOf('\n}\n', src.indexOf(`export function ${name}(`)));
+    // While its content doesn't fit, the box is a Tab stop (the arrow keys then scroll it), named for screen readers.
+    assert.match(fn(ui, 'useScrollRegion'), /scrolls \? \{ ref: setEl, tabIndex: 0, role: 'region', 'aria-label': label, 'data-scroll-region': '' \} : \{ ref: setEl \}/);
+    assert.match(fn(ui, 'CopyField'), /useScrollRegion\('Text to copy'\)[\s\S]*<code \{\.\.\.scroll\}>/);
+    assert.match(fn(read('pages/outreach/parts.jsx'), 'ReadingPane'), /useScrollRegion\('Email preview'\)[\s\S]*<div \{\.\.\.scroll\} style=\{\{ maxHeight/);
+    assert.match(read('pages/FindLeads.jsx'), /useScrollRegion\('Search activity'\)[\s\S]*<div className="log" \{\.\.\.logScroll\}>/);
+    assert.match(read('studio.css'), /\[data-scroll-region\]:focus-visible \{ outline: 2px solid var\(--text\)/, 'it shows where the focus is');
+  });
+
+  it('imports every hook a file calls (a missing one only fails in the browser)', () => {
+    const missing = [];
+    for (const file of files()) {
+      const src = readFileSync(file, 'utf8');
+      const imports = (src.match(/^import[\s\S]*?from\s+['"][^'"]+['"];?$/gm) || []).join('\n');
+      for (const [, hook] of src.matchAll(/\b(use[A-Z]\w*)\(/g)) {
+        const known = new RegExp(`\\b${hook}\\b`).test(imports) || new RegExp(`(function|const|let)\\s+${hook}\\b`).test(src);
+        if (!known) missing.push(`${file.pathname.split('/frontend/src/')[1]}: ${hook}`);
+      }
+    }
+    assert.deepEqual([...new Set(missing)], []);
+  });
 });

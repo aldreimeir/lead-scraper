@@ -422,8 +422,29 @@ export function Tabs({ tabs, value, onChange, className }) {
   );
 }
 
+/**
+ * Props for a box that scrolls by itself (a long snippet, an email preview, a log): while its content doesn't fit,
+ * it's a Tab stop the arrow keys scroll, named for screen readers. Spread onto the scrolling element.
+ */
+export function useScrollRegion(label) {
+  const [el, setEl] = useState(null); // a callback ref: the box may appear after a loading state
+  const [scrolls, setScrolls] = useState(false);
+  const check = useCallback(() => {
+    if (el) setScrolls(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+  }, [el]);
+  useEffect(check); // content changes (a new log line) come with a render
+  useEffect(() => {
+    if (!el || typeof ResizeObserver !== 'function') return undefined;
+    const ro = new ResizeObserver(check); // and so do changes of screen size
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, check]);
+  return scrolls ? { ref: setEl, tabIndex: 0, role: 'region', 'aria-label': label, 'data-scroll-region': '' } : { ref: setEl };
+}
+
 export function CopyField({ value, className, multiline }) {
   const [copied, setCopied] = useState(false);
+  const scroll = useScrollRegion('Text to copy');
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
@@ -440,7 +461,7 @@ export function CopyField({ value, className, multiline }) {
   };
   return (
     <div className={cx('copy-field', multiline && 'multiline', className)}>
-      <code>{value}</code>
+      <code {...scroll}>{value}</code>
       <button type="button" onClick={copy} className={cx('kbtn', copied && 'lit-key')}>{copied ? 'Copied' : 'Copy'}</button>
     </div>
   );

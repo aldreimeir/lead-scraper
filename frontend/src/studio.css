@@ -346,6 +346,8 @@ textarea { line-height: 1.6; resize: vertical; }
 [data-theme="light"] .viz { --viz-grid: rgba(0,0,0,.08); --viz-axis: rgba(0,0,0,.22);
   --viz-bar: #7f7f7f; --viz-warn: #8a6d1f; --viz-bad: #8b0000; }
 .viz:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* A box that scrolls by itself (useScrollRegion): a Tab stop while it has more to show. */
+[data-scroll-region]:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .viz text { font-family: var(--font); }
 .viz-tick { font-size: 11px; fill: var(--viz-ink-2); font-variant-numeric: tabular-nums; }
 .viz-grid { stroke: var(--viz-grid); stroke-width: 1; shape-rendering: crispEdges; }

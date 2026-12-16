@@ -8,7 +8,7 @@ import JobConsole, { elapsedSeconds, fmtElapsed, jobProgress, leadsAfter } from 
 import NightlySearch from './find/NightlySearch.jsx';
 import {
   Badge, Button, Callout, Card, Chip, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, MiniStat, Progress, Range, Segmented, Select,
-  Status, Textarea, Toggle, cx, useAction,
+  Status, Textarea, Toggle, cx, useAction, useScrollRegion,
 } from '../components/ui.jsx';
 import { IconChevron, IconRefresh, IconSearch, IconStop, IconUsers } from '../components/Icons.jsx';
 import { ROLE_LABEL, fmtClock, fmtDate, n, timeAgo } from '../format.js';
@@ -265,6 +265,7 @@ function HowItWorks() {
 function JobDetail({ jobId, running, options }) {
   const { data, reload } = useApi(`/scrape-jobs/${jobId}`);
   usePoll(() => reload({ quiet: true }), 2500, running);
+  const logScroll = useScrollRegion('Search activity');
   if (!data) return <Loading />;
   const log = [...(data.job.log || [])].reverse();
   const sourceStats = Object.entries(data.job.source_stats || {});
@@ -285,7 +286,7 @@ function JobDetail({ jobId, running, options }) {
         </div>
         <div>
           <div className="cap mb-2">Activity</div>
-          <div className="log">
+          <div className="log" {...logScroll}>
             {log.length ? log.slice(0, 250).map((l, i) => (
               <div key={i} className={l.level}>
                 <span className="t">{new Date(l.t).toLocaleTimeString('en-AU', { hour12: false, timeZone: 'Australia/Sydney' })} </span>{l.msg}
