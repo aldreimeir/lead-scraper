@@ -133,6 +133,13 @@ function greyBox(hex) {
 function buttonColours(b, accent) {
   return { bg: b.bgColor || accent, text: b.textColor || '#ffffff' };
 }
+// A button's size as the email sends it: whole pixels within the server's limits (cleanBuilder), or the default.
+const BUTTON_SIZE = { radius: [0, 40, 10], paddingX: [4, 80, 24], paddingY: [4, 40, 14] };
+function buttonSize(b, key) {
+  const [lo, hi, d] = BUTTON_SIZE[key];
+  const n = Number.parseInt(b[key], 10);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+}
 
 // ── LiveEmailPreview ──────────────────────────────────────────────
 // React-rendered email preview with click-to-select and inline text editing
@@ -190,8 +197,8 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
             onBlur={(e) => { if (isActive) onUpdateBlock({ ...b, content: e.currentTarget.textContent }); }}
             style={{ display: 'inline-block', background: c.bg, color: c.text,
               fontFamily: s.font, fontSize: 14, fontWeight: 600,
-              padding: `${b.paddingY || 14}px ${b.paddingX || 24}px`,
-              borderRadius: `${b.radius != null ? b.radius : 10}px`,
+              padding: `${buttonSize(b, 'paddingY')}px ${buttonSize(b, 'paddingX')}px`,
+              borderRadius: `${buttonSize(b, 'radius')}px`,
               lineHeight: 1, outline: 'none', cursor: isActive ? 'text' : 'pointer' }}
           >{b.content || 'Button'}</span>
         </div>,
@@ -340,6 +347,13 @@ export function BlockEditor({ block, onChange, accent = DFLT_STYLE.accentColor }
   const fieldLbl = (t) => <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>{t}</div>;
   // Two columns where there's room (Templates), stacked in Send's narrow side panel.
   const grid2 = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10 };
+  // A button's size box: any number while typing (the preview shows the size sent), then that size once the box is left.
+  const sizeBox = (key, label) => (
+    <div>{fieldLbl(label)}<input aria-label={label} type="number" min={BUTTON_SIZE[key][0]} max={BUTTON_SIZE[key][1]}
+      value={block[key] != null ? block[key] : BUTTON_SIZE[key][2]}
+      onChange={(e) => upd({ [key]: e.target.value === '' ? '' : Number.parseInt(e.target.value, 10) })}
+      onBlur={() => { const v = buttonSize(block, key); if (block[key] !== v) upd({ [key]: v }); }} style={{ width: '100%' }} /></div>
+  );
 
   if (block.type === 'text') return (
     <div style={panelStyle}>
@@ -377,9 +391,9 @@ export function BlockEditor({ block, onChange, accent = DFLT_STYLE.accentColor }
         <ColorInput label="Text color" value={buttonColours(block, accent).text} onChange={(v) => upd({ textColor: v })} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(64px, 1fr))', gap: 8, marginBottom: 10 }}>
-        <div>{fieldLbl('Radius (px)')}<input aria-label="Radius (px)" type="number" value={block.radius != null ? block.radius : 10} onChange={(e) => upd({ radius: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
-        <div>{fieldLbl('Padding X')}<input aria-label="Padding X" type="number" value={block.paddingX != null ? block.paddingX : 24} onChange={(e) => upd({ paddingX: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
-        <div>{fieldLbl('Padding Y')}<input aria-label="Padding Y" type="number" value={block.paddingY != null ? block.paddingY : 14} onChange={(e) => upd({ paddingY: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>
+        {sizeBox('radius', 'Radius (px)')}
+        {sizeBox('paddingX', 'Padding X')}
+        {sizeBox('paddingY', 'Padding Y')}
       </div>
       {fieldLbl('Alignment')}
       <AlignBtns value={block.align || 'center'} onChange={(v) => upd({ align: v })} />

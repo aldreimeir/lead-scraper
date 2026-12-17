@@ -2480,6 +2480,37 @@ describe('the dashboard', async () => {
     }
   });
 
+  it('previews a Builder button at the size it’s sent, and keeps its size boxes to the same limits', () => {
+    // The email keeps a button's padding to 4-80 px across and 4-40 px down, and its corners to 40 px. The preview drew
+    // whatever was typed, and a padding of 0 at the default size, so it could show a different button from the one sent.
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const limits = preview.match(/\nconst BUTTON_SIZE = (\{[^\n]*\});\n/);
+    const fn = preview.match(/\nfunction buttonSize\(b, key\) \{([\s\S]*?)\n\}\n/);
+    assert.ok(limits && fn, 'one place says what size a button is sent at');
+    const buttonSize = new Function('BUTTON_SIZE', `return function (b, key) {${fn[1]}\n};`)(new Function(`return ${limits[1]};`)());
+    // For anything typed in the boxes, the same size as the email.
+    for (const v of [undefined, null, '', 'abc', -5, 0, 2, 4, 10, 14, 24, 39, 40, 41, 60, 80, 81, 200, '12.5', '30']) {
+      const sent = builderMod.cleanBuilder({ blocks: [{ type: 'button', content: 'Go', url: 'https://humanstudios.co', radius: v, paddingX: v, paddingY: v }] }).blocks[0];
+      for (const key of ['radius', 'paddingX', 'paddingY']) {
+        assert.equal(buttonSize({ [key]: v }, key), sent[key], `${key} ${JSON.stringify(v)}: preview ${buttonSize({ [key]: v }, key)}, sent ${sent[key]}`);
+      }
+    }
+    // The preview draws a button at that size.
+    const draw = preview.indexOf("if (b.type === 'button') {");
+    assert.ok(draw >= 0, 'the preview draws buttons');
+    assert.match(preview.slice(draw, draw + 900), /padding: `\$\{buttonSize\(b, 'paddingY'\)\}px \$\{buttonSize\(b, 'paddingX'\)\}px`,\s*borderRadius: `\$\{buttonSize\(b, 'radius'\)\}px`,/);
+    // The boxes keep to the same limits: their arrows stop at them, and a number typed settles on the size sent when the box is left.
+    const at = preview.indexOf('export function BlockEditor(');
+    const editor = preview.slice(at, preview.indexOf('\n}\n', at));
+    assert.match(editor, /min=\{BUTTON_SIZE\[key\]\[0\]\} max=\{BUTTON_SIZE\[key\]\[1\]\}/);
+    assert.match(editor, /onBlur=\{\(\) => \{ const v = buttonSize\(block, key\); if \(block\[key\] !== v\) upd\(\{ \[key\]: v \}\); \}\}/);
+    const button = editor.slice(editor.indexOf("if (block.type === 'button')"), editor.indexOf("if (block.type === 'image')"));
+    for (const [key, label] of [['radius', 'Radius (px)'], ['paddingX', 'Padding X'], ['paddingY', 'Padding Y']]) {
+      assert.ok(button.includes(`{sizeBox('${key}', '${label}')}`), `the ${label} box`);
+    }
+    assert.doesNotMatch(button, /\|\| 0 \}\)/, 'an emptied box isn’t taken as 0');
+  });
+
   it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
     // A see-through grey on the cream read at 2:1. It takes the small print's colour, which reads at 4.5:1 on any background.
     const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
