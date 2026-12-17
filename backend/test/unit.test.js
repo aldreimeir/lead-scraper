@@ -2180,6 +2180,16 @@ describe('the dashboard', async () => {
     return out;
   };
   const where = (url, src, index) => `${url.pathname.split('/frontend/src/')[1]}:${src.slice(0, index).split('\n').length}`;
+  // The themes' colours, read from the stylesheets, and WCAG's contrast ratio between two of them.
+  const css = readFileSync(new URL('instrument.css', DASH), 'utf8') + readFileSync(new URL('studio.css', DASH), 'utf8');
+  const block = (selector) => css.slice(css.indexOf(`${selector}{`), css.indexOf('}', css.indexOf(`${selector}{`)));
+  const themes = { dark: block(':root'), light: block('[data-theme="light"]') };
+  const value = (src, name) => (src.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, 'i')) || [])[1];
+  const rgb = (h) => h.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16));
+  const lum = (c) => c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const over = (tint, alpha, base) => tint.map((v, i) => v * alpha + base[i] * (1 - alpha));
 
   it('gives every form control a name a screen reader can read out', () => {
     const unnamed = [];
@@ -2218,15 +2228,7 @@ describe('the dashboard', async () => {
   });
 
   it('keeps text in the light theme’s status colours readable (4.5:1) on every light surface', () => {
-    const css = readFileSync(new URL('instrument.css', DASH), 'utf8') + readFileSync(new URL('studio.css', DASH), 'utf8');
-    const block = (selector) => css.slice(css.indexOf(`${selector}{`), css.indexOf('}', css.indexOf(`${selector}{`)));
-    const light = block('[data-theme="light"]');
-    const value = (src, name) => (src.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, 'i')) || [])[1];
-    const rgb = (h) => h.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16));
-    const lum = (c) => c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
-      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-    const over = (tint, alpha, base) => tint.map((v, i) => v * alpha + base[i] * (1 - alpha));
+    const light = themes.light;
     const surfaces = ['#ffffff', value(light, 'page'), value(light, 'surface-2'), value(light, 'select-bg')].map(rgb);
     assert.equal(surfaces.length, 4);
     // Each status colour's own tint, as the badges, the cadence labels and the warning boxes use it.
@@ -2248,6 +2250,25 @@ describe('the dashboard', async () => {
     // Warnings and errors in the Outreach tab take the theme's inks, not the old fixed gold and reds (2.3–3.8:1 on white).
     const fixed = files().filter((f) => /#(d4a54a|e05252|ef4444|f87171)\b/i.test(readFileSync(f, 'utf8'))).map((f) => f.pathname.split('/frontend/src/')[1]);
     assert.deepEqual(fixed, []);
+  });
+
+  it('shows the email Builder’s layer labels (a card’s count and "empty") at full strength, readable in both themes', () => {
+    // Faded to 30–40%, the theme's grey for secondary text dropped to about 1.5–1.9:1. On its own it passes.
+    for (const name of ['pages/outreach/OutreachSend.jsx', 'pages/outreach/OutreachTemplates.jsx']) {
+      const src = readFileSync(new URL(name, DASH), 'utf8');
+      const labels = [...src.matchAll(/<span style=\{\{([^}]*)\}\}>(\{insideBlocks\.length\}|empty)<\/span>/g)];
+      assert.equal(labels.length, 2, `${name} has a card's count and "empty" labels`);
+      for (const [, style, text] of labels) {
+        assert.match(style, /color: 'var\(--muted\)'/, `${name}: ${text}`);
+        assert.doesNotMatch(style, /opacity/, `${name}: ${text} is faded (${style.trim()})`);
+      }
+    }
+    for (const [theme, src] of Object.entries(themes)) {
+      const muted = rgb(value(src, 'muted'));
+      for (const bg of ['surface', 'surface-2']) { // the Builder's panel, and a card's row (--glass)
+        assert.ok(ratio(muted, rgb(value(src, bg))) >= 4.5, `${theme}: --muted on --${bg} is ${ratio(muted, rgb(value(src, bg))).toFixed(2)}:1`);
+      }
+    }
   });
 
   it('gives every page its own browser-tab title and one main heading', () => {

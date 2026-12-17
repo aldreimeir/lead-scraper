@@ -395,9 +395,9 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
                           }}>
                             <span style={{ fontSize: 9, color: 'var(--muted)', display: 'inline-block', transition: 'transform .15s', transform: cardFolderOpen ? 'rotate(90deg)' : 'none' }}>▶</span>
                             <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: '.12em', color: 'var(--muted)' }}>CARD</span>
-                            {insideBlocks.length > 0 && <span style={{ fontSize: 10, color: 'var(--muted)', opacity: 0.4, marginLeft: 2 }}>{insideBlocks.length}</span>}
+                            {insideBlocks.length > 0 && <span style={{ fontSize: 10, color: 'var(--muted)', marginLeft: 2 }}>{insideBlocks.length}</span>}
                             <div style={{ flex: 1 }} />
-                            {insideBlocks.length === 0 && <span style={{ fontSize: 10, color: 'var(--muted)', opacity: 0.3 }}>empty</span>}
+                            {insideBlocks.length === 0 && <span style={{ fontSize: 10, color: 'var(--muted)' }}>empty</span>}
                           </div>
                           {folderOpen && (
                             <div style={{ borderLeft: '1px solid var(--border)', borderRight: '1px solid var(--border)', borderBottom: '1px solid var(--border)', borderRadius: '0 0 7px 7px', padding: '4px 4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
