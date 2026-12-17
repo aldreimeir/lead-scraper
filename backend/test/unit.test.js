@@ -2431,6 +2431,23 @@ describe('the dashboard', async () => {
     }
   });
 
+  it('shows the Builder preview’s spacer label readably on what’s behind it', () => {
+    // A see-through grey at 10 px, shown while a spacer is selected: about 2.85:1 on a white card.
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const label = preview.match(/<span style=\{\{([^}]*)\}\}>\{b\.height \|\| 24\}px spacer<\/span>/);
+    assert.ok(label, 'the label is there');
+    assert.match(label[1], /color: smallPrintOn\(behind\)/, 'the small print’s grey, picked for what’s behind it');
+    assert.doesNotMatch(label[1], /rgba|opacity/, 'not see-through');
+    // What's behind a block: the card for one inside it, the email's background for one above or below it.
+    const at = preview.indexOf('function renderBlock(b, keySuffix = \'\') {');
+    assert.ok(at >= 0, 'the preview draws its blocks');
+    assert.match(preview.slice(at, at + 400), /const behind = useCard && \(!b\.zone \|\| b\.zone === 'inside'\) \? s\.cardColor : s\.bgColor;/);
+    for (const ground of ['#ffffff', '#f5f2ec', '#eef1ea', '#111827', '#0b0f1a', '#000000', '#808080']) {
+      const ink = builderMod.smallPrintOn(ground);
+      assert.ok(ratio(rgb(ink), rgb(ground)) >= 4.5, `${ink} on ${ground}: ${ratio(rgb(ink), rgb(ground)).toFixed(2)}:1`);
+    }
+  });
+
   it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
     // A see-through grey on the cream read at 2:1. It takes the small print's colour, which reads at 4.5:1 on any background.
     const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');

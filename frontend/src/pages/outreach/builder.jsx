@@ -146,6 +146,8 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
   function renderBlock(b, keySuffix = '') {
     const al = b.align || 'left';
     const isActive = editId === b.id;
+    // What's behind the block: the card for one inside it, the email's background for one above or below it.
+    const behind = useCard && (!b.zone || b.zone === 'inside') ? s.cardColor : s.bgColor;
     const baseWrap = {
       outline: isActive ? '2px solid rgba(128,128,128,.9)' : '1px dashed transparent',
       outlineOffset: 2, borderRadius: 3, cursor: 'pointer', transition: 'outline .1s',
@@ -192,8 +194,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
     }
     if (b.type === 'image') {
       if (!b.src) {
-        // In a grey that reads on its box, over the card, or over the email's background above or below it.
-        const behind = useCard && (!b.zone || b.zone === 'inside') ? s.cardColor : s.bgColor;
+        // In a grey that reads on its box, over what's behind the block.
         return wrap(
           <div style={{ textAlign: 'center', padding: '18px 0', background: 'rgba(127,127,127,.08)',
             borderRadius: 4, fontSize: 12, color: smallPrintOn(greyBox(behind)) }}>No image set</div>,
@@ -210,7 +211,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
     );
     if (b.type === 'spacer') return wrap(
       <div style={{ height: b.height || 24, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        {isActive && <span style={{ fontSize: 10, color: 'rgba(128,128,128,.8)', fontFamily: 'sans-serif' }}>{b.height || 24}px spacer</span>}
+        {isActive && <span style={{ fontSize: 10, color: smallPrintOn(behind), fontFamily: 'sans-serif' }}>{b.height || 24}px spacer</span>}
       </div>,
     );
     return null;
