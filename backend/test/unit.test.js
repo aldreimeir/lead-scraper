@@ -591,6 +591,35 @@ describe('naming the people behind a brand', () => {
     ]) assert.deepEqual(names(t), [], t);
   });
 
+  it('reads the people who commission content: content, social, influencer, digital, PR and events leads', () => {
+    assert.deepEqual(names('Our Team. Jane Smith, Head of Content. Tom Lee, Social Media Manager. Sam Wu, Influencer Marketing Manager. '
+      + 'Kate Bell, Head of PR. Chloe Adams, E-commerce Manager. Ben Ford, Chief Marketing Officer. Ella Grant, Events Manager. '
+      + 'Lucy Harwood, Creative Producer.'), ['Jane Smith, Head of Content', 'Tom Lee, Social Media Manager',
+      'Sam Wu, Influencer Marketing Manager', 'Kate Bell, Head of PR', 'Chloe Adams, E-commerce Manager',
+      'Ben Ford, Chief Marketing Officer', 'Ella Grant, Events Manager', 'Lucy Harwood, Creative Producer']);
+    assert.deepEqual(names('Head of Digital Marketing Chloe Adams leads our online store.'), ['Chloe Adams, Head of Digital Marketing']);
+    // One title shared by two or three departments.
+    assert.deepEqual(names('Ana Ng, Marketing & Communications Manager'), ['Ana Ng, Marketing & Communications Manager']);
+    assert.deepEqual(names('Mia Rossi, Sales and Marketing Manager'), ['Mia Rossi, Sales & Marketing Manager']);
+    assert.deepEqual(names('Mia Rossi, Marketing, PR & Events Manager'), ['Mia Rossi, Marketing, PR & Events Manager']);
+    assert.deepEqual(names('Mia Rossi — Marketing / PR Manager'), ['Mia Rossi, Marketing & PR Manager']);
+    assert.deepEqual(names('Jane Smith, Founder & Creative Director'), ['Jane Smith, Founder']); // unchanged
+  });
+
+  it('leaves out wine and music producers, and producers named in a shoot’s credits', () => {
+    for (const t of [
+      'Jane Smith, Wine Producer at our cellar door.',
+      'Tom Lee, Music Producer',
+      'Photographer Ana Ng. Stylist Tom Lee. Creative Producer Sam Wu.',
+      'Credits: Creative Producer Sam Wu, Photography Tom Lee',
+    ]) assert.deepEqual(names(t), [], t);
+    assert.equal(people.titleWeight('Wine Producer'), 0);
+    assert.equal(people.titleWeight('Music Producer'), 0);
+    assert.ok(people.titleWeight('Social Media Manager') > 0);
+    assert.ok(people.titleWeight('Head of Content') > people.titleWeight('Social Media Coordinator'));
+    assert.ok(people.titleWeight('Marketing & Communications Manager') > 0);
+  });
+
   it('keeps confident names only, most senior first', () => {
     const merged = people.mergePeople([
       people.findPeople('Meet Ksenia Novak, our founder.'), // unknown first name, loosely worded: not enough alone

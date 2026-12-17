@@ -8,9 +8,57 @@
 import { isKnownFirstName } from '../names.js';
 
 // Job titles worth naming, longest phrases first. Weight orders who to name when a site
-// lists several people: the founder or owner, then creative and marketing leads.
+// lists several people: the founder or owner, then creative and marketing leads, then the people who
+// commission content day to day (content, social, influencer, digital, PR and events). A producer title is
+// only read away from a shoot's credits (`credit`), where the producer worked on the shoot, not at the brand.
 const ROLES = [
   ['chief executive officer', 'CEO', 88],
+  ['chief marketing officer', 'Chief Marketing Officer', 92],
+  ['chief brand officer', 'Chief Brand Officer', 92],
+  ['chief creative officer', 'Chief Creative Officer', 92],
+  ['cmo', 'CMO', 92],
+  ['head of content', 'Head of Content', 88],
+  ['content director', 'Content Director', 88],
+  ['content manager', 'Content Manager', 82],
+  ['content lead', 'Content Lead', 82],
+  ['content producer', 'Content Producer', 74, { credit: true }],
+  ['creative producer', 'Creative Producer', 76, { credit: true }],
+  ['head of social media', 'Head of Social Media', 84],
+  ['head of social', 'Head of Social', 84],
+  ['social media manager', 'Social Media Manager', 80],
+  ['social media lead', 'Social Media Lead', 78],
+  ['social media coordinator', 'Social Media Coordinator', 64],
+  ['head of influencer marketing', 'Head of Influencer Marketing', 86],
+  ['head of influencer', 'Head of Influencer', 86],
+  ['influencer marketing manager', 'Influencer Marketing Manager', 84],
+  ['influencer manager', 'Influencer Manager', 82],
+  ['head of digital marketing', 'Head of Digital Marketing', 86],
+  ['head of digital', 'Head of Digital', 84],
+  ['digital director', 'Digital Director', 84],
+  ['digital marketing manager', 'Digital Marketing Manager', 82],
+  ['digital manager', 'Digital Manager', 76],
+  ['head of ecommerce', 'Head of E-commerce', 80],
+  ['head of e-commerce', 'Head of E-commerce', 80],
+  ['ecommerce manager', 'E-commerce Manager', 74],
+  ['e-commerce manager', 'E-commerce Manager', 74],
+  ['online store manager', 'Online Store Manager', 72],
+  ['online manager', 'Online Manager', 72],
+  ['head of pr', 'Head of PR', 86],
+  ['pr director', 'PR Director', 86],
+  ['pr lead', 'PR Lead', 80],
+  ['head of comms', 'Head of Communications', 86],
+  ['comms manager', 'Communications Manager', 82],
+  ['communications lead', 'Communications Lead', 80],
+  ['head of events', 'Head of Events', 78],
+  ['events manager', 'Events Manager', 72],
+  ['event manager', 'Events Manager', 72],
+  ['marketing lead', 'Marketing Lead', 84],
+  ['brand lead', 'Brand Lead', 84],
+  ['creative lead', 'Creative Lead', 82],
+  ['partnerships director', 'Partnerships Director', 84],
+  ['partnerships lead', 'Partnerships Lead', 78],
+  ['marketing executive', 'Marketing Executive', 70],
+  ['marketing coordinator', 'Marketing Coordinator', 68],
   ['director of marketing', 'Marketing Director', 90],
   ['head of marketing', 'Head of Marketing', 90],
   ['head of brand', 'Head of Brand', 90],
@@ -50,7 +98,7 @@ const ROLES = [
   ['designer', 'Designer', 55],
   ['perfumer', 'Perfumer', 55],
   ['curator', 'Curator', 50],
-].map(([phrase, title, weight]) => ({ words: phrase.split(' '), title, weight }))
+].map(([phrase, title, weight, opts = {}]) => ({ words: phrase.split(' '), title, weight, credit: Boolean(opts.credit) }))
   .sort((a, b) => b.words.length - a.words.length);
 
 const ROLE_WORDS = new Set(ROLES.flatMap((r) => r.words).filter((w) => !['of', 'head', 'lead', 'general', 'brand', 'design'].includes(w)));
@@ -61,6 +109,19 @@ const NOT_THEIR_ROLE = new Set(['web', 'website', 'site', 'graphic', 'interior',
   'photo', 'hair', 'makeup', 'make-up', 'art', 'film', 'casting', 'music', 'technical', 'finance', 'financial', 'legal', 'it',
   'operations', 'hr', 'assistant', 'associate', 'junior', 'former', 'ex', 'late', 'past', 'previous', 'acting', 'interim', 'deputy',
   'board', 'non-executive', 'store', 'program', 'programs', 'education', 'learning']);
+
+// Departments that share one job title ("Marketing & Communications Manager", "Sales and Marketing Manager",
+// "Marketing, PR & Events Manager"): the title starts at the first of them, and the name comes before that.
+const DEPARTMENTS = new Map([['marketing', 'Marketing'], ['brand', 'Brand'], ['content', 'Content'], ['digital', 'Digital'],
+  ['social', 'Social'], ['media', 'Media'], ['communications', 'Communications'], ['comms', 'Comms'], ['pr', 'PR'],
+  ['events', 'Events'], ['event', 'Event'], ['partnerships', 'Partnerships'], ['creative', 'Creative'], ['design', 'Design'],
+  ['ecommerce', 'E-commerce'], ['e-commerce', 'E-commerce'], ['influencer', 'Influencer'], ['sales', 'Sales']]);
+const JOINERS = new Set(['&', 'and', '/']);
+
+// Words around a shoot's credits ("Photographer Tom Lee, Stylist Ana Ng, Creative Producer Sam Wu").
+const CREDIT_WORDS = new Set(['photographer', 'photography', 'photographed', 'stylist', 'styling', 'styled', 'videographer',
+  'cinematographer', 'cinematography', 'dop', 'hmua', 'retoucher', 'retouching', 'model', 'models', 'casting', 'credits',
+  'filmed', 'shot']);
 
 // Capitalised words found next to job titles on websites that are never part of a name.
 const NOT_NAME = new Set(`
@@ -119,9 +180,29 @@ function isNameToken(t) {
 /** The job title starting at token i, if any: { title, weight, length }. */
 function roleAt(tokens, i) {
   for (const r of ROLES) {
-    if (r.words.every((w, k) => tokens[i + k]?.lower === w)) return { title: r.title, weight: r.weight, length: r.words.length };
+    if (r.words.every((w, k) => tokens[i + k]?.lower === w)) return { title: r.title, weight: r.weight, length: r.words.length, credit: r.credit };
   }
   return null;
+}
+
+/**
+ * Where a title that begins with a department really starts: "Marketing & Communications Manager" starts at
+ * "Marketing", not at "Communications Manager". Returns that index and the title in full.
+ */
+function titleStart(tokens, i, role) {
+  const depts = [];
+  let s = i;
+  if (DEPARTMENTS.has(tokens[i]?.lower)) {
+    while (depts.length < 3) {
+      const joiner = tokens[s - 1];
+      const dept = tokens[s - 2];
+      if (!joiner || !dept || !DEPARTMENTS.has(dept.lower) || dept.possessive) break;
+      if (!JOINERS.has(joiner.lower) && !(joiner.raw === ',' && depts.length)) break;
+      depts.unshift(DEPARTMENTS.get(dept.lower));
+      s -= 2;
+    }
+  }
+  return depts.length ? { start: s, title: `${depts.join(', ')} & ${role.title}` } : { start: i, title: role.title };
 }
 
 function titleCase(word) {
@@ -266,14 +347,17 @@ export function findPeople(text, jsonLdPeople = []) {
       continue;
     }
 
-    const role = roleAt(tokens, i);
-    if (!role) continue;
-    const end = i + role.length - 1;
+    const matched = roleAt(tokens, i);
+    if (!matched) continue;
+    const end = i + matched.length - 1;
     const after = tokens[end + 1];
-    if (NOT_THEIR_ROLE.has(prev(i) || '') || tokens[end].possessive) { i = end; continue; }
+    const { start, title } = titleStart(tokens, i, matched);
+    const role = { ...matched, title };
+    if (NOT_THEIR_ROLE.has(prev(start) || '') || tokens[end].possessive) { i = end; continue; }
     if (['director', 'designer', 'principal', 'curator'].includes(tokens[end].lower) && after?.lower === 'of') { i = end; continue; }
+    if (role.credit && tokens.slice(Math.max(0, start - 12), end + 13).some((t) => CREDIT_WORDS.has(t.lower))) { i = end; continue; }
 
-    const before = nameBefore(tokens, i);
+    const before = nameBefore(tokens, start);
     const c1 = before && candidate(before, role, before.loose ? 'loose' : 'adjacent');
     if (c1) found.push(c1);
     else {
