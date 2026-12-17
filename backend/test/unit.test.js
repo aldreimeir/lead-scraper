@@ -1819,6 +1819,84 @@ describe('timing: "why now" in the score, and the seasons to email each sector',
   });
 });
 
+describe('suggested first lines: what’s new at the brand, then a published project close to theirs', async () => {
+  const fl = await import('../src/email/first-line.js');
+  const now = new Date('2026-12-17T01:00:00Z');
+  const lead = (sign, extra = {}) => ({ company: 'Maison Test', vertical: 'fragrance', why_now: [sign], ...extra });
+  const opening = (sign, extra) => fl.draftFirstLine(lead(sign, extra), fl.DEFAULT_FIRST_LINES, now)?.opening ?? null;
+
+  it('opens with the strongest sign that has something to say, and never with a dated website', () => {
+    assert.equal(opening({ key: 'new_location', label: 'Opening a new location', evidence: 'our second boutique opens in Paddington' }), 'I saw the news about your second boutique.');
+    assert.equal(opening({ key: 'new_location', label: 'Opening a new location', evidence: 'Another store coming to Mosman' }), 'I saw the news about your new store.');
+    assert.equal(opening({ key: 'new_location', label: 'Opening a new location', evidence: 'Opening March 2027' }), 'I saw the news about your new space.');
+    assert.equal(opening({ key: 'new_location', label: 'Moving to a new location', evidence: 'we have moved to Surry Hills' }), 'I saw the news about your move.');
+    assert.equal(opening({ key: 'new_owner', label: 'New owners or management', evidence: 'under new ownership' }), 'I saw there’s a new chapter underway at Maison Test.');
+    assert.equal(opening({ key: 'new_name', label: 'Recently changed its name or look', evidence: 'formerly known as Test & Co' }), 'I saw the news about the new name.');
+    assert.equal(opening({ key: 'new_name', label: 'Recently changed its name or look', evidence: 'our new look is here' }), 'I saw the news about the new look.');
+    assert.equal(opening({ key: 'holding_page', label: 'Holding page instead of a full website', evidence: 'Launching soon. Join the waitlist' }), 'I saw Maison Test is launching soon.');
+    assert.equal(opening({ key: 'holding_page', label: 'Holding page instead of a full website', evidence: 'Website under construction' }), null);
+    assert.equal(opening({ key: 'anniversary', label: 'Celebrating 25 years', evidence: 'celebrating 25 years' }), 'I saw Maison Test is celebrating 25 years.');
+    assert.equal(opening({ key: 'anniversary', label: '10 years in 2027 (since 2017)', evidence: 'Since 2017' }), 'I saw Maison Test turns 10 in 2027.');
+    assert.equal(fl.draftFirstLine(lead({ key: 'anniversary', label: '10 years in 2027 (since 2017)' }), fl.DEFAULT_FIRST_LINES, new Date('2027-05-01T01:00:00Z')).opening, 'I saw Maison Test is celebrating 10 years.');
+    // Only a dated website, or nothing at all: no suggestion.
+    for (const key of ['old_copyright', 'not_secure', 'not_mobile', 'old_builder']) assert.equal(opening({ key, label: 'x', evidence: 'x' }), null, key);
+    assert.equal(fl.draftFirstLine({ company: 'x', vertical: 'art', why_now: [] }), null);
+    assert.equal(fl.draftFirstLine({ company: 'x', vertical: 'art' }), null);
+    // Strongest first; a sign with nothing to say gives way to the next.
+    const both = fl.draftFirstLine({ company: 'Maison Test', vertical: 'fragrance', why_now: [
+      { key: 'anniversary', label: 'Celebrating 25 years' }, { key: 'old_copyright', label: 'Copyright line last updated 2019' },
+      { key: 'new_location', label: 'Opening a new location', evidence: 'new flagship' },
+    ] }, fl.DEFAULT_FIRST_LINES, now);
+    assert.equal(both.sign.key, 'new_location');
+    assert.equal(both.opening, 'I saw the news about your new flagship.');
+    const fallsBack = fl.draftFirstLine({ company: 'Maison Test', vertical: 'fragrance', why_now: [
+      { key: 'holding_page', label: 'Holding page instead of a full website', evidence: 'Coming soon' }, { key: 'anniversary', label: 'Celebrating 20 years' },
+    ] }, fl.DEFAULT_FIRST_LINES, now);
+    assert.equal(fallsBack.sign.key, 'anniversary');
+    // A company name can't bring markup or merge tags into the line.
+    assert.equal(opening({ key: 'new_owner', label: 'x' }, { company: 'Shop {{first_name}} <b>' }), 'I saw there’s a new chapter underway at Shop first_name b.');
+  });
+
+  it('ends with the line for the lead’s sector, or the line for every other sector', () => {
+    const sign = { key: 'new_owner', label: 'New owners or management' };
+    const fragrance = fl.draftFirstLine(lead(sign), fl.DEFAULT_FIRST_LINES, now);
+    assert.equal(fragrance.project_from, 'sector');
+    assert.equal(fragrance.text, `I saw there’s a new chapter underway at Maison Test. ${fl.DEFAULT_FIRST_LINES.projects.fragrance}`);
+    assert.deepEqual(fragrance.sign, { key: 'new_owner', label: 'New owners or management', evidence: null });
+    const art = fl.draftFirstLine(lead(sign, { vertical: 'art' }), fl.DEFAULT_FIRST_LINES, now);
+    assert.deepEqual([art.project_from, art.project], ['general', fl.DEFAULT_FIRST_LINES.general]);
+    const own = { general: 'We make films in Sydney.', projects: { art: 'We filmed a gallery opening.' } };
+    assert.equal(fl.draftFirstLine(lead(sign, { vertical: 'art' }), own, now).project, 'We filmed a gallery opening.');
+    assert.equal(fl.draftFirstLine(lead(sign), own, now).project, 'We make films in Sydney.', 'no fragrance line of their own');
+    // Every default suggestion passes the spam check's wording and capitals checks.
+    for (const project of [fl.DEFAULT_FIRST_LINES.general, ...Object.values(fl.DEFAULT_FIRST_LINES.projects)]) {
+      for (const s of [
+        { key: 'new_location', label: 'Opening a new location', evidence: 'new gallery' }, { key: 'new_owner', label: 'New owners' },
+        { key: 'new_name', label: 'x', evidence: 'renamed' }, { key: 'holding_page', label: 'x', evidence: 'launching soon' }, { key: 'anniversary', label: 'Celebrating 30 years' },
+      ]) {
+        const text = fl.draftFirstLine({ company: 'Maison Test', vertical: 'art', why_now: [s] }, { general: project, projects: {} }, now).text;
+        const codes = lintEmail({ subject: 'Films for Maison Test', text: `Hi there,\n\n${text}\n\nBest,\nHuman Studios` }).issues.map((i) => i.code);
+        assert.ok(!codes.some((c) => ['spam_words', 'caps', 'exclamations', 'placeholder'].includes(c)), `${text}: ${codes.join(', ')}`);
+      }
+    }
+  });
+
+  it('keeps the owner’s lines plain, short and free of links', () => {
+    const clean = fl.cleanFirstLines({ general: ' We make <b>films</b>\nin Sydney. ', projects: { art: 'We filmed {{a}} gallery opening.', made_up: 'x', fashion: '  ' } }, { strict: true });
+    assert.deepEqual(clean, { general: 'We make b films /b in Sydney.', projects: { art: 'We filmed a gallery opening.' } });
+    assert.equal(fl.cleanFirstLines({ general: 'x'.repeat(500) }).general.length, fl.FIRST_LINE_MAX);
+    for (const link of ['See https://humanstudios.co/work', 'See www.humanstudios.co', 'See humanstudios.co', 'See our site at example.com.au']) {
+      assert.throws(() => fl.cleanFirstLines({ general: link }, { strict: true }), /Leave the link out of the line for every other sector/, link);
+    }
+    assert.throws(() => fl.cleanFirstLines({ projects: { art: 'see example.com' } }, { strict: true }), /line for Art/);
+    // An empty general line goes back to the default; no list of sector lines means the defaults; an emptied list stays empty.
+    assert.equal(fl.cleanFirstLines({ general: '' }).general, fl.DEFAULT_FIRST_LINES.general);
+    assert.deepEqual(fl.cleanFirstLines({}).projects, fl.DEFAULT_FIRST_LINES.projects);
+    assert.deepEqual(fl.cleanFirstLines({ projects: {} }).projects, {});
+    assert.deepEqual(DEFAULT_SETTINGS.first_lines, fl.DEFAULT_FIRST_LINES);
+  });
+});
+
 describe('searches carry on after a restart', async () => {
   const lease = await import('../src/jobs/lease.js');
   const { mergeResumedStats } = await import('../src/scraper/pipeline.js');

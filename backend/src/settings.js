@@ -2,6 +2,7 @@ import { query } from './db.js';
 import { config } from './config.js';
 import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
 import { cleanSeasons, DEFAULT_SEASONS, timingPoints, timingSignal } from './scraper/timing.js';
+import { cleanFirstLines, DEFAULT_FIRST_LINES } from './email/first-line.js';
 
 // The signature before the Human Studios layout. Kept to recognise one nobody changed.
 const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
@@ -87,6 +88,9 @@ export const DEFAULT_SETTINGS = {
     start: '01:30',
     end: '07:00',
   },
+  // How a suggested first line ends, by sector (src/email/first-line.js): a published project close to theirs.
+  // Only what humanstudios.co's credits say. A suggestion is used only when the owner chooses it in the lead panel.
+  first_lines: DEFAULT_FIRST_LINES,
   // When each sector plans its campaigns (src/scraper/timing.js), shown on the Overview as "Good time to
   // email". It only shows them: nothing starts or sends by itself. Dates are 'MM-DD' in Sydney.
   seasons: {
@@ -137,6 +141,8 @@ export async function getSettings({ fresh = false } = {}) {
   for (const r of rows) {
     if (r.key in merged) merged[r.key] = deepMerge(merged[r.key], r.value);
     else merged[r.key] = r.value;
+    // The sectors' first lines are kept as saved, so one emptied in Settings doesn't come back from the defaults.
+    if (r.key === 'first_lines' && r.value?.projects) merged.first_lines.projects = r.value.projects;
   }
   enforceRules(merged);
   cache = merged;
@@ -246,6 +252,7 @@ function enforceRules(s) {
   for (const k of ['start', 'end']) if (!CLOCK_RE.test(String(s.nightly[k]))) s.nightly[k] = DEFAULT_SETTINGS.nightly[k];
   if (s.nightly.start === s.nightly.end) Object.assign(s.nightly, { start: DEFAULT_SETTINGS.nightly.start, end: DEFAULT_SETTINGS.nightly.end });
   s.seasons = cleanSeasons(s.seasons);
+  s.first_lines = cleanFirstLines(s.first_lines);
   return s;
 }
 
@@ -375,7 +382,10 @@ export async function updateSettings(patch) {
   const current = await getSettings({ fresh: true });
   for (const [section, value] of Object.entries(patch || {})) {
     if (!(section in DEFAULT_SETTINGS) || !isObj(value)) continue;
-    const next = deepMerge(current[section], clampPatch(section, value));
+    // The first lines are saved whole: a sector whose line was emptied uses the general line, not the old one.
+    const next = section === 'first_lines'
+      ? cleanFirstLines({ ...current.first_lines, ...value }, { strict: true })
+      : deepMerge(current[section], clampPatch(section, value));
     if (section === 'sending') {
       if (next.max_delay_sec < next.min_delay_sec) next.max_delay_sec = next.min_delay_sec;
       if (!next.days?.length) next.days = DEFAULT_SETTINGS.sending.days;
@@ -454,6 +464,12 @@ const SETTINGS_MIGRATIONS = [
     // "Why now" signs count in the score now (src/scraper/timing.js): leads found before get their points too.
     id: '2026-12-timing-in-score',
     run: () => addTimingToScores(),
+  },
+  {
+    // Personal lines saved before there were suggestions were all typed by hand.
+    id: '2026-12-personal-line-source',
+    run: () => query(`UPDATE leads SET personal_line_source = 'written'
+                      WHERE personal_line_source IS NULL AND COALESCE(TRIM(personal_line), '') <> ''`),
   },
 ];
 

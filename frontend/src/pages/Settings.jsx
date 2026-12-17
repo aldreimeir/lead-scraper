@@ -368,8 +368,35 @@ function SenderSettings({ settings, meta, onSaved }) {
         {bookingLine && form.booking_first_emails === false && (
           <p className="mt-2 text-[12px] text-cream-500">First emails go without the booking line; follow-ups have it.</p>
         )}
+        <FirstLinesSettings settings={settings} onSaved={onSaved} />
       </div>
     </div>
+  );
+}
+
+/** How a suggested first line ends, by sector (backend/src/email/first-line.js): a published project close to theirs. */
+function FirstLinesSettings({ settings, onSaved }) {
+  const options = useOptions();
+  const { form, set, dirty, save, saving, reset } = useSection(settings, 'first_lines', onSaved);
+  const sectors = options?.verticals || [];
+  return (
+    <Card
+      className="mt-6"
+      title="Suggested first lines"
+      subtitle="When a lead’s website shows something new (a new space, new owners, a new name, a launch or an anniversary), its panel suggests a personal line: a few words about that, then your line for its sector. Keep each line to what the credits on humanstudios.co say. A suggestion is only used when you choose it."
+      footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />}
+    >
+      <div className="space-y-4">
+        <Field label="Every other sector" hint="Used for a sector with no line of its own.">
+          <Input value={form.general} maxLength={200} onChange={(e) => set({ general: e.target.value })} />
+        </Field>
+        {sectors.map((v) => (
+          <Field key={v.key} label={v.label}>
+            <Input value={form.projects?.[v.key] || ''} maxLength={200} placeholder={form.general} onChange={(e) => set({ projects: { ...form.projects, [v.key]: e.target.value } })} />
+          </Field>
+        ))}
+      </div>
+    </Card>
   );
 }
 

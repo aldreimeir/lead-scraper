@@ -1965,6 +1965,61 @@ test('timing: older leads get their “why now” points once, and the Overview 
   }
 });
 
+test('suggested first lines: offered from a lead’s signs, used only when chosen, and kept apart from lines typed by hand', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const { migrateSettings, getState, setState, DEFAULT_SETTINGS } = mods.settings;
+  const base = { vertical: 'fragrance', lead_type: 'indie_brand', source: 'overture', quality_score: 70 };
+  const id = await insertLead(mods.db, {
+    ...base, company: 'First Line Test', domain: 'firstlinetest.com.au', website_url: 'https://firstlinetest.com.au/', email: 'hello@firstlinetest.com.au',
+    why_now: [{ key: 'new_location', label: 'Opening a new location', evidence: 'Our new boutique opens in Paddington this March' }],
+  });
+  const quiet = await insertLead(mods.db, {
+    ...base, company: 'First Line Quiet', domain: 'firstlinequiet.com.au', website_url: 'https://firstlinequiet.com.au/', email: 'hello@firstlinequiet.com.au',
+    why_now: [{ key: 'old_copyright', label: 'Copyright line last updated 2019' }],
+  });
+  const get = async (lid) => (await api('GET', `/api/leads/${lid}`)).data;
+  try {
+    let d = await get(id);
+    assert.equal(d.draft.text, `I saw the news about your new boutique. ${DEFAULT_SETTINGS.first_lines.projects.fragrance}`);
+    assert.deepEqual([d.draft.project_from, d.draft.sign.key], ['sector', 'new_location']);
+    assert.equal(d.lead.personal_line, null, 'a suggestion isn’t the lead’s line until it’s chosen');
+    assert.equal((await get(quiet)).draft, null, 'a dated website gives no suggestion');
+
+    // Chosen as it is: counted as the suggestion. Typed (or a source the API doesn't know): counted as written.
+    let r = await api('PATCH', `/api/leads/${id}`, { personal_line: d.draft.text, personal_line_source: 'drafted' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([r.data.lead.personal_line, r.data.lead.personal_line_source], [d.draft.text, 'drafted']);
+    r = await api('PATCH', `/api/leads/${id}`, { personal_line: 'Loved the new boutique.' });
+    assert.equal(r.data.lead.personal_line_source, 'written');
+    r = await api('PATCH', `/api/leads/${id}`, { personal_line: 'Loved it.', personal_line_source: 'made_up' });
+    assert.equal(r.data.lead.personal_line_source, 'written');
+    r = await api('PATCH', `/api/leads/${id}`, { personal_line: '' });
+    assert.deepEqual([r.data.lead.personal_line, r.data.lead.personal_line_source], [null, null]);
+    r = await api('PATCH', `/api/leads/${id}`, { personal_line_source: 'drafted' });
+    assert.equal(r.status, 400, 'the source is never set on its own');
+
+    // Lines saved before the source was kept count as written, once.
+    await mods.db.query("UPDATE leads SET personal_line = 'An older line', personal_line_source = NULL WHERE id = $1", [quiet]);
+    await setState('settings_migrations', (await getState('settings_migrations', [])).filter((m) => m !== '2026-12-personal-line-source'));
+    await migrateSettings();
+    assert.equal((await get(quiet)).lead.personal_line_source, 'written');
+
+    // The project lines: no links, and a sector line the owner empties stays empty (the line for every other sector is used).
+    r = await api('PUT', '/api/settings', { first_lines: { general: 'See humanstudios.co for our work.' } });
+    assert.deepEqual([r.status, r.data.message], [400, 'Leave the link out of the line for every other sector: the booking line is the only link an email should have.']);
+    r = await api('PUT', '/api/settings', { first_lines: { ...DEFAULT_SETTINGS.first_lines, projects: { ...DEFAULT_SETTINGS.first_lines.projects, fragrance: '' } } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.settings.first_lines.projects.fragrance, undefined);
+    assert.equal((await api('GET', '/api/settings')).data.settings.first_lines.projects.fragrance, undefined);
+    d = await get(id);
+    assert.deepEqual([d.draft.project_from, d.draft.project], ['general', DEFAULT_SETTINGS.first_lines.general]);
+  } finally {
+    await api('PUT', '/api/settings', { first_lines: DEFAULT_SETTINGS.first_lines });
+    await mods.db.query('DELETE FROM leads WHERE id = ANY($1)', [[id, quiet]]);
+  }
+});
+
 test('the leads list filters by the kind of email', { skip }, async () => {
   await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
   const { insertLead } = await import('../src/scraper/evaluate.js');

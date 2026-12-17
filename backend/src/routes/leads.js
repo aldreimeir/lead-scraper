@@ -26,6 +26,7 @@ import { googleSpamGuard, complaintReplyGuard } from '../email/reputation.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 import { importLeads } from '../lead-import.js';
 import { listContacts } from '../enrich/contacts.js';
+import { draftFirstLine } from '../email/first-line.js';
 import { queueEnrichment, enrichmentFor, enrichmentCounts } from '../enrich/runner.js';
 import { hunterEnabled, hunterConfigured } from '../enrich/hunter.js';
 
@@ -248,6 +249,9 @@ r.get('/leads/:id', async (req, res) => {
     enrichment: enrichment ? { ...enrichment, steps: undefined } : null,
     finder: { hunter: hunterEnabled(settings), hunter_key: hunterConfigured() },
     suppressed: lead.email ? await isSuppressed(lead.email) : false,
+    // A suggested personal line from what's new at the brand and the closest published project. Only shown:
+    // it becomes the personal line when the owner chooses it.
+    draft: draftFirstLine(lead, settings.first_lines),
   });
 });
 
@@ -281,6 +285,10 @@ r.patch('/leads/:id', async (req, res) => {
   if ('status' in fields && !['new', 'contacted', 'replied', 'booked', 'bounced', 'unsubscribed'].includes(fields.status)) delete fields.status;
   if ('tags' in fields) fields.tags = cleanTags(fields.tags || []).slice(0, 20);
   for (const k of ['personal_line', 'notes']) if (k in fields) fields[k] = fields[k] ? String(fields[k]).slice(0, 2000) : null;
+  // Where the personal line came from, to compare replies (Admin): the suggestion the owner chose, or typed by hand.
+  if ('personal_line' in fields) {
+    fields.personal_line_source = String(fields.personal_line || '').trim() ? (b.personal_line_source === 'drafted' ? 'drafted' : 'written') : null;
+  }
   const keys = Object.keys(fields);
   if (!keys.length) return res.status(400).json({ message: 'Nothing to update.' });
   const lead = await one(

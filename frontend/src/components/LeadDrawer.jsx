@@ -182,12 +182,15 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
   const { data: tagData } = useApi('/leads/tags');
   const [form, setForm] = useState(null);
   const [emailOpen, setEmailOpen] = useState(false);
+  // The personal line being edited started from the suggested one ("Edit first"): saved as drafted, not written.
+  const [fromDraft, setFromDraft] = useState(false);
   const [busy, run] = useAction();
 
   useEffect(() => {
     if (data?.lead) {
       const l = data.lead;
       setForm({ first_name: l.first_name || '', contact_name: l.contact_name || '', email: l.email || '', personal_line: l.personal_line || '', notes: l.notes || '', status: l.status, tags: l.tags || [] });
+      setFromDraft(false);
     }
   }, [data]);
   useEffect(() => {
@@ -211,11 +214,19 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
   const save = () => run('save', async () => {
     const body = {};
     for (const k of FIELDS) if ((form[k] || '') !== (lead[k] || '')) body[k] = form[k] || null;
+    if ('personal_line' in body) body.personal_line_source = fromDraft ? 'drafted' : 'written';
     if (tagsDirty) body.tags = form.tags;
     await patch(`/leads/${lead.id}`, body);
     await reload({ quiet: true });
     onChanged?.();
   }, { success: 'Saved.' });
+  // "Use this line": the suggestion becomes the lead's personal line straight away.
+  const useDraft = () => run('draft', async () => {
+    await patch(`/leads/${lead.id}`, { personal_line: data.draft.text, personal_line_source: 'drafted' });
+    await reload({ quiet: true });
+    onChanged?.();
+  }, { success: 'Personal line saved.' });
+  const showDraft = Boolean(data?.draft) && form && !String(form.personal_line || '').trim();
   const canEmail = lead?.email && !data.suppressed && !lead.no_solicit;
   // Addresses that belong to someone in People are shown there instead.
   const peopleEmails = new Set((data?.people || []).map((p) => p.email).filter(Boolean));
@@ -346,6 +357,21 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
                 <Field label="Personal line" hint="Fills {{personal_line}} in your templates. One sentence about their recent collection, launch, campaign or store.">
                   <Textarea rows={2} value={form.personal_line} onChange={(e) => setForm({ ...form, personal_line: e.target.value })} placeholder="Loved the resort collection shoot at Palm Beach. The light in those images is beautiful." />
                 </Field>
+                {showDraft && (
+                  <div className="well !p-4">
+                    <div className="cap mb-1.5">Suggested line</div>
+                    <p className="text-[13.5px] leading-relaxed text-cream-100">{data.draft.text}</p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-cream-500">
+                      From “{data.draft.sign.label}” (Why now, above) and {data.draft.project_from === 'sector' && data.draft.sector
+                        ? `your line for ${labelFor(options, 'verticals', data.draft.sector)}`
+                        : 'your line for every other sector'} in Settings → Sender &amp; signature. Check it’s right before you use it.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button size="sm" variant="primary" loading={busy === 'draft'} onClick={useDraft}>Use this line</Button>
+                      <Button size="sm" onClick={() => { setForm({ ...form, personal_line: data.draft.text }); setFromDraft(true); }}>Edit first</Button>
+                    </div>
+                  </div>
+                )}
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Status">
                     <Select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>

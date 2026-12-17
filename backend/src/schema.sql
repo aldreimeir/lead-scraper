@@ -498,3 +498,6 @@ CREATE TABLE IF NOT EXISTS enrichment (
 CREATE INDEX IF NOT EXISTS idx_enrichment_queue ON enrichment(priority DESC, queued_at) WHERE state = 'queued';
 -- "Also find people" on the Find page: the search queues each new lead for finding people.
 ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS find_people BOOLEAN NOT NULL DEFAULT FALSE;
+-- Where a lead's personal line came from: 'drafted' (the suggestion in the lead panel, chosen by the owner,
+-- src/email/first-line.js) or 'written' (typed by hand). The Admin page compares replies by it.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS personal_line_source TEXT;
