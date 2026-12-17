@@ -988,8 +988,10 @@ r.get('/outreach/people/:clId', async (req, res) => {
   const stepOf = (x) => (x.step_id && byId.get(x.step_id)) || (!x.step_id && x.step_order ? steps.find((s) => s.step_order === x.step_order) : null);
   const active = ['pending', 'in_progress'].includes(cl.status);
 
-  // Where each step is up to for this person.
-  let estimate = active ? new Date(cl.next_send_at) : null;
+  // Where each step is up to for this person. Later steps are dated the way the sender will schedule them
+  // (followUpTime): each one's wait after the step before, moved past weekends, holidays and the Christmas
+  // break, at a set time of day so the dates hold still. The step they're on can't happen before now.
+  let estimate = active ? new Date(Math.max(new Date(cl.next_send_at).getTime() || 0, Date.now())) : null;
   const stepRows = steps.map((s) => {
     const out = messages.find((m) => m.direction === 'out' && m.kind === 'campaign' && stepOf(m)?.id === s.id);
     const ev = [...events].reverse().find((e) => stepOf(e)?.id === s.id && ['task_done', 'step_skipped'].includes(e.kind));
@@ -1010,7 +1012,7 @@ r.get('/outreach/people/:clId', async (req, res) => {
         due_today: due <= end, overdue: s.kind !== 'email' && due < start,
       };
     }
-    estimate = estimate ? new Date(estimate.getTime() + s.delay_days * 86400000) : null;
+    estimate = estimate ? followUpTime(estimate, s.delay_days, settings.sending, () => 0.5) : null;
     return { ...row, state: 'upcoming', at: estimate };
   });
 

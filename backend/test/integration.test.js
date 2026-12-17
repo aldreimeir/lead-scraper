@@ -2472,6 +2472,60 @@ test('cadences: steps and tasks, A/B versions split evenly, each person’s prog
   assert.equal((await api('DELETE', `/api/cadences/${r.data.cadence.id}`)).status, 200, 'a cadence that never sent can be deleted');
 });
 
+test('a person’s progress dates later steps on sending days, the way the sender will schedule them', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const policy = await import('../src/email/policy.js');
+  const { one } = mods.db;
+  const tz = 'Australia/Sydney';
+  // The real sending days: Monday to Friday, without NSW public holidays or the Christmas break.
+  const keep = (await mods.settings.getSettings({ fresh: true })).sending;
+  const sending = { days: [1, 2, 3, 4, 5], start_time: '08:30', end_time: '17:00', skip_public_holidays: true, quiet_enabled: true, quiet_start: '12-22', quiet_end: '01-05' };
+  assert.equal((await api('PUT', '/api/settings', { sending })).status, 200);
+  try {
+    const camp = await one(`INSERT INTO campaigns (name, origin, status) VALUES ('Dates test', 'cadence', 'active') RETURNING id`);
+    // An email, a call a day later, then emails 3 and 4 days apart.
+    for (const [order, kind, delay] of [[1, 'email', 0], [2, 'call', 1], [3, 'email', 3], [4, 'email', 4]]) {
+      await one(
+        'INSERT INTO campaign_steps (campaign_id, step_order, kind, delay_days, subject, body_text) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+        [camp.id, order, kind, delay, order === 1 ? 'Hello' : '', kind === 'email' ? 'Hi,\n\nA thought.' : ''],
+      );
+    }
+    // Someone whose call is due at `due`: when their next two emails are expected.
+    const upcoming = async (n, due) => {
+      const lead = await one(
+        `INSERT INTO leads (company, domain, website_url, email, vertical, status) VALUES ($1, $2, $3, $4, 'fashion', 'contacted') RETURNING id`,
+        [`Datestest ${n}`, `datestest${n}.com.au`, `https://datestest${n}.com.au/`, `hi@datestest${n}.com.au`],
+      );
+      const cl = await one(
+        `INSERT INTO campaign_leads (campaign_id, lead_id, email, status, next_step, next_send_at) VALUES ($1, $2, $3, 'in_progress', 2, $4) RETURNING id`,
+        [camp.id, lead.id, `hi@datestest${n}.com.au`, due],
+      );
+      const r = await api('GET', `/api/outreach/people/${cl.id}`);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(r.data.steps.map((s) => s.state), ['passed', 'current', 'upcoming', 'upcoming']);
+      return r.data.steps.slice(2).map((s) => new Date(s.at));
+    };
+    const at10am = (date) => policy.zonedTimeToUtc(...date.split('-').map(Number), 10, 0, tz);
+    const local = (d) => policy.zonedParts(d, tz);
+    const sendingDay = (d) => sending.days.includes(local(d).weekday) && !policy.dayOffReason(local(d), sending);
+
+    // A call due on Thursday 23 January 2031: 3 days on is a Sunday, and the Monday is Australia Day (observed).
+    let est = await upcoming(1, at10am('2031-01-23'));
+    assert.deepEqual(est.map((d) => local(d).dateKey), ['2031-01-28', '2031-02-03']);
+    // Due on Friday 19 December 2031: the next email waits for the end of the Christmas break.
+    est = await upcoming(2, at10am('2031-12-19'));
+    assert.deepEqual(est.map((d) => local(d).dateKey), ['2032-01-06', '2032-01-12']);
+    // A call 10 days overdue: the steps after it can't come before it's done, so not before today.
+    const now = Date.now();
+    est = await upcoming(3, new Date(now - 10 * 86400000));
+    assert.ok(est[0] > now + 2 * 86400000, `the first estimate is ${est[0].toISOString()}`);
+    assert.ok(est[1] - est[0] > 3 * 86400000, 'and the next one waits its days after it');
+    for (const d of est) assert.ok(sendingDay(d), `${local(d).dateKey} is a sending day`);
+  } finally {
+    await api('PUT', '/api/settings', { sending: Object.fromEntries(Object.keys(sending).map((k) => [k, keep[k]])) });
+  }
+});
+
 test('importing an Apollo export fills in leads you already have instead of skipping them', { skip }, async () => {
   await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
   const { insertLead } = await import('../src/scraper/evaluate.js');
