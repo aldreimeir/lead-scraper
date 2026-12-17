@@ -269,7 +269,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
         </div>
       )}
       {allBlocks.length === 0 && (
-        <div style={{ maxWidth: 600, margin: '0 auto', textAlign: 'center', paddingTop: 40, fontFamily: 'sans-serif', fontSize: 13, color: 'rgba(127,127,127,.6)' }}>
+        <div style={{ maxWidth: 600, margin: '0 auto', textAlign: 'center', paddingTop: 40, fontFamily: 'sans-serif', fontSize: 13, color: smallPrintOn(s.bgColor) }}>
           Add blocks to see preview
         </div>
       )}

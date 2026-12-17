@@ -2316,6 +2316,15 @@ describe('the dashboard', async () => {
     assert.deepEqual(files().filter((f) => /#8a8378/i.test(readFileSync(f, 'utf8'))).map((f) => f.pathname.split('/frontend/src/')[1]), []);
   });
 
+  it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
+    // A see-through grey on the cream read at 2:1. It takes the small print's colour, which reads at 4.5:1 on any background.
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const hint = preview.match(/<div style=\{\{([^}]*)\}\}>\s*Add blocks to see preview/);
+    assert.ok(hint, 'the hint is there');
+    assert.match(hint[1], /color: smallPrintOn\(s\.bgColor\)/);
+    assert.doesNotMatch(hint[1], /rgba|opacity/, 'not see-through');
+  });
+
   it('shows a switched-off A/B version in grey and struck through, never faded below 4.5:1', () => {
     // Faded to 70% (its tab) and 60% (its row in Results), a switched-off version's text fell to about 4.2–4.5:1 and 2.7:1 in
     // the light theme, and the sends count in its tab to 3.1:1. Grey text at full strength passes on every surface it sits on.
