@@ -351,9 +351,10 @@ test('Settings warns when the database connection crosses the internet unchecked
 
 test('the leads export is sent in pieces, best leads first, and never held in memory whole', { skip }, async () => {
   const { rows } = await mods.db.query(
-    `INSERT INTO leads (company, domain, email, quality_score, notes)
+    `INSERT INTO leads (company, domain, email, quality_score, notes, created_at)
      SELECT 'Chunktest ' || g, 'chunktest' || g || '.com.au', 'hello@chunktest' || g || '.com.au', g % 97,
-       CASE WHEN g = 1234 THEN '=1+2' END
+       CASE WHEN g = 1234 THEN '=1+2' END,
+       CASE WHEN g = 1234 THEN timestamptz '2026-07-01 09:05:00+10' ELSE now() END
      FROM generate_series(1, 2500) g RETURNING id`,
   );
   try {
@@ -368,6 +369,10 @@ test('the leads export is sent in pieces, best leads first, and never held in me
     const scores = lines.slice(1).map((l) => Number(l.split(',')[scoreAt]));
     assert.ok(scores.every((v, i) => i === 0 || v <= scores[i - 1]), 'best leads first');
     assert.ok(lines.some((l) => l.includes(",'=1+2,")), 'still safe to open in a spreadsheet');
+    // When each lead was added reads as a date and time in Sydney, not milliseconds since 1970.
+    assert.equal(lines[0].split(',').at(-1), 'created_at');
+    assert.equal(lines.find((l) => l.startsWith('Chunktest 1234,')).split(',').at(-1), '2026-07-01 09:05');
+    assert.ok(lines.slice(1).every((l) => /,\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(l)), 'every row has a readable date');
     // Nothing matches: the header alone, so the file still says what its columns are.
     const none = await api('GET', '/api/leads/export.csv?search=no-such-lead-anywhere');
     assert.equal(none.data, `${lines[0]}\n`);

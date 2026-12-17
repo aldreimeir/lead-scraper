@@ -1,5 +1,6 @@
 import { parse } from 'csv-parse/sync';
 import { stringify } from 'csv-stringify/sync';
+import { zonedParts } from '../email/policy.js';
 
 export function parseCsv(buffer) {
   return parse(buffer, {
@@ -23,6 +24,14 @@ export function safeCell(value) {
   return FORMULA_START.test(value) && !PLAIN_NUMBER.test(value) ? `'${value}` : value;
 }
 
-export function stringifyCsv(rows, columns, { header = true } = {}) {
-  return stringify(rows, { header, columns, cast: { string: safeCell } });
+// A date is written as the time in the studio's time zone, like 2026-12-17 07:30, which spreadsheets
+// read as a date. Left to itself, the CSV writer puts milliseconds since 1970 (1797453000000).
+export function dateCell(date, timeZone = 'Australia/Sydney') {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  const t = zonedParts(date, timeZone);
+  return `${t.dateKey} ${String(t.hour).padStart(2, '0')}:${String(t.minute).padStart(2, '0')}`;
+}
+
+export function stringifyCsv(rows, columns, { header = true, timeZone = 'Australia/Sydney' } = {}) {
+  return stringify(rows, { header, columns, cast: { string: safeCell, date: (d) => dateCell(d, timeZone) } });
 }

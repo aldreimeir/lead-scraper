@@ -705,6 +705,19 @@ describe('CSV exports', () => {
     plain.forEach((v, i) => assert.equal(back[risky.length + i], v, v));
     assert.match(csv, /,-3\n/, 'numbers stay numbers');
   });
+
+  it('write dates as a readable time in Sydney, not milliseconds since 1970', async () => {
+    const { stringifyCsv } = await import('../src/utils/csv.js');
+    const rows = [
+      { company: 'Summer', created_at: new Date('2026-12-17T07:30:00+11:00') }, // daylight saving (+11)
+      { company: 'Winter', created_at: new Date('2026-07-01T09:05:00+10:00') }, // standard time (+10)
+      { company: 'Unknown', created_at: null },
+    ];
+    assert.equal(stringifyCsv(rows, ['company', 'created_at']),
+      'company,created_at\nSummer,2026-12-17 07:30\nWinter,2026-07-01 09:05\nUnknown,\n');
+    assert.equal(stringifyCsv(rows.slice(0, 1), ['created_at'], { header: false, timeZone: 'UTC' }), '2026-12-16 20:30\n',
+      'the studio can choose another time zone in Settings');
+  });
 });
 
 describe('the crawler only reaches public websites', () => {

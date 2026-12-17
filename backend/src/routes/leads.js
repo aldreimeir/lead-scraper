@@ -120,6 +120,7 @@ const drainedOrClosed = (res) => new Promise((resolve) => {
 
 r.get('/leads/export.csv', async (req, res) => {
   const { sql, params } = buildFilter(req.query);
+  const timeZone = (await getSettings()).sending.timezone; // dates in the file are in the studio's time
   const client = await pool.connect();
   let open = false;
   try {
@@ -146,7 +147,7 @@ r.get('/leads/export.csv', async (req, res) => {
       }
       if (!rows.length) break;
       // eslint-disable-next-line no-await-in-loop
-      if (!res.write(stringifyCsv(rows, columns, { header: false }))) await drainedOrClosed(res);
+      if (!res.write(stringifyCsv(rows, columns, { header: false, timeZone }))) await drainedOrClosed(res);
     }
     await client.query('CLOSE lead_export');
     await client.query('COMMIT');
