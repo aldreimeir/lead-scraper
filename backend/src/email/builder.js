@@ -41,10 +41,10 @@ function luminance(hex) {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-/** Black or white, whichever reads better on this background colour. */
+/** Black or white, whichever reads better on this background colour (white when it isn't one). */
 export function readableOn(hex) {
   const l = luminance(hex);
-  return l !== null && l > 0.4 ? '#000000' : '#ffffff';
+  return l !== null && (l + 0.05) / 0.05 > 1.05 / (l + 0.05) ? '#000000' : '#ffffff';
 }
 
 const contrast = (a, b) => {

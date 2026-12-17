@@ -108,7 +108,7 @@ function luminance(hex) {
 }
 function readableOn(hex) {
   const l = luminance(hex);
-  return l !== null && l > 0.4 ? '#000000' : '#ffffff';
+  return l !== null && (l + 0.05) / 0.05 > 1.05 / (l + 0.05) ? '#000000' : '#ffffff';
 }
 const contrast = (a, b) => {
   const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);

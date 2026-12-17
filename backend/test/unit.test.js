@@ -318,6 +318,29 @@ describe('the booking link: a plain line above “Best,”, never an HTML button
     assert.ok(html.indexOf('>Book a call</a>') > html.indexOf('A thought.') && html.indexOf('>Book a call</a>') < html.indexOf('>Best,</p>'));
   });
 
+  it('gives the button’s text black or white, whichever reads better on its colour', () => {
+    // A cut-off at 40% brightness put white on mid tones: 3.44:1 on RawLeads' old orange accent, #D86C2D.
+    const lum = (h) => [0, 2, 4].map((i) => parseInt(h.replace('#', '').slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    for (const accent of ['#D86C2D', '#1a1a1a', '#808080', '#2a6df4', '#c0392b', '#6e675d', '#eef1ea', '#ffffff']) {
+      const design = { blocks: [{ type: 'text', content: 'Hi,\n\nA thought.\n\nBest,' }], style: { accentColor: accent } };
+      const built = renderStep({ step: { step_order: 1, subject: 'x', body_text: '', builder: design }, lead, campaign, settings, sender: from });
+      const designed = renderDesignedHtml({ bodyText: 'Hi,\n\nA thought.\n\nBest,', signature: sig, optOut: 'x', booking, branding: { accent } });
+      const inks = {
+        Builder: (built.html.match(new RegExp(`background:${accent};color:(#[0-9a-f]{6})`, 'i')) || [])[1],
+        designed: (designed.match(/color:(#[0-9a-f]{6});text-decoration:none">Book a call/i) || [])[1],
+      };
+      const best = Math.max(ratio('#000000', accent), ratio('#ffffff', accent));
+      for (const [format, ink] of Object.entries(inks)) {
+        assert.ok(ink, `the ${format} button's text on ${accent}`);
+        assert.ok(ratio(ink, accent) >= best - 1e-9, `${format}: ${ink} on ${accent} reads at ${ratio(ink, accent).toFixed(2)}:1, the better one at ${best.toFixed(2)}:1`);
+      }
+    }
+    assert.equal(builderMod.readableOn('#D86C2D'), '#000000', 'black on the old orange: 6.1:1');
+    assert.equal(builderMod.readableOn('#1a1a1a'), '#ffffff', 'white on the Human Studios black, as before');
+  });
+
   it('counts towards the links the inbox checks see, and the signature’s capitals aren’t flagged', () => {
     const codes = (r) => r.issues.map((i) => i.code);
     const identity = { domain: 'humanstudios.co', signature: sig };
@@ -2381,6 +2404,14 @@ describe('the dashboard', async () => {
     // The line above it, the same in both.
     assert.match(foot[0], /borderTop: '1px solid rgba\(127,127,127,\.18\)'/);
     assert.match(server, /border-top:1px solid rgba\(127,127,127,0\.18\)/);
+  });
+
+  it('previews the booking button’s text in the colour it’s sent in', () => {
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const server = readFileSync(new URL('../src/email/builder.js', import.meta.url), 'utf8');
+    const picks = (src) => { const at = src.indexOf('function readableOn(hex) {'); return at < 0 ? null : src.slice(at, src.indexOf('\n}\n', at)); };
+    assert.ok(picks(server), 'the server picks it');
+    assert.equal(picks(preview), picks(server), 'the same way');
   });
 
   it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
