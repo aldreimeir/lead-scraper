@@ -148,6 +148,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     platform: crawl.platform,
     noSolicit: Boolean(crawl.noSolicit),
     keyPerson: crawl.people?.[0] || null,
+    whyNow: crawl.whyNow,
   });
   if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`, { score: scored.score });
 

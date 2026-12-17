@@ -1,6 +1,7 @@
 import { query } from './db.js';
 import { config } from './config.js';
 import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
+import { cleanSeasons, DEFAULT_SEASONS, timingPoints, timingSignal } from './scraper/timing.js';
 
 // The signature before the Human Studios layout. Kept to recognise one nobody changed.
 const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
@@ -85,6 +86,12 @@ export const DEFAULT_SETTINGS = {
     enabled: true,
     start: '01:30',
     end: '07:00',
+  },
+  // When each sector plans its campaigns (src/scraper/timing.js), shown on the Overview as "Good time to
+  // email". It only shows them: nothing starts or sends by itself. Dates are 'MM-DD' in Sydney.
+  seasons: {
+    enabled: true,
+    windows: DEFAULT_SEASONS,
   },
   // The booking page (src/booking/): the times people can book a call, in `timezone`, less whatever is
   // busy on the connected Google Calendar. Every weekday (Monday to Friday) is open up to the end of the
@@ -238,6 +245,7 @@ function enforceRules(s) {
   if (!Array.isArray(s.booking.busy_calendars)) s.booking.busy_calendars = [];
   for (const k of ['start', 'end']) if (!CLOCK_RE.test(String(s.nightly[k]))) s.nightly[k] = DEFAULT_SETTINGS.nightly[k];
   if (s.nightly.start === s.nightly.end) Object.assign(s.nightly, { start: DEFAULT_SETTINGS.nightly.start, end: DEFAULT_SETTINGS.nightly.end });
+  s.seasons = cleanSeasons(s.seasons);
   return s;
 }
 
@@ -329,6 +337,14 @@ function clampPatch(section, patch) {
       .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)).slice(0, 2000);
   }
   if (section === 'booking') cleanBookingPatch(out);
+  if (section === 'seasons') {
+    for (const k of Object.keys(out)) if (!['enabled', 'windows'].includes(k)) delete out[k];
+    if ('enabled' in out) out.enabled = Boolean(out.enabled);
+    if ('windows' in out) {
+      if (!Array.isArray(out.windows)) throw badRequest('Send the seasons as a list.');
+      out.windows = cleanSeasons({ windows: out.windows }, { strict: true }).windows;
+    }
+  }
   if (section === 'nightly') {
     for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.nightly)) delete out[k];
     if ('enabled' in out) out.enabled = Boolean(out.enabled);
@@ -434,7 +450,45 @@ const SETTINGS_MIGRATIONS = [
     id: '2026-12-signature-under-sign-off',
     run: () => moveToSignatureLayout(),
   },
+  {
+    // "Why now" signs count in the score now (src/scraper/timing.js): leads found before get their points too.
+    id: '2026-12-timing-in-score',
+    run: () => addTimingToScores(),
+  },
 ];
+
+/**
+ * Adds the "why now" points to the score of leads found before they counted, with the reasons beside the rest
+ * ("+8 why now: opening a new location"). A lead whose reasons already include them is left alone.
+ */
+export async function addTimingToScores() {
+  const { rows } = await query(
+    `SELECT id, why_now, signals FROM leads
+     WHERE jsonb_typeof(why_now) = 'array' AND jsonb_array_length(why_now) > 0
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(signals) = 'array' THEN signals ELSE '[]'::jsonb END) s
+                       WHERE s LIKE '%why now:%')`,
+  );
+  const ids = [];
+  const adds = [];
+  const extras = [];
+  for (const l of rows) {
+    const pts = timingPoints(l.why_now);
+    if (!pts.length) continue;
+    ids.push(l.id);
+    adds.push(pts.reduce((sum, p) => sum + p.points, 0));
+    extras.push(JSON.stringify(pts.map(timingSignal)));
+  }
+  for (let i = 0; i < ids.length; i += 1000) {
+    // eslint-disable-next-line no-await-in-loop
+    await query(
+      `UPDATE leads l SET quality_score = LEAST(100, COALESCE(l.quality_score, 0) + v.add),
+         signals = (CASE WHEN jsonb_typeof(l.signals) = 'array' THEN l.signals ELSE '[]'::jsonb END) || v.extra
+       FROM unnest($1::int[], $2::int[], $3::jsonb[]) AS v(id, add, extra) WHERE l.id = v.id`,
+      [ids.slice(i, i + 1000), adds.slice(i, i + 1000), extras.slice(i, i + 1000)],
+    );
+  }
+  return ids.length;
+}
 
 const sameLink = (a, b) => {
   const bare = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');

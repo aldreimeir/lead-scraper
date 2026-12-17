@@ -157,6 +157,45 @@ function ReadyCard({ dash }) {
   );
 }
 
+// The Leads page's "Ready to contact" tab, for one sector.
+const readyLink = (k) => `/leads?vertical=${encodeURIComponent(k)}&status=new&has_email=true&not_in_campaign=true`;
+
+/** The sectors in season this week (Settings → Sending → Seasons), with their leads ready to email. It starts nothing. */
+function SeasonsCard({ seasons, vLabel }) {
+  if (!seasons) return null;
+  const next = seasons.upcoming[0];
+  if (!seasons.active.length && !next) return null;
+  return (
+    <Card eyebrow="Seasons" title="Good time to email" actions={<Link to="/settings/sending#seasons" className="kbtn">Edit</Link>}>
+      {seasons.active.length ? (
+        <ul className="space-y-5">
+          {seasons.active.map((w) => (
+            <li key={`${w.label}-${w.from}`}>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-[13.5px] font-semibold text-cream-100">{w.label}</span>
+                <span className="j-date shrink-0">until {fmtDate(w.ends, { time: false })}</span>
+              </div>
+              {w.note && <p className="mt-0.5 text-[12.5px] text-cream-500">{w.note}</p>}
+              <div className="pill-group mt-2.5">
+                {w.sectors.map((k) => (
+                  <Link key={k} to={readyLink(k)} className="pill no-underline" title={`${vLabel(k)}: leads ready to email`}>
+                    {vLabel(k)} <span className="num">{n(seasons.ready[k] || 0)}</span>
+                  </Link>
+                ))}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="text-[12.5px] text-cream-300">No sector is in season this week.</p>}
+      {next && (
+        <p className="hairline mt-4 pt-3 text-[12.5px] leading-relaxed text-cream-500">
+          Next: <span className="text-cream-300">{next.label}</span> from {fmtDate(next.starts, { time: false })} ({next.sectors.map(vLabel).join(', ')})
+        </p>
+      )}
+    </Card>
+  );
+}
+
 export default function Dashboard() {
   const { refreshNav } = useOutletContext() || {};
   const options = useOptions();
@@ -239,6 +278,7 @@ export default function Dashboard() {
 
         <div className="min-w-0 space-y-6">
           <ReadyCard dash={dash} />
+          <SeasonsCard seasons={dash.seasons} vLabel={vLabel} />
           <SendingCard sender={dash.sender} onChange={async () => { await reload({ quiet: true }); refreshNav?.(); }} />
           <ReputationCard rep={dash.reputation} />
           <Card eyebrow="Your leads" title="By sector">

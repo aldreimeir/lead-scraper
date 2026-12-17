@@ -1754,6 +1754,71 @@ describe('signs a brand is due for a refresh ("why now")', () => {
   });
 });
 
+describe('timing: "why now" in the score, and the seasons to email each sector', async () => {
+  const timing = await import('../src/scraper/timing.js');
+  const settingsMod = await import('../src/settings.js');
+  const base = { primaryEmail: { email: 'hello@test.com.au', role: 'general' }, sydney: 'high', vertical: 'fashion', lux: { luxury: [], premium: [], mass: [] } };
+
+  it('gives a change in the business plenty of points and a dated website a few, up to 10 in all', () => {
+    const plain = score.scoreLead(base).score;
+    const opening = score.scoreLead({ ...base, whyNow: [{ key: 'new_location', label: 'Opening a new location' }] });
+    assert.equal(opening.score, plain + 8);
+    assert.ok(opening.signals.includes('+8 why now: opening a new location'));
+    assert.equal(score.scoreLead({ ...base, whyNow: [{ key: 'old_copyright', label: 'Copyright line last updated 2019' }] }).score, plain + 1);
+    // Several signs together stop at 10, strongest first.
+    const many = timing.timingPoints([
+      { key: 'old_copyright', label: 'Copyright line last updated 2019' }, { key: 'anniversary', label: 'Celebrating 25 years' },
+      { key: 'new_location', label: 'Opening a new location' }, { key: 'new_location', label: 'Moving to a new location' },
+    ]);
+    assert.deepEqual(many.map((p) => [p.key, p.points]), [['new_location', 8], ['anniversary', 2]]);
+    assert.equal(score.scoreLead({ ...base, whyNow: [{ key: 'new_location', label: 'x' }, { key: 'new_owner', label: 'y' }] }).score, plain + 10);
+    assert.deepEqual(timing.timingPoints(null), []);
+    assert.deepEqual(timing.timingPoints([{ key: 'made_up', label: 'z' }]), []);
+    // Never above 100.
+    const top = score.scoreLead({ ...base, primaryEmail: { email: 'press@test.com.au', role: 'marketing' }, luxuryHouse: true, priceMedian: 5000,
+      lux: { luxury: ['bespoke', 'atelier', 'couture'], premium: [], mass: [] }, instagram: 'x', keyPerson: { name: 'A B', title: 'Founder' },
+      ratingCount: 99, rating: 4.9, productsCount: 50, description: 'x', priceLevel: 'PRICE_LEVEL_VERY_EXPENSIVE',
+      whyNow: [{ key: 'new_location', label: 'x' }, { key: 'new_owner', label: 'y' }] });
+    assert.equal(top.score, 100);
+  });
+
+  it('knows which seasons are on, by the Sydney date, including ones over the new year', () => {
+    const windows = [
+      { label: 'Mother’s Day', from: '01-15', to: '03-15', sectors: ['fragrance'] },
+      { label: 'Summer', from: '12-01', to: '01-31', sectors: ['hotels'] },
+      { label: 'Christmas', from: '08-01', to: '09-30', sectors: ['luxury'] },
+    ];
+    // 14 Jan 2027 at 11pm UTC is already 15 Jan in Sydney.
+    const jan15 = timing.seasonsAt(windows, new Date('2027-01-14T23:00:00Z'));
+    assert.equal(jan15.today, '2027-01-15');
+    assert.deepEqual(jan15.active.map((w) => [w.label, w.ends, w.days_left]), [['Summer', '2027-01-31', 16], ['Mother’s Day', '2027-03-15', 59]]);
+    assert.deepEqual(jan15.upcoming.map((w) => [w.label, w.starts, w.starts_in]), [['Christmas', '2027-08-01', 198]]);
+    const dec17 = timing.seasonsAt(windows, new Date('2026-12-17T01:00:00Z'));
+    assert.deepEqual(dec17.active.map((w) => w.label), ['Summer']);
+    assert.deepEqual(dec17.upcoming.map((w) => [w.label, w.starts_in]), [['Mother’s Day', 29], ['Christmas', 227]]);
+    // The last day counts; the day after doesn't.
+    assert.deepEqual(timing.seasonsAt(windows, new Date('2027-03-15T02:00:00Z')).active.map((w) => w.label), ['Mother’s Day']);
+    assert.deepEqual(timing.seasonsAt(windows, new Date('2027-03-16T02:00:00Z')).active.map((w) => w.label), []);
+  });
+
+  it('keeps the seasons the owner saves tidy, and says what a season is missing', () => {
+    assert.ok(settingsMod.DEFAULT_SETTINGS.seasons.enabled);
+    assert.ok(settingsMod.DEFAULT_SETTINGS.seasons.windows.length >= 8);
+    for (const w of settingsMod.DEFAULT_SETTINGS.seasons.windows) {
+      assert.ok(validMonthDay(w.from) && validMonthDay(w.to), w.label);
+      assert.ok(w.sectors.length && w.sectors.every((k) => k in VERTICALS), w.label);
+    }
+    const ok = timing.cleanSeasons({ windows: [{ label: ' Show <season> ', from: '02-01', to: '03-31', sectors: ['fashion', 'fashion', 'made_up'], extra: 1 }] }, { strict: true });
+    assert.deepEqual(ok, { enabled: true, windows: [{ label: 'Show season', note: '', from: '02-01', to: '03-31', sectors: ['fashion'] }] });
+    assert.throws(() => timing.cleanSeasons({ windows: [{ label: 'Show', from: '02-30', to: '03-31', sectors: ['fashion'] }] }, { strict: true }), /Season 1 \(Show\) needs a first and a last day/);
+    assert.throws(() => timing.cleanSeasons({ windows: [{ label: 'Show', from: '02-01', to: '03-31', sectors: [] }] }, { strict: true }), /needs at least one sector/);
+    assert.throws(() => timing.cleanSeasons({ windows: [{ label: '', from: '02-01', to: '03-31', sectors: ['art'] }] }, { strict: true }), /Season 1 needs a name/);
+    // What was stored before keeps its good seasons and leaves out the rest; an empty list stays empty.
+    assert.equal(timing.cleanSeasons({ windows: [{ label: 'x' }, { label: 'Art fair', from: '06-01', to: '07-31', sectors: ['art'] }] }).windows.length, 1);
+    assert.deepEqual(timing.cleanSeasons({ enabled: false, windows: [] }), { enabled: false, windows: [] });
+  });
+});
+
 describe('searches carry on after a restart', async () => {
   const lease = await import('../src/jobs/lease.js');
   const { mergeResumedStats } = await import('../src/scraper/pipeline.js');

@@ -10,6 +10,7 @@ import {
 import { IconExternal, IconSearch } from '../components/Icons.jsx';
 import BookingLimitNote from '../components/BookingLimitNote.jsx';
 import { linkifyPlain } from './outreach/parts.jsx';
+import { useOptions } from '../options.js';
 import { fmtDate, n, timeAgo } from '../format.js';
 
 // The email connection lives in Outreach → Settings (RawLeads' layout); /settings/email redirects there.
@@ -42,6 +43,84 @@ function MonthDay({ label, value, onChange }) {
         </Select>
       </div>
     </Field>
+  );
+}
+
+const dayMonth = (md) => {
+  const [m, d] = String(md || '').split('-').map(Number);
+  return m && d ? `${d} ${MONTHS[m - 1]}` : '—';
+};
+
+/**
+ * When each sector plans its campaigns (backend/src/scraper/timing.js): the Overview shows the sectors in season
+ * as "Good time to email". One season is open for editing at a time; the rest read as one line each.
+ */
+function SeasonsSettings({ settings, onSaved }) {
+  const options = useOptions();
+  const { form, set, dirty, save, saving, reset } = useSection(settings, 'seasons', onSaved);
+  const [open, setOpen] = useState(null);
+  const sectors = options?.verticals || [];
+  const sectorLabel = (k) => sectors.find((v) => v.key === k)?.label || k;
+  const windows = form.windows || [];
+  const setWindow = (i, patchObj) => set({ windows: windows.map((w, k) => (k === i ? { ...w, ...patchObj } : w)) });
+  const remove = (i) => { set({ windows: windows.filter((_, k) => k !== i) }); setOpen(null); };
+  const add = () => { set({ windows: [...windows, { label: '', note: '', from: '01-01', to: '01-31', sectors: [] }] }); setOpen(windows.length); };
+  // The Overview's "Edit" opens this tab at the seasons.
+  useEffect(() => { if (window.location.hash === '#seasons') document.getElementById('seasons')?.scrollIntoView(); }, []);
+  return (
+    <Card
+      id="seasons"
+      title="Seasons"
+      subtitle="The weeks to email each sector so a shoot is ready before its campaigns go live. The Overview shows the sectors in season, with their leads ready to email; nothing starts or sends by itself. The dates are a starting point: change them to suit."
+      footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => { reset(); setOpen(null); }} />}
+    >
+      <div className="space-y-5">
+        <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })} label="Show “Good time to email” on the Overview" />
+        {form.enabled && (
+          <div>
+            {windows.map((w, i) => (
+              <div key={i} className="hairline py-3.5 first:border-t-0 first:shadow-none">
+                {open === i ? (
+                  <div className="space-y-4">
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Name"><Input value={w.label} maxLength={60} onChange={(e) => setWindow(i, { label: e.target.value })} /></Field>
+                      <Field label="Note" hint="Optional, shown under the name"><Input value={w.note || ''} maxLength={120} onChange={(e) => setWindow(i, { note: e.target.value })} /></Field>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <MonthDay label="From" value={w.from} onChange={(v) => setWindow(i, { from: v })} />
+                      <MonthDay label="Until (inclusive)" value={w.to} onChange={(v) => setWindow(i, { to: v })} />
+                    </div>
+                    <div>
+                      <div className="flabel">Sectors</div>
+                      <div className="pill-group">
+                        {sectors.map((v) => (
+                          <Chip key={v.key} active={w.sectors.includes(v.key)} onClick={() => setWindow(i, { sectors: w.sectors.includes(v.key) ? w.sectors.filter((k) => k !== v.key) : [...w.sectors, v.key] })}>{v.label}</Chip>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" onClick={() => setOpen(null)}>Done</Button>
+                      <Button size="sm" variant="ghost" onClick={() => remove(i)}>Remove season</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-semibold text-cream-100">{w.label || 'Unnamed season'}</div>
+                      <div className="mt-0.5 text-[12.5px] text-cream-300">{dayMonth(w.from)} to {dayMonth(w.to)}{w.note ? ` · ${w.note}` : ''}</div>
+                      <div className="mt-0.5 text-[12.5px] text-cream-500">{w.sectors.length ? w.sectors.map(sectorLabel).join(', ') : 'No sectors yet'}</div>
+                    </div>
+                    <Button size="sm" onClick={() => setOpen(i)} aria-label={`Edit ${w.label || 'season'}`}>Edit</Button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {!windows.length && <p className="sub">No seasons. Add one to see it on the Overview.</p>}
+            <Button className="mt-3" onClick={add}>Add a season</Button>
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
 
@@ -173,6 +252,8 @@ function SendingSettings({ settings, onSaved }) {
             {form.daily_cap > 60 && <Callout tone="warn" title="That’s a lot of cold email from one mailbox">Above roughly 50 a day, spam complaints and Promotions placement rise quickly. Grow volume with more great leads, not a higher cap.</Callout>}
           </div>
         </Card>
+
+        <SeasonsSettings settings={settings} onSaved={onSaved} />
       </div>
       <div className="min-w-0 space-y-6">
         <Card title="Right now">

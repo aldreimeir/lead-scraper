@@ -1911,6 +1911,60 @@ test('Find: the newer sectors, venues and “Only brands due for a refresh”', 
   await mods.db.query('DELETE FROM leads WHERE id = $1', [id]);
 });
 
+test('timing: older leads get their “why now” points once, and the Overview shows the sectors in season', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const { migrateSettings, getState, setState, DEFAULT_SETTINGS } = mods.settings;
+  const base = { vertical: 'fragrance', lead_type: 'indie_brand', source: 'overture', signals: ['+20 has a published email'] };
+  const due = await insertLead(mods.db, {
+    ...base, company: 'Timing Test Due', domain: 'timingtestdue.com.au', website_url: 'https://timingtestdue.com.au/', email: 'hello@timingtestdue.com.au',
+    quality_score: 60, why_now: [{ key: 'old_copyright', label: 'Copyright line last updated 2019' }, { key: 'new_location', label: 'Opening a new location' }],
+  });
+  const plain = await insertLead(mods.db, {
+    ...base, company: 'Timing Test Plain', domain: 'timingtestplain.com.au', website_url: 'https://timingtestplain.com.au/', email: 'hello@timingtestplain.com.au',
+    quality_score: 55, why_now: [],
+  });
+  const lead = async (id) => (await api('GET', `/api/leads/${id}`)).data.lead;
+  const again = async () => {
+    await setState('settings_migrations', (await getState('settings_migrations', [])).filter((m) => m !== '2026-12-timing-in-score'));
+    await migrateSettings();
+  };
+  try {
+    // Found before timing counted in the score: the points and their reasons are added, once.
+    await again();
+    let l = await lead(due);
+    assert.equal(l.quality_score, 69);
+    assert.deepEqual(l.signals, ['+20 has a published email', '+8 why now: opening a new location', '+1 why now: copyright line last updated 2019']);
+    await again();
+    assert.equal((await lead(due)).quality_score, 69, 'never counted twice');
+    assert.equal((await lead(plain)).quality_score, 55, 'no sign, no change');
+
+    // The seasons: checked when saved, then shown on the Overview with the leads ready to email in each sector.
+    let r = await api('PUT', '/api/settings', { seasons: { windows: [{ label: 'Show', from: '02-30', to: '03-31', sectors: ['fashion'] }] } });
+    assert.deepEqual([r.status, r.data.message], [400, 'Season 1 (Show) needs a first and a last day.']);
+    r = await api('PUT', '/api/settings', { seasons: { windows: 'all year' } });
+    assert.equal(r.status, 400);
+    const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney', month: '2-digit', day: '2-digit' })
+      .format(new Date(Date.now() + 86400000)).replace('/', '-');
+    r = await api('PUT', '/api/settings', { seasons: { windows: [
+      { label: 'All year', note: 'For the test', from: '01-01', to: '12-31', sectors: ['fragrance', 'made_up'] },
+      { label: 'Tomorrow', from: tomorrow, to: tomorrow, sectors: ['art'] },
+    ] } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.settings.seasons.windows[0].sectors, ['fragrance']);
+    let dash = (await api('GET', '/api/dashboard')).data;
+    assert.deepEqual(dash.seasons.active.map((w) => [w.label, w.note, w.sectors]), [['All year', 'For the test', ['fragrance']]]);
+    assert.deepEqual(dash.seasons.upcoming.map((w) => [w.label, w.starts_in]), [['Tomorrow', 1]]);
+    assert.ok(dash.seasons.ready.fragrance >= 2, JSON.stringify(dash.seasons.ready));
+    await api('PUT', '/api/settings', { seasons: { enabled: false } });
+    dash = (await api('GET', '/api/dashboard')).data;
+    assert.equal(dash.seasons, null);
+  } finally {
+    await api('PUT', '/api/settings', { seasons: { enabled: true, windows: DEFAULT_SETTINGS.seasons.windows } });
+    await mods.db.query('DELETE FROM leads WHERE id = ANY($1)', [[due, plain]]);
+  }
+});
+
 test('the leads list filters by the kind of email', { skip }, async () => {
   await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
   const { insertLead } = await import('../src/scraper/evaluate.js');

@@ -15,6 +15,7 @@ import { getMailbox } from '../email/mailbox.js';
 import { reputationAlert, reputationSummary } from '../email/reputation.js';
 import { postmasterConnection } from '../email/postmaster.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
+import { seasonsAt } from '../scraper/timing.js';
 
 const r = Router();
 r.param('id', idParam);
@@ -120,7 +121,7 @@ r.get('/nav', async (_req, res) => {
 r.get('/dashboard', async (_req, res) => {
   const settings = await getSettings();
   const tz = settings.sending.timezone || 'Australia/Sydney';
-  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, mailbox, reputation, postmaster] = await Promise.all([
+  const [leadTotals, byVertical, byType, outreach, jobs, jobCounts, campaigns, campaignCounts, recentReplies, daily, sender, mailbox, reputation, postmaster, readyBySector] = await Promise.all([
     one(`SELECT COUNT(*)::int AS total,
            COUNT(*) FILTER (WHERE email IS NOT NULL)::int AS with_email,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::int AS new_7d,
@@ -189,6 +190,11 @@ r.get('/dashboard', async (_req, res) => {
     getMailbox(),
     reputationSummary(settings),
     postmasterConnection(),
+    // Leads ready to email in each sector, for the seasons card ("Good time to email").
+    query(`SELECT vertical, COUNT(*)::int AS n FROM leads
+           WHERE status = 'new' AND email IS NOT NULL AND NOT no_solicit
+             AND NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id)
+           GROUP BY vertical`),
   ]);
   const rate = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
   const series = (key) => daily.rows.map((d) => d[key]);
@@ -207,6 +213,10 @@ r.get('/dashboard', async (_req, res) => {
     recentReplies: recentReplies.rows,
     sender,
     reputation: { ...reputation, postmasterConnected: postmaster.connected },
+    // The sectors in season this week (Settings → Sending → Seasons), with how many of their leads are ready.
+    seasons: settings.seasons.enabled
+      ? { ...seasonsAt(settings.seasons.windows, new Date(), tz), ready: Object.fromEntries(readyBySector.rows.map((x) => [x.vertical || '', x.n])) }
+      : null,
     // hello@'s mailbox, however it's connected (app password or Google sign-in).
     gmail: {
       connected: Boolean(mailbox.kind) && mailbox.connected, kind: mailbox.kind, email: mailbox.email, status: mailbox.status,

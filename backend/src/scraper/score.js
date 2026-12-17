@@ -2,6 +2,7 @@ import { VERTICALS, LUXURY_TERMS, PREMIUM_TERMS, MASS_TERMS } from './taxonomy.j
 import { rootDomain, mainLabel } from './filters.js';
 import { FIRST_NAMES } from './names.js';
 import { personForEmail } from './crawl/people.js';
+import { timingPoints, timingSignal } from './timing.js';
 
 // ---------------------------------------------------------------------------
 // Email roles, ranked for a creative/content + branding/marketing pitch
@@ -220,6 +221,12 @@ export function scoreLead(l) {
   if (l.productsCount >= 20) add(2, `${l.productsCount} products`);
   if (l.description) add(2, null);
   if (l.platform === 'salesforce_commerce') add(3, 'enterprise e-commerce');
+
+  // Timing (10): signs on the brand's own site that now is when it needs new work (timing.js).
+  for (const p of timingPoints(l.whyNow)) {
+    score += p.points;
+    signals.push(timingSignal(p));
+  }
 
   if (l.noSolicit) add(-30, 'site asks for no unsolicited email');
 
