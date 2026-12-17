@@ -2448,6 +2448,38 @@ describe('the dashboard', async () => {
     }
   });
 
+  it('shows a button’s real colours in the Builder’s colour boxes when it has none of its own', () => {
+    // Emptied, the boxes showed RawLeads' old orange and a dark navy, while the button was drawn in the accent with white text.
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const server = readFileSync(new URL('../src/email/builder.js', import.meta.url), 'utf8');
+    // The email draws a button with no colours of its own in the accent, with white text.
+    assert.match(server, /bgColor: colour\(b\.bgColor, ''\),\s*textColor: colour\(b\.textColor, '#ffffff'\),/);
+    assert.match(server, /background:\$\{b\.bgColor \|\| s\.accentColor\};color:\$\{b\.textColor \|\| '#fff'\}/);
+    // The preview and the editor's boxes take a button's colours from one place.
+    const fn = preview.match(/\nfunction buttonColours\(b, accent\) \{([\s\S]*?)\n\}\n/);
+    assert.ok(fn, 'one place says what a button is drawn in');
+    const buttonColours = new Function('b', 'accent', fn[1]);
+    assert.deepEqual(buttonColours({}, '#1a1a1a'), { bg: '#1a1a1a', text: '#ffffff' }, 'the accent, with white text');
+    assert.deepEqual(buttonColours({ bgColor: '', textColor: '' }, '#d86c2d'), { bg: '#d86c2d', text: '#ffffff' }, 'emptied boxes too');
+    assert.deepEqual(buttonColours({ bgColor: '#eef1ea', textColor: '#000000' }, '#1a1a1a'), { bg: '#eef1ea', text: '#000000' }, 'or its own');
+    const draw = preview.indexOf("if (b.type === 'button') {");
+    assert.ok(draw >= 0, 'the preview draws buttons');
+    assert.match(preview.slice(draw, draw + 700), /const c = buttonColours\(b, s\.accentColor\);[\s\S]*background: c\.bg, color: c\.text,/, 'the preview draws it so');
+    const at = preview.indexOf('export function BlockEditor(');
+    assert.ok(at >= 0, 'the Builder has its block editor');
+    const editor = preview.slice(at, preview.indexOf('\n}\n', at));
+    assert.match(editor, /^export function BlockEditor\(\{ block, onChange, accent = DFLT_STYLE\.accentColor \}\)/, 'it’s told the accent');
+    assert.match(editor, /<ColorInput label="Background" value=\{buttonColours\(block, accent\)\.bg\}/, 'the boxes show it');
+    assert.match(editor, /<ColorInput label="Text color" value=\{buttonColours\(block, accent\)\.text\}/);
+    assert.doesNotMatch(editor, /#D86C2D|#0b0f1a/i, 'not the old orange and navy');
+    // Both places that edit blocks hand it the email's accent.
+    for (const f of ['OutreachSend.jsx', 'OutreachTemplates.jsx']) {
+      const uses = readFileSync(new URL(`pages/outreach/${f}`, DASH), 'utf8').match(/<BlockEditor\b[\s\S]*?\/>/g) || [];
+      assert.ok(uses.length, `${f} edits blocks`);
+      for (const use of uses) assert.match(use, /accent=\{style\.accentColor\}/, `${f}: ${use}`);
+    }
+  });
+
   it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
     // A see-through grey on the cream read at 2:1. It takes the small print's colour, which reads at 4.5:1 on any background.
     const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');

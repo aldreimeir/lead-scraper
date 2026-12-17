@@ -129,6 +129,10 @@ function greyBox(hex) {
   if (!rgb.every(Number.isFinite)) return hex;
   return `#${rgb.map((v) => Math.round(127 * 0.08 + v * 0.92).toString(16).padStart(2, '0')).join('')}`;
 }
+// A button's colours, or what it's drawn in when it has none of its own: the accent, with white text, as the email sends it.
+function buttonColours(b, accent) {
+  return { bg: b.bgColor || accent, text: b.textColor || '#ffffff' };
+}
 
 // ── LiveEmailPreview ──────────────────────────────────────────────
 // React-rendered email preview with click-to-select and inline text editing
@@ -179,11 +183,12 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
       );
     }
     if (b.type === 'button') {
+      const c = buttonColours(b, s.accentColor);
       return wrap(
         <div style={{ textAlign: al, margin: '8px 0 20px' }}>
           <span contentEditable={isActive} suppressContentEditableWarning
             onBlur={(e) => { if (isActive) onUpdateBlock({ ...b, content: e.currentTarget.textContent }); }}
-            style={{ display: 'inline-block', background: b.bgColor || s.accentColor, color: b.textColor || '#fff',
+            style={{ display: 'inline-block', background: c.bg, color: c.text,
               fontFamily: s.font, fontSize: 14, fontWeight: 600,
               padding: `${b.paddingY || 14}px ${b.paddingX || 24}px`,
               borderRadius: `${b.radius != null ? b.radius : 10}px`,
@@ -328,7 +333,7 @@ export function AlignBtns({ value, onChange }) {
 }
 
 // ── BlockEditor ───────────────────────────────────────────────────
-export function BlockEditor({ block, onChange }) {
+export function BlockEditor({ block, onChange, accent = DFLT_STYLE.accentColor }) {
   const upd = (p) => onChange({ ...block, ...p });
   const panelStyle = { padding: '14px 16px', background: 'rgba(var(--accent-rgb),.04)', borderTop: '1px solid var(--border-teal)' };
   const lbl = (t) => <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--teal)', letterSpacing: '.1em', marginBottom: 10 }}>EDITING: {t}</div>;
@@ -368,8 +373,8 @@ export function BlockEditor({ block, onChange }) {
         <div>{fieldLbl('Link (https://…)')}<input aria-label="Link" value={block.url || ''} onChange={(e) => upd({ url: e.target.value })} style={{ width: '100%' }} /></div>
       </div>
       <div style={{ ...grid2, marginBottom: 10 }}>
-        <ColorInput label="Background" value={block.bgColor || '#D86C2D'} onChange={(v) => upd({ bgColor: v })} />
-        <ColorInput label="Text color" value={block.textColor || '#0b0f1a'} onChange={(v) => upd({ textColor: v })} />
+        <ColorInput label="Background" value={buttonColours(block, accent).bg} onChange={(v) => upd({ bgColor: v })} />
+        <ColorInput label="Text color" value={buttonColours(block, accent).text} onChange={(v) => upd({ textColor: v })} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(64px, 1fr))', gap: 8, marginBottom: 10 }}>
         <div>{fieldLbl('Radius (px)')}<input aria-label="Radius (px)" type="number" value={block.radius != null ? block.radius : 10} onChange={(e) => upd({ radius: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%' }} /></div>

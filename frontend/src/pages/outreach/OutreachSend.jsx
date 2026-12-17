@@ -417,7 +417,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
               {editId && blocks.find((b) => b.id === editId) && (
                 <div className="glass" style={{ padding: 14 }}>
                   <div style={{ ...panelLabel, marginBottom: 10 }}>EDIT BLOCK</div>
-                  <BlockEditor block={blocks.find((b) => b.id === editId)} onChange={(p) => updBlock(editId, p)} />
+                  <BlockEditor block={blocks.find((b) => b.id === editId)} onChange={(p) => updBlock(editId, p)} accent={style.accentColor} />
                 </div>
               )}
 

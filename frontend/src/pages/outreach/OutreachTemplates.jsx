@@ -204,7 +204,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                       <button type="button" aria-label="Delete block" onClick={(e) => { e.stopPropagation(); deleteBlock(idx); }}
                         style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--err-ink)', fontSize: 16, padding: '0 3px' }}>×</button>
                     </div>
-                    {editingIdx === idx && <BlockEditor block={block} onChange={updateBlock} />}
+                    {editingIdx === idx && <BlockEditor block={block} onChange={updateBlock} accent={style.accentColor} />}
                   </div>
                 );
                 if (!useCard) return blocks.map((b, i) => renderRow(b, i));
