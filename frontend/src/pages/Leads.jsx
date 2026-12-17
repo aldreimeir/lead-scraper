@@ -92,8 +92,9 @@ function ImportResult({ r }) {
         : <p className="text-cream-100">Nothing new: {r.unchanged ? `${r.unchanged === r.total ? 'every row matches' : `${plural(r.unchanged, 'row')} match`} a lead you already have, with the same details.` : 'no row could be added.'}</p>}
       {r.unverified > 0 && (
         <p className="sub">
-          {plural(r.unverified, 'address', 'addresses')} {r.unverified === 1 ? 'isn’t' : 'aren’t'} verified{r.source ? ` in ${r.source}` : ''}. {r.unverified === 1 ? 'It’s' : 'They’re'} saved
+          {plural(r.unverified, 'address', 'addresses')} {r.unverified === 1 ? 'isn’t' : 'aren’t'} marked verified in {r.source || 'the file'}. {r.unverified === 1 ? 'It’s' : 'They’re'} saved
           on the lead but only emailed if you pick {r.unverified === 1 ? 'it' : 'one'} in the lead’s panel, because guessed addresses bounce.
+          {!r.source && ' For addresses you’ve checked yourself, add an email_status column saying verified and import the file again.'}
         </p>
       )}
       {Object.keys(r.skipped || {}).length > 0 && <p className="sub">Rows skipped: {list(r.skipped)}.</p>}
@@ -129,6 +130,10 @@ function ImportModal({ open, onClose, onDone }) {
             Apollo exports work as they are: names, job titles, verified emails, phone numbers, LinkedIn and industry each go in the right place.
             Other files are matched by column name: <span className="kbd">company</span> <span className="kbd">email</span> <span className="kbd">website</span>{' '}
             <span className="kbd">first_name</span> <span className="kbd">suburb</span> <span className="kbd">vertical</span> <span className="kbd">instagram</span> <span className="kbd">notes</span>.
+          </p>
+          <p className="sub mb-3">
+            Only addresses the file marks verified are emailed: in your own sheets, add an <span className="kbd">email_status</span> column
+            saying <span className="kbd">verified</span> next to the ones you’ve checked. The rest are saved on the lead, to pick by hand.
           </p>
           <p className="sub mb-4">
             A row for a business you already have adds its new contacts and details to that lead. A lead that hasn’t been emailed yet switches from

@@ -2008,20 +2008,22 @@ describe('importing leads: Apollo exports and other CSVs', () => {
     assert.equal(own.suburb, 'Surry Hills');
     assert.equal(own.vertical, 'beauty', 'a sector by its name, any case');
     assert.equal(own.notes, 'From the fair');
-    assert.deepEqual(own.emails, [{ email: 'hello@ateliertest.com.au', primary: true, verdict: 'ok' }], 'no status column: taken as checked');
+    assert.deepEqual(own.emails, [{ email: 'hello@ateliertest.com.au', primary: true, verdict: 'unverified' }], 'no status column: nothing marked verified');
     assert.equal(leadImport.readRow({ name: 'Studio Test', email: 'hi@studiotest.com.au' }).company, 'Studio Test');
     const both = leadImport.readRow({ name: 'Mia Chen', company: 'Studio Test', email: 'mia@studiotest.com.au' });
     assert.equal(both.company, 'Studio Test');
     assert.equal(both.name, 'Mia Chen');
   });
 
-  it('emails only addresses the file vouches for', () => {
+  it('emails only addresses the file marks verified', () => {
     const v = (s, o) => leadImport.emailVerdict(s, o);
-    for (const s of ['Verified', 'valid', 'Deliverable', 'Likely to engage']) assert.equal(v(s, { hasStatusColumn: true }), 'ok', s);
-    for (const s of ['Unverified', 'Guessed', 'Unavailable', 'Catch-all', '']) assert.equal(v(s, { hasStatusColumn: true }), 'unverified', s || '(blank)');
-    for (const s of ['Bounced', 'Invalid', 'Undeliverable', 'Unsubscribed']) assert.equal(v(s, { hasStatusColumn: true }), 'bad', s);
-    assert.equal(v('Verified', { hasStatusColumn: true, bounced: true }), 'bad', 'Apollo’s "Email Bounced" wins');
-    assert.equal(v(''), 'ok', 'a file with no status column');
+    for (const s of ['Verified', 'valid', 'Deliverable']) assert.equal(v(s), 'ok', s);
+    // Apollo's "likely to engage" is a guess about the person, not a check of the address.
+    for (const s of ['Unverified', 'Guessed', 'Unavailable', 'Catch-all', 'Likely to engage', '']) assert.equal(v(s), 'unverified', s || '(blank)');
+    for (const s of ['Bounced', 'Invalid', 'Undeliverable', 'Unsubscribed']) assert.equal(v(s), 'bad', s);
+    assert.equal(v('Verified', { bounced: true }), 'bad', 'Apollo’s "Email Bounced" wins');
+    assert.equal(v(''), 'unverified', 'a file with no status column marks nothing verified');
+    assert.equal(v(undefined), 'unverified');
   });
 
   it('keeps leads meetable in Sydney, going by the row’s own location columns', () => {

@@ -40,7 +40,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `enqueueJob`'s options, never copied from another search's row.
   CSV imports go through `src/lead-import.js`: it recognises Apollo exports by their columns, and a row for a business
   that's already a lead merges into it (new people and blank fields only; never notes, personal lines or statuses). Only
-  addresses the file marks verified become a lead's main email, and only on a lead that hasn't been emailed.
+  addresses the file marks verified (a status column saying verified, valid or deliverable; a file without one marks
+  none) become a lead's main email, and only on a lead that hasn't been emailed.
   The people at each lead are in the `contacts` table (`src/enrich/contacts.js`): name, title, LinkedIn URL, email, the
   verifier's answer, and where each came from. Three sources only: the brand's own website (a search saves everyone
   `people.js` names, with the LinkedIn links on its own pages), CSV imports (`saveImportedPerson`), and Hunter when it's

@@ -2695,15 +2695,38 @@ test('importing an Apollo export fills in leads you already have instead of skip
     assert.deepEqual((await lead(hello)).emails, h.emails);
     assert.equal((await peopleOf(hello)).length, 1, 'nobody is saved twice');
 
-    // A file with the app's own columns merges the same way: the new address is saved on the lead it belongs to.
+    // A file with the app's own columns merges the same way: the new address is saved on the lead it belongs to. With
+    // no status column, it isn't marked verified.
     const own = await upload('company,email,website,notes\nImptest Hello,press@imptest-hello.com.au,imptest-hello.com.au,From a list\n');
     assert.equal(own.data.source, null);
     assert.equal(own.data.updated, 1);
     assert.equal(own.data.added, 0);
+    assert.equal(own.data.unverified, 1, 'a file with no status column marks nothing verified');
     const h2 = await lead(hello);
     assert.equal(h2.email, 'ava@imptest-hello.com.au', 'a named person isn’t swapped for press@');
     assert.equal(h2.notes, 'Met at the fair', 'notes are never overwritten');
-    assert.deepEqual(h2.emails.at(-1), { email: 'press@imptest-hello.com.au', role: 'marketing', source: 'import', verified: true });
+    assert.deepEqual(h2.emails.at(-1), { email: 'press@imptest-hello.com.au', role: 'marketing', source: 'import', verified: false });
+
+    // A new business from a plain list: saved, but not emailed, until the address is marked verified or picked by hand.
+    const plain = await upload('company,email,website\nImptest Plain,mia@imptest-plain.com.au,imptest-plain.com.au\n');
+    assert.equal(plain.data.added, 1, JSON.stringify(plain.data));
+    assert.equal(plain.data.unverified, 1);
+    const p = await byDomain('imptest-plain.com.au');
+    made.push(p.id);
+    assert.equal(p.email, null, 'an address the file doesn’t mark verified is never the one outreach goes to');
+    assert.deepEqual(p.emails.map((e) => [e.email, e.verified]), [['mia@imptest-plain.com.au', false]]);
+    // Apollo's "likely to engage" isn't a check either.
+    const likely = await upload(csv(header, [person('Nia', 'Ford', 'Founder', 'Imptest Likely', 'nia@imptest-likely.com.au', 'Likely to engage', 'http://www.imptest-likely.com.au')]));
+    assert.equal(likely.data.unverified, 1, JSON.stringify(likely.data));
+    const lk = await byDomain('imptest-likely.com.au');
+    made.push(lk.id);
+    assert.equal(lk.email, null);
+    // The same list with a status column saying it's verified: now it's the address outreach goes to.
+    const marked = await upload('company,email,website,Email Status\nImptest Plain,mia@imptest-plain.com.au,imptest-plain.com.au,verified\n');
+    assert.equal(marked.data.unverified, 0, JSON.stringify(marked.data));
+    const p2 = await lead(p.id);
+    assert.equal(p2.email, 'mia@imptest-plain.com.au');
+    assert.deepEqual(p2.emails.map((e) => [e.email, e.verified]), [['mia@imptest-plain.com.au', true]]);
 
     // No file: a clear message.
     const empty = await api('POST', '/api/leads/import', null);

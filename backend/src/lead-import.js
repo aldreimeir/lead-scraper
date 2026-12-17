@@ -83,15 +83,16 @@ export function detectSource(headers) {
 
 /**
  * What a tool's email status means here: 'ok' to email, 'unverified' to keep on the lead without emailing it
- * (guessed addresses bounce, and bounces pause sending), 'bad' to leave out. A file with no status column is
- * taken as checked by whoever made it, as before.
+ * (guessed addresses bounce, and bounces pause sending), 'bad' to leave out. Only an address the file marks
+ * verified is 'ok': a file with no status column marks none, and Apollo's "likely to engage" is a guess about the
+ * person, not a check of the address.
  */
-export function emailVerdict(status, { hasStatusColumn = false, bounced = false } = {}) {
+export function emailVerdict(status, { bounced = false } = {}) {
   if (bounced) return 'bad';
   const s = lc(status);
-  if (!s) return hasStatusColumn ? 'unverified' : 'ok';
+  if (!s) return 'unverified';
   if (/bounc|invalid|undeliverable|do not (email|contact)|unsubscri|spam ?trap/.test(s)) return 'bad';
-  if (/^(verified|valid|deliverable|safe|ok|good|likely to engage)$/.test(s)) return 'ok';
+  if (/^(verified|valid|deliverable|safe|ok|good)$/.test(s)) return 'ok';
   return 'unverified';
 }
 
@@ -108,7 +109,7 @@ export function locationVerdict(c) {
 }
 
 /** One CSV row as the fields the import uses. */
-export function readRow(raw, headers = new Set(Object.keys(raw || {}).map(norm))) {
+export function readRow(raw) {
   const row = {};
   for (const [k, v] of Object.entries(raw || {})) {
     const key = norm(k);
@@ -130,13 +131,12 @@ export function readRow(raw, headers = new Set(Object.keys(raw || {}).map(norm))
   const companyLinkedin = linkedins.find((u) => /linkedin\.com\/(company|school|showcase)\//i.test(u)) || null;
 
   const email = cleanEmail(get('email'));
-  const hasStatusColumn = ALIASES.email_status.some((k) => headers.has(k));
   const emails = [];
-  if (email) emails.push({ email, primary: true, verdict: emailVerdict(get('email_status'), { hasStatusColumn, bounced: isTrue(get('email_bounced')) }) });
+  if (email) emails.push({ email, primary: true, verdict: emailVerdict(get('email_status'), { bounced: isTrue(get('email_bounced')) }) });
   for (const [col, statusCol] of EXTRA_EMAILS) {
     const extra = cleanEmail(row[col]);
     if (extra && !emails.some((e) => e.email === extra)) {
-      emails.push({ email: extra, verdict: emailVerdict(statusCol ? row[statusCol] : '', { hasStatusColumn: Boolean(statusCol && headers.has(statusCol)) }) });
+      emails.push({ email: extra, verdict: emailVerdict(statusCol ? row[statusCol] : '') });
     }
   }
 
@@ -338,7 +338,7 @@ export async function importLeads(rows, { limit = 5000 } = {}) {
 
   if (rows.length > limit) out.skipped[`over the ${limit.toLocaleString('en-AU')}-row limit`] = rows.length - limit;
   for (const raw of rows.slice(0, limit)) {
-    const c = readRow(raw, headers);
+    const c = readRow(raw);
     const away = locationVerdict(c);
     if (away) { count('skipped', away); continue; }
 

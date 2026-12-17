@@ -131,10 +131,12 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   company email domain, .com and .com.au alike) adds its new people and details to that lead instead of
   being skipped; notes, personal lines, statuses and details already there are never overwritten. A lead
   that hasn't been emailed yet moves from a general inbox (hello@, info@) to the named person; one that has
-  keeps its address. Only addresses the file marks verified are emailed: the rest are saved on the lead, to
-  pick by hand. Addresses that bounced, opted out or are no-reply are left out, rows outside Sydney are
-  skipped, and importing the same file again changes nothing. The dialog then lists what happened. Each row's
-  person also goes on the lead's **People** list, with the file's own verdict on their address.
+  keeps its address. Only addresses the file marks verified are emailed (an `email_status` column saying
+  verified, valid or deliverable; a file without one marks none, and Apollo's "likely to engage" isn't a
+  check): the rest are saved on the lead, to pick by hand. Addresses that bounced, opted out or are no-reply
+  are left out, rows outside Sydney are skipped, and importing the same file again changes nothing. The dialog
+  then lists what happened. Each row's person also goes on the lead's **People** list, with the file's own
+  verdict on their address.
 - **The people at each lead.** Each lead's panel has a **People** list: name, job title, LinkedIn page and work
   email, each with where it came from. It fills from three places only: the brand's own website (every search
   keeps everyone the site names, with the LinkedIn links on its own pages), CSV imports (Apollo's columns), and
