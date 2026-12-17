@@ -121,6 +121,14 @@ function smallPrintOn(bg) {
   const list = contrast('#ffffff', bg) > contrast('#000000', bg) ? SMALL_PRINT.dark : SMALL_PRINT.light;
   return list.find((c) => contrast(c, bg) >= 4.5) || list[list.length - 1];
 }
+// The faint box behind a preview placeholder: 8% grey over the colour behind it.
+function greyBox(hex) {
+  let h = String(hex || '').trim().replace(/^#/, '');
+  if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
+  const rgb = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16));
+  if (!rgb.every(Number.isFinite)) return hex;
+  return `#${rgb.map((v) => Math.round(127 * 0.08 + v * 0.92).toString(16).padStart(2, '0')).join('')}`;
+}
 
 // ── LiveEmailPreview ──────────────────────────────────────────────
 // React-rendered email preview with click-to-select and inline text editing
@@ -184,9 +192,11 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
     }
     if (b.type === 'image') {
       if (!b.src) {
+        // In a grey that reads on its box, over the card, or over the email's background above or below it.
+        const behind = useCard && (!b.zone || b.zone === 'inside') ? s.cardColor : s.bgColor;
         return wrap(
           <div style={{ textAlign: 'center', padding: '18px 0', background: 'rgba(127,127,127,.08)',
-            borderRadius: 4, fontSize: 12, color: 'rgba(127,127,127,.7)' }}>No image set</div>,
+            borderRadius: 4, fontSize: 12, color: smallPrintOn(greyBox(behind)) }}>No image set</div>,
         );
       }
       return wrap(

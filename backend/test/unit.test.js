@@ -2414,6 +2414,23 @@ describe('the dashboard', async () => {
     assert.equal(picks(preview), picks(server), 'the same way');
   });
 
+  it('shows the Builder preview’s “No image set” placeholder readably on its faint box', () => {
+    // A see-through grey on a faint grey box: about 2.3:1 on a white card.
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const box = preview.match(/style: \{([^}]*)\} \}, 'No image set'|<div style=\{\{([^}]*)\}\}>No image set<\/div>/);
+    assert.ok(box, 'the placeholder is there');
+    const style = box[1] || box[2];
+    assert.match(style, /color: smallPrintOn\(greyBox\(/, 'the small print’s grey, picked for the box');
+    assert.doesNotMatch(style, /color: 'rgba/, 'not see-through');
+    // The box is 8% grey over the card or the background; the grey picked for it reads at 4.5:1 or more.
+    const hex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+    for (const ground of ['#ffffff', '#f5f2ec', '#eef1ea', '#111827', '#0b0f1a', '#000000', '#808080']) {
+      const boxColour = over([127, 127, 127], 0.08, rgb(ground));
+      const ink = builderMod.smallPrintOn(hex(boxColour));
+      assert.ok(ratio(rgb(ink), boxColour) >= 4.5, `${ink} on ${hex(boxColour)}: ${ratio(rgb(ink), boxColour).toFixed(2)}:1`);
+    }
+  });
+
   it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
     // A see-through grey on the cream read at 2:1. It takes the small print's colour, which reads at 4.5:1 on any background.
     const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
