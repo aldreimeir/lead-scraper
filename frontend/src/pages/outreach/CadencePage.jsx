@@ -141,12 +141,15 @@ function VersionTabs({ step, labels, selected, onSelect, onAdd, readOnly }) {
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       {step.variants.map((v, vi) => {
         const on = vi === selected;
+        // A switched-off version is struck through, and grey unless it's the one open. Grey text at full strength reads at
+        // 6:1 or more; fading the tab instead took it below 4.5:1 on the light theme.
+        const grey = !v.active && !on;
         return (
           <button key={v.key} type="button" className={`pill${on ? ' active' : ''}`} onClick={() => onSelect(vi)} aria-pressed={on}
             title={v.active ? `Version ${labels[vi]}: ${v.sent} sent` : `Version ${labels[vi]} is switched off`}
-            style={{ textDecoration: v.active ? 'none' : 'line-through', opacity: v.active ? 1 : 0.7 }}>
+            style={{ textDecoration: v.active ? 'none' : 'line-through', color: grey ? 'var(--muted)' : undefined }}>
             {labels[vi]}
-            {v.sent > 0 && <span className="pill-count">{v.sent}</span>}
+            {v.sent > 0 && <span className="pill-count" style={grey ? { opacity: 1 } : undefined}>{v.sent}</span>}
           </button>
         );
       })}
@@ -703,14 +706,14 @@ function PeopleTab({ cadence, onChanged }) {
 // ---------------------------------------------------------------------------
 // Results: replies per step and per A/B version
 // ---------------------------------------------------------------------------
-function RateBar({ value, max }) {
+function RateBar({ value, max, ink = 'var(--text)' }) {
   const w = max > 0 && value != null ? Math.max(value > 0 ? 3 : 0, Math.round((value / max) * 100)) : 0;
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 140 }}>
       <span style={{ flex: 1, height: 6, background: 'var(--border)', position: 'relative', minWidth: 70 }} aria-hidden="true">
-        <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${w}%`, background: 'var(--text)' }} />
+        <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${w}%`, background: ink }} />
       </span>
-      <span style={{ width: 44, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{pct(value)}</span>
+      <span style={{ width: 44, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: ink }}>{pct(value)}</span>
     </span>
   );
 }
@@ -792,29 +795,33 @@ function ResultsTab({ cadence, names, days, onChanged, readOnly }) {
                         </tr>
                       </thead>
                       <tbody>
-                        {s.versions.map((v) => (
-                          <tr key={v.id} style={{ borderBottom: '1px solid var(--border)', opacity: v.live ? 1 : 0.6 }}>
-                            <td style={{ padding: '7px 8px', fontWeight: 700, color: 'var(--text)', whiteSpace: 'nowrap' }}>
-                              {v.label}
-                              {s.verdict?.state === 'winner' && s.verdict.leader === v.label && <span className="tag tag-green" style={{ marginLeft: 6 }}>Ahead</span>}
-                              {!v.live && <span className="tag tag-gray" style={{ marginLeft: 6 }}>{v.removed ? 'Removed' : 'Off'}</span>}
-                            </td>
-                            <td style={{ padding: '7px 8px', color: 'var(--text)', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.subject || ''}>
-                              {v.subject || <span style={{ color: 'var(--muted)' }}>{i === 0 ? '—' : 'Reply in thread'}</span>}
-                            </td>
-                            <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{v.sent}</td>
-                            <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{v.replies}</td>
-                            <td style={{ padding: '7px 8px' }}><RateBar value={v.reply_rate} max={max} /></td>
-                            <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{v.no_thanks}</td>
-                            <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{v.bounced}</td>
-                            <td style={{ padding: '7px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                              {!readOnly && v.live && live.length > 1 && (
-                                <ConfirmButton size="sm" confirmText={`Only send ${v.label}?`} onConfirm={() => pickWinner(s, v)}
-                                  title={`Switch the other versions off: everyone from now on gets version ${v.label}`}>Pick {v.label}</ConfirmButton>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                        {s.versions.map((v) => {
+                          // A version that's off or removed reads in grey, at full strength: faded, it fell to 2.7:1.
+                          const ink = v.live ? 'var(--text)' : 'var(--muted)';
+                          return (
+                            <tr key={v.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                              <td style={{ padding: '7px 8px', fontWeight: 700, color: ink, whiteSpace: 'nowrap' }}>
+                                {v.label}
+                                {s.verdict?.state === 'winner' && s.verdict.leader === v.label && <span className="tag tag-green" style={{ marginLeft: 6 }}>Ahead</span>}
+                                {!v.live && <span className="tag tag-gray" style={{ marginLeft: 6 }}>{v.removed ? 'Removed' : 'Off'}</span>}
+                              </td>
+                              <td style={{ padding: '7px 8px', color: ink, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.subject || ''}>
+                                {v.subject || <span style={{ color: 'var(--muted)' }}>{i === 0 ? '—' : 'Reply in thread'}</span>}
+                              </td>
+                              <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: ink }}>{v.sent}</td>
+                              <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: ink }}>{v.replies}</td>
+                              <td style={{ padding: '7px 8px' }}><RateBar value={v.reply_rate} max={max} ink={ink} /></td>
+                              <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: ink }}>{v.no_thanks}</td>
+                              <td style={{ padding: '7px 8px', fontVariantNumeric: 'tabular-nums', color: ink }}>{v.bounced}</td>
+                              <td style={{ padding: '7px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                {!readOnly && v.live && live.length > 1 && (
+                                  <ConfirmButton size="sm" confirmText={`Only send ${v.label}?`} onConfirm={() => pickWinner(s, v)}
+                                    title={`Switch the other versions off: everyone from now on gets version ${v.label}`}>Pick {v.label}</ConfirmButton>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

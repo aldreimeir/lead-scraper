@@ -2271,6 +2271,31 @@ describe('the dashboard', async () => {
     }
   });
 
+  it('shows a switched-off A/B version in grey and struck through, never faded below 4.5:1', () => {
+    // Faded to 70% (its tab) and 60% (its row in Results), a switched-off version's text fell to about 4.2–4.5:1 and 2.7:1 in
+    // the light theme, and the sends count in its tab to 3.1:1. Grey text at full strength passes on every surface it sits on.
+    const src = readFileSync(new URL('pages/outreach/CadencePage.jsx', DASH), 'utf8');
+    const part = (start) => { const at = src.indexOf(start); assert.ok(at >= 0, start); return src.slice(at, src.indexOf('\n}\n', at)); };
+    const tabs = part('function VersionTabs(');
+    const fades = (tabs.match(/opacity:[^,}]*/g) || []).filter((f) => f.trim() !== 'opacity: 1');
+    assert.deepEqual(fades, [], 'a version tab is never faded');
+    assert.match(tabs, /line-through/, 'a switched-off version is still struck through');
+    assert.match(tabs, /'var\(--muted\)'/, 'and grey');
+    assert.match(tabs, /className="pill-count" style=\{grey \? \{ opacity: 1 \}/, 'with its count at full strength (pill counts are faded)');
+    const results = part('function ResultsTab(');
+    const row = results.match(/<tr key=\{v\.id\} style=\{\{([^}]*)\}\}>/);
+    assert.ok(row, 'a row for each version');
+    assert.doesNotMatch(row[1], /opacity/, 'its row in Results is never faded');
+    assert.match(results, /v\.live \? 'var\(--text\)' : 'var\(--muted\)'/, 'its text turns grey instead');
+    assert.match(results, /<RateBar value=\{v\.reply_rate\} max=\{max\} ink=\{ink\} \/>/, 'its reply rate too');
+    for (const [theme, css2] of Object.entries(themes)) {
+      const muted = rgb(value(css2, 'muted'));
+      for (const bg of ['surface', 'surface-2']) { // a tab, a tab under the pointer and the Results card (--glass)
+        assert.ok(ratio(muted, rgb(value(css2, bg))) >= 4.5, `${theme}: --muted on --${bg}`);
+      }
+    }
+  });
+
   it('gives every page its own browser-tab title and one main heading', () => {
     const read = (path) => readFileSync(new URL(path, DASH), 'utf8');
     const hooks = read('hooks.js');
