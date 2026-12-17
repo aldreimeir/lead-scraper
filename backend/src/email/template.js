@@ -10,6 +10,9 @@ export const DEFAULT_BRANDING = {
   background: '#f5f2ec',
 };
 
+// The opt-out line and Unsubscribe link: a quiet grey that still reads at 5.3:1 on the white card (#8a8a8a read at 3.45:1).
+const SMALL_PRINT = '#6b6b6b';
+
 const safeColor = (c, fallback) => (/^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : fallback);
 
 // booking: { url, label } for the "Book a call" button above the closing line (email/signature.js).
@@ -30,7 +33,7 @@ export function renderDesignedHtml({ bodyHtml, bodyText, signature, optOut, unsu
   const sig = htmlEscape(signature || '').replace(/\n/g, '<br>');
   const footer = [
     optOut ? htmlEscape(optOut) : '',
-    unsubscribeUrl ? `<a href="${htmlEscape(unsubscribeUrl)}" style="color:#8a8a8a">Unsubscribe</a>` : '',
+    unsubscribeUrl ? `<a href="${htmlEscape(unsubscribeUrl)}" style="color:${SMALL_PRINT}">Unsubscribe</a>` : '',
   ].filter(Boolean).join(' &middot; ');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title></title></head>
@@ -40,7 +43,7 @@ export function renderDesignedHtml({ bodyHtml, bodyText, signature, optOut, unsu
 <tr><td style="padding:30px 36px 6px;font-family:Georgia,'Times New Roman',serif;font-size:15px;letter-spacing:4px;color:${accent}">${htmlEscape(b.wordmark || '')}</td></tr>
 <tr><td style="padding:18px 36px 8px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.65;color:#1f1f1f">${body}</td></tr>
 <tr><td style="padding:6px 36px 30px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;font-size:13px;line-height:1.6;color:#555">${sig}</td></tr>
-${footer ? `<tr><td style="padding:16px 36px 22px;border-top:1px solid #eeeae3;font-family:Arial,sans-serif;font-size:11px;line-height:1.5;color:#8a8a8a">${footer}</td></tr>` : ''}
+${footer ? `<tr><td style="padding:16px 36px 22px;border-top:1px solid #eeeae3;font-family:Arial,sans-serif;font-size:11px;line-height:1.5;color:${SMALL_PRINT}">${footer}</td></tr>` : ''}
 </table></td></tr></table>
 </body></html>`;
 }

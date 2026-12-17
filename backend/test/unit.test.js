@@ -911,6 +911,34 @@ describe('RawLeads-style builder emails, made safe to send', () => {
   });
 });
 
+describe('the designed email format', () => {
+  const lum = (h) => {
+    const x = h.replace('#', '').length === 3 ? h.replace('#', '').split('').map((c) => c + c).join('') : h.replace('#', '');
+    return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+
+  it('keeps its footer and Unsubscribe link readable (4.5:1) on its white card', () => {
+    // Both were #8a8a8a: 3.45:1, at 11px.
+    const html = renderDesignedHtml({
+      bodyText: 'Hi,\n\nA thought.\n\nBest,', signature: 'Alex\nHuman Studios',
+      optOut: 'Not for you? Reply "unsubscribe".', unsubscribeUrl: 'https://outreach.example.test/u/tok',
+    });
+    const card = (html.match(/max-width:600px;background:(#[0-9a-f]{3,6})"/i) || [])[1];
+    const footer = (html.match(/font-size:11px;line-height:1\.5;color:(#[0-9a-f]{3,6})">Not for you/i) || [])[1];
+    const link = (html.match(/u\/tok" style="color:(#[0-9a-f]{3,6})"/i) || [])[1];
+    assert.ok(card && footer && link, 'the card, the footer and the link have colours');
+    for (const [what, ink] of [['footer', footer], ['Unsubscribe link', link]]) {
+      assert.ok(ratio(ink, card) >= 4.5, `${what} ${ink} on ${card}: ${ratio(ink, card).toFixed(2)}:1`);
+    }
+    // And every other text on the card: the wordmark, the email and the signature.
+    const inks = [...html.matchAll(/[;"]color:(#[0-9a-f]{3,6})/gi)].map((m) => m[1]);
+    assert.ok(inks.length >= 5, inks.join(' '));
+    for (const ink of inks) assert.ok(ratio(ink, card) >= 4.5, `${ink} on ${card}: ${ratio(ink, card).toFixed(2)}:1`);
+  });
+});
+
 describe('Gmail app-password connection', () => {
   const form = { smtp_host: 'smtp.gmail.com', smtp_port: 587, smtp_user: 'Hello@HumanStudios.co', smtp_from_email: 'hello@humanstudios.co', smtp_pass: 'abcd efgh ijkl mnop' };
 
