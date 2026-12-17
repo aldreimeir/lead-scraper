@@ -2325,6 +2325,18 @@ describe('the dashboard', async () => {
     assert.doesNotMatch(hint[1], /rgba|opacity/, 'not see-through');
   });
 
+  it('shows the email preview’s placeholder, “Loading…” and preview errors readably on Gmail’s grey', () => {
+    // #80868b on the preview's #f6f8fc read at 3.46:1. Gmail's own darker grey, #5f6368, reads at 5.7:1.
+    const src = readFileSync(new URL('pages/outreach/parts.jsx', DASH), 'utf8');
+    const bg = (src.match(/overflowY: 'auto', background: '(#[0-9a-f]{6})'/i) || [])[1];
+    const at = src.indexOf('export function PlainEmailBody(');
+    assert.ok(at >= 0);
+    const body = src.slice(at, src.indexOf('\n}\n', at));
+    const ink = (body.match(/if \(!text\) \{\s*return <div style=\{\{[^}]*color: '(#[0-9a-f]{6})'/i) || [])[1];
+    assert.ok(bg && ink, 'the preview’s background and the placeholder’s colour');
+    assert.ok(ratio(rgb(ink), rgb(bg)) >= 4.5, `${ink} on ${bg}: ${ratio(rgb(ink), rgb(bg)).toFixed(2)}:1`);
+  });
+
   it('shows a switched-off A/B version in grey and struck through, never faded below 4.5:1', () => {
     // Faded to 70% (its tab) and 60% (its row in Results), a switched-off version's text fell to about 4.2–4.5:1 and 2.7:1 in
     // the light theme, and the sends count in its tab to 3.1:1. Grey text at full strength passes on every surface it sits on.
