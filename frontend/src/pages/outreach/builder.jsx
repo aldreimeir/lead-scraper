@@ -239,7 +239,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
   const footerEl = footer?.enabled && footer.content
     ? (
       <div style={{ marginTop: 20, paddingTop: 14, borderTop: '1px solid rgba(127,127,127,.18)',
-        textAlign: 'center', fontFamily: s.font, fontSize: 12, color: 'rgba(127,127,127,.8)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+        textAlign: 'center', fontFamily: s.font, fontSize: 12, color: smallPrintOn(useCard ? s.cardColor : s.bgColor), lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
         {footer.content}
       </div>
     )

@@ -229,7 +229,9 @@ export function renderBuilderEmail(raw, { mergeData = {}, onMissing, signature =
   if (d.footer.enabled && d.footer.content.trim()) {
     const f = merge(d.footer.content);
     textParts.push(f.trim());
-    innerHtml += `<div style="margin-top:20px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.08);text-align:center;font-family:${s.font};font-size:12px;color:rgba(255,255,255,0.35);line-height:1.6">${htmlEscape(f).replace(/\n/g, '<br>')}</div>`;
+    // In a grey that reads on what's behind it: the card, or the email's background when the card is off.
+    const footInk = smallPrintOn(s.cardEnabled ? s.cardColor : s.bgColor);
+    innerHtml += `<div style="margin-top:20px;padding-top:14px;border-top:1px solid rgba(127,127,127,0.18);text-align:center;font-family:${s.font};font-size:12px;color:${footInk};line-height:1.6">${htmlEscape(f).replace(/\n/g, '<br>')}</div>`;
   }
   const belowHtml = below.map((b) => renderBlock(b, true)).join('');
   const cp = s.cardPadding;

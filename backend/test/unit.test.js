@@ -870,14 +870,14 @@ describe('RawLeads-style builder emails, made safe to send', () => {
     assert.ok(!out.text.includes('-- '));
     assert.match(out.text, /Not for you\? Reply "unsubscribe"\.$/);
   });
+  const lum = (h) => {
+    const x = h.replace('#', '').length === 3 ? h.replace('#', '').split('').map((c) => c + c).join('') : h.replace('#', '');
+    return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   it('keeps the opt-out line and the Unsubscribe link readable (4.5:1) on the email’s own background', () => {
     // They were #8a8378 whatever the background: 3.35:1 on the Human Studios cream. Now the quietest grey that reads.
-    const lum = (h) => {
-      const x = h.replace('#', '').length === 3 ? h.replace('#', '').split('').map((c) => c + c).join('') : h.replace('#', '');
-      return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255)
-        .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-    };
-    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
     for (const bgColor of ['#f5f2ec', '#ffffff', '#eef1ea', '#0b0f1a', '#000', '#555555', '#808080', '#d86c2d']) {
       const mail = compose.renderStep({
         step: { step_order: 1, subject: '', body_text: '', builder: { ...design, style: { ...design.style, bgColor } } }, lead, campaign: { format: 'plain' }, settings,
@@ -892,6 +892,31 @@ describe('RawLeads-style builder emails, made safe to send', () => {
       }
     }
     assert.equal(builderMod.smallPrintOn('#f5f2ec'), '#6e675d', 'a warm grey on the cream, not black');
+  });
+  it('keeps the Builder’s own footer line readable (4.5:1) on the card, or on the background when the card is off', () => {
+    // It was white at 35% on any card: invisible on the Human Studios design's white card.
+    const solid = (ink, ground) => {
+      const m = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(ink);
+      if (!m) return ink;
+      const g = ground.replace('#', '');
+      const back = [0, 2, 4].map((i) => parseInt(g.slice(i, i + 2), 16));
+      return `#${[1, 2, 3].map((k, i) => Math.round(Number(m[k]) * Number(m[4]) + back[i] * (1 - Number(m[4]))).toString(16).padStart(2, '0')).join('')}`;
+    };
+    const cases = [
+      [true, '#ffffff', '#f5f2ec'], [true, '#111827', '#0b0f1a'], [true, '#eef1ea', '#000000'], [true, '#d86c2d', '#ffffff'],
+      [false, '#ffffff', '#f5f2ec'], [false, '#111827', '#ffffff'], [false, '#ffffff', '#0b0f1a'],
+    ];
+    for (const [cardEnabled, cardColor, bgColor] of cases) {
+      const mail = compose.renderStep({
+        step: { step_order: 1, subject: '', body_text: '', builder: { ...design, style: { ...design.style, cardEnabled, cardColor, bgColor } } }, lead, campaign: { format: 'plain' }, settings,
+        sender: { name: 'Human Studios' }, unsubscribeUrl: 'https://outreach.example.test/u/tok',
+      });
+      const ground = cardEnabled ? cardColor : bgColor;
+      const line = mail.html.match(/padding-top:14px;[^"]*font-size:12px;color:([^;"]+);line-height:1\.6">Oud &amp; &lt;Ember&gt; · Sydney</);
+      assert.ok(line, `the footer line on ${ground}`);
+      const ink = solid(line[1], ground);
+      assert.ok(ratio(ink, ground) >= 4.5, `footer line ${line[1]} on ${ground}: ${ratio(ink, ground).toFixed(2)}:1`);
+    }
   });
   it('reports merge tags with no value, including tags inside blocks', () => {
     const step = { step_order: 1, subject: 'x', body_text: '', builder: { blocks: [{ type: 'text', content: 'Hi {{first_name}}' }] } };
@@ -2342,6 +2367,20 @@ describe('the dashboard', async () => {
     assert.equal(picks(preview), picks(server), 'the same way');
     assert.match(preview, /lineHeight: 1\.5, color: smallPrintOn\(s\.bgColor\) \}\}>/, 'for the opt-out line in the preview');
     assert.deepEqual(files().filter((f) => /#8a8378/i.test(readFileSync(f, 'utf8'))).map((f) => f.pathname.split('/frontend/src/')[1]), []);
+  });
+
+  it('previews the Builder’s own footer line in the grey it’s sent in, readable on the card', () => {
+    // The email sent it white at 35% (invisible on a white card); the preview showed a see-through grey at 2.8:1.
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const server = readFileSync(new URL('../src/email/builder.js', import.meta.url), 'utf8');
+    const foot = preview.match(/const footerEl = [\s\S]*?\n {4}: null;/);
+    assert.ok(foot, 'the preview has the footer line');
+    assert.match(foot[0], /color: smallPrintOn\(useCard \? s\.cardColor : s\.bgColor\)/);
+    assert.doesNotMatch(foot[0], /color: 'rgba|opacity/, 'not see-through');
+    assert.match(server, /smallPrintOn\(s\.cardEnabled \? s\.cardColor : s\.bgColor\)/, 'the same grey as the email');
+    // The line above it, the same in both.
+    assert.match(foot[0], /borderTop: '1px solid rgba\(127,127,127,\.18\)'/);
+    assert.match(server, /border-top:1px solid rgba\(127,127,127,0\.18\)/);
   });
 
   it('shows the Builder preview’s “Add blocks to see preview” hint readably on the email’s background', () => {
