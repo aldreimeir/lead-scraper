@@ -19,6 +19,7 @@ function Copied({ copies, options }) {
     QUALITY_NAME[copies.min_score] || `score ${copies.min_score} +`,
     copies.lead_types?.length ? copies.lead_types.map((t) => labelFor(options, 'leadTypes', t)).join(', ') : null,
     copies.refresh_only ? 'only brands due for a refresh' : null,
+    copies.find_people ? 'also finds people' : null,
     copies.require_email ? null : 'contact forms too',
     copies.strict_hq ? 'Sydney head office only' : null,
     copies.keywords ? `“${copies.keywords}”` : null,

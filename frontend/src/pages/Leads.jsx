@@ -1,18 +1,27 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, get, post, qs, SLOW } from '../api.js';
-import { useApi, useDebounced } from '../hooks.js';
+import { useApi, useDebounced, usePoll } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import { PageHeader } from '../components/Layout.jsx';
 import LeadDrawer, { SydneyBadge } from '../components/LeadDrawer.jsx';
 import AddToCadenceModal from './outreach/AddToCadence.jsx';
 import {
-  Badge, Button, Checkbox, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, Modal, Progress, Select, StatusBadge, Tabs, useAction, useToast, cx,
+  Badge, Button, Callout, Checkbox, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, Modal, Progress, Select, StatusBadge, Tabs, useAction, useToast, cx,
 } from '../components/ui.jsx';
 import { IconDownload, IconMail, IconPlus, IconSearch, IconSend, IconTag, IconTask, IconUpload, IconUsers } from '../components/Icons.jsx';
 import { hostname, n, plural, ROLE_LABEL, TIER_LABEL } from '../format.js';
 
-const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'email_type', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
+const FILTER_KEYS = ['search', 'vertical', 'lead_type', 'email_type', 'person', 'tier', 'status', 'sydney', 'has_email', 'job', 'not_in_campaign', 'tag', 'why_now', 'sort', 'page'];
+
+// The People filter: what's known about the people at each business (found on their website, imported, or from Hunter).
+const PERSON_FILTERS = [
+  ['named', 'Someone named'],
+  ['verified', 'Verified person’s email'],
+  ['linkedin', 'LinkedIn page'],
+  ['none', 'No one named yet'],
+  ['finding', 'Finding people now'],
+];
 
 // The Email filter: the kind of address each lead's main email is, most worth emailing first.
 const EMAIL_TYPES = ['personal', 'marketing', 'general', 'sales', 'support', 'other', 'third_party', 'none'];
@@ -197,6 +206,7 @@ export default function Leads() {
     if (params.get('lead')) setParams((p) => { p.delete('lead'); return p; }, { replace: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, run] = useAction();
+  const toast = useToast();
   const { data: tagData, reload: reloadTags } = useApi('/leads/tags');
   const tags = tagData?.tags || [];
 
@@ -212,6 +222,15 @@ export default function Leads() {
   const query = qs({ ...filters, page, page_size: 50 });
   const { data, error, loading, reload } = useApi(`/leads${query}`);
   useEffect(() => { setSelected(new Set()); }, [query]);
+  // While people are being found, the list keeps itself up to date.
+  const findingNow = (data?.finding?.queued || 0) + (data?.finding?.working || 0);
+  usePoll(() => reload({ quiet: true }), 10000, findingNow > 0);
+  const findPeople = () => run('find', async () => {
+    const r = await post('/leads/enrich', { ids: [...selected] }, SLOW);
+    toast(`Finding people at ${n(r.queued)} lead${r.queued === 1 ? '' : 's'}. They’re done one at a time, while no search is running.`);
+    setSelected(new Set());
+    await reload({ quiet: true });
+  });
 
   const rows = data?.rows || [];
   const allOnPage = rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -257,7 +276,7 @@ export default function Leads() {
             <IconSearch size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-[1] -translate-y-1/2 text-cream-500" />
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company, email, suburb…" className="!pl-10" aria-label="Search leads" />
           </div>
-          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none xl:!grid-cols-4">
+          <div className="filter-grid !mb-0 !border-0 !pb-0 !shadow-none">
             <FilterSelect label="Sector" value={filters.vertical} onChange={(v) => setFilter({ vertical: v })}>
               <option value="">All sectors</option>
               {options?.verticals.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
@@ -271,6 +290,10 @@ export default function Leads() {
               {EMAIL_TYPES.map((k) => (
                 <option key={k} value={k}>{EMAIL_TYPE_LABEL[k]}{data?.email_types ? ` (${n(data.email_types[k])})` : ''}</option>
               ))}
+            </FilterSelect>
+            <FilterSelect label="People" value={filters.person} onChange={(v) => setFilter({ person: v })}>
+              <option value="">Anyone</option>
+              {PERSON_FILTERS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </FilterSelect>
             <FilterSelect label="Tier" value={filters.tier} onChange={(v) => setFilter({ tier: v })}>
               <option value="">All tiers</option>
@@ -318,6 +341,7 @@ export default function Leads() {
           <Button size="sm" variant="primary" onClick={() => navigate(`/outreach?leads=${[...selected].join(',')}`)}><IconSend size={13} /> Email selected</Button>
           <Button variant="key" onClick={() => setModal('cadence')} title="Put the selected leads into a sequence of emails, calls and messages"><IconTask size={13} /> Add to cadence</Button>
           <Button variant="key" onClick={() => setModal('tag')}><IconTag size={13} /> Tag</Button>
+          <Button variant="key" loading={busy === 'find'} onClick={findPeople} title="Look for the people at each business: their website again, then Hunter when it’s on"><IconUsers size={13} /> Find people</Button>
           <ConfirmButton
             variant="key"
             size="sm"
@@ -331,6 +355,11 @@ export default function Leads() {
       )}
 
       <ErrorNote error={error} onRetry={reload} />
+      {findingNow > 0 && (
+        <Callout tone="info" title={`Finding people at ${n(findingNow)} lead${findingNow === 1 ? '' : 's'}`} className="mb-4">
+          One lead at a time, while no search is running. Open a lead to see who was found.
+        </Callout>
+      )}
       <div className="well">
         {!data && loading ? <div className="px-5"><Loading /></div> : rows.length === 0 ? (
           <Empty
@@ -376,6 +405,9 @@ export default function Leads() {
                           <div className="td-sub truncate" title={l.contact_name || undefined}>{ROLE_LABEL[l.email_role] || ROLE_LABEL.other}{l.contact_name || l.first_name ? ` · ${l.contact_name || l.first_name}` : ''}</div>
                         </>
                       ) : <span className="td-sub">{l.contact_form_url ? 'Contact form only' : 'No email'}</span>}
+                      {['queued', 'working'].includes(l.finding)
+                        ? <div className="td-sub">Finding people…</div>
+                        : l.people_count > 0 && <div className="td-sub">{plural(l.people_count, 'person', 'people')} named</div>}
                     </td>
                     <td>
                       <div className="text-cream-100">{labelFor(options, 'verticals', l.vertical)}</div>

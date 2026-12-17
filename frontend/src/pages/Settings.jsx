@@ -382,6 +382,12 @@ const PAID_LIMITS = [
   { key: 'brave_monthly_limit', source: 'brave', label: 'Brave Search', free: 'Brave’s $5 monthly credit covers about 1,000.' },
 ];
 
+// Hunter, for "Find people" (src/enrich/ on the server): one search per lead, and at most two address checks.
+const HUNTER_LIMITS = [
+  { key: 'hunter_search_monthly_limit', source: 'hunter_search', label: 'Hunter searches', each: 'One per lead.' },
+  { key: 'hunter_verify_monthly_limit', source: 'hunter_verify', label: 'Hunter address checks', each: 'At most two per lead.' },
+];
+
 function SourceSettings({ settings, meta, onSaved }) {
   const { form, set, dirty, save, saving, reset } = useSection(settings, 'scraper', onSaved);
   const [blocked, setBlocked] = useState((settings.scraper.blocked_domains || []).join('\n'));
@@ -443,6 +449,32 @@ function SourceSettings({ settings, meta, onSaved }) {
           </div>
           <p className="fhint">Searches stop using a paid source once its limit for the month is used up, and say so in the search log. Months follow Pacific time, as Google bills.</p>
           <p className="fhint">Checking {meta.scraperConcurrency} websites at a time.</p>
+          <div className="hairline space-y-4 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flabel !mb-0">Finding people</div>
+              {meta.hunterKey ? <Badge tone="good">Hunter key set</Badge> : <Badge>Needs HUNTER_API_KEY</Badge>}
+            </div>
+            <Toggle
+              checked={Boolean(form.hunter_enabled)}
+              onChange={(v) => set({ hunter_enabled: v })}
+              label="Ask Hunter who works at each business"
+              hint={meta.hunterKey
+                ? 'On: “Find people” also asks Hunter (hunter.io) for the people at each lead’s business and checks their addresses. An address Hunter gives is only emailed once we’ve seen it on the brand’s own website and Hunter says it’s valid.'
+                : 'Add HUNTER_API_KEY in Railway (hunter.io → API) and restart the app. Until then, “Find people” reads each brand’s own website only.'}
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              {HUNTER_LIMITS.map(({ key, source, label, each }) => (
+                <Field
+                  key={key}
+                  label={`${label} a month`}
+                  hint={`${(meta.paid_usage?.[source]?.used ?? 0).toLocaleString('en-AU')} used this month. ${each} 0 switches it off.`}
+                >
+                  <Input type="number" min="0" max="100000" value={form[key]} onChange={(e) => set({ [key]: Number(e.target.value) })} />
+                </Field>
+              ))}
+            </div>
+            <p className="fhint">Set these to what your Hunter plan includes, so a busy month can’t run up a bill. Months follow Pacific time.</p>
+          </div>
         </div>
       </Card>
     </div>

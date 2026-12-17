@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { del, patch, post, SLOW } from '../api.js';
-import { useApi } from '../hooks.js';
+import { useApi, usePoll } from '../hooks.js';
 import { useOptions, labelFor } from '../options.js';
 import {
   Badge, Button, Callout, ConfirmButton, Drawer, Field, Input, Loading, Modal, Select, StatusBadge, Textarea, useAction, useFieldControl,
 } from './ui.jsx';
-import { IconExternal, IconGlobe, IconInstagram, IconMail, IconPhone } from './Icons.jsx';
+import { IconExternal, IconGlobe, IconInstagram, IconMail, IconPhone, IconUsers } from './Icons.jsx';
 import { fmtDate, hostname, label, ROLE_LABEL, shortUrl, TIER_LABEL } from '../format.js';
 
 const SYD_TONE = { high: 'good', medium: 'info', low: 'warn' };
@@ -100,6 +100,82 @@ function Section({ title, sub, children, className }) {
 
 const FIELDS = ['first_name', 'contact_name', 'email', 'personal_line', 'notes', 'status'];
 
+// What's known about a person's address: who checked it and what they said.
+const CHECK_LABEL = {
+  valid: 'verified by Hunter',
+  verified: 'verified in the imported file',
+  unverified: 'not verified',
+  invalid: 'doesn’t take mail',
+  accept_all: 'can’t be checked: their server accepts everything',
+  webmail: 'a personal webmail address',
+  disposable: 'a throwaway address',
+  unknown: 'couldn’t be checked',
+};
+const CHECK_TONE = { valid: 'text-done', verified: 'text-done', invalid: 'text-danger' };
+const SOURCE_LABEL = { website: 'their website', apollo: 'Apollo', import: 'an import', hunter: 'Hunter' };
+
+/** Where each thing about a person came from, in one line. */
+function personSources(p) {
+  const parts = [<span key="who">Named by {SOURCE_LABEL[p.source] || p.source}{p.source_url ? <> on <a href={p.source_url} target="_blank" rel="noreferrer noopener" className="link">{shortUrl(p.source_url)}</a></> : ''}</span>];
+  if (p.email && p.email_source && p.email_source !== p.source) parts.push(<span key="email">email from {SOURCE_LABEL[p.email_source] || p.email_source}</span>);
+  if (p.linkedin_url && p.linkedin_source && p.linkedin_source !== p.source) parts.push(<span key="li">LinkedIn from {SOURCE_LABEL[p.linkedin_source] || p.linkedin_source}</span>);
+  return parts.reduce((acc, el, i) => (i ? [...acc, ' · ', el] : [el]), []);
+}
+
+function findingLine(enrichment, finder) {
+  if (enrichment?.state === 'queued') return 'Waiting its turn: people are found while no search is running.';
+  if (enrichment?.state === 'working') return 'Looking now…';
+  if (enrichment?.note) return `${enrichment.note} ${fmtDate(enrichment.finished_at)}.`;
+  return finder?.hunter
+    ? 'Reads their team, about, contact and press pages again, then asks Hunter.'
+    : 'Reads their team, about, contact and press pages again. Hunter is off (Settings → Data sources).';
+}
+
+/** The people at the business: name, title, LinkedIn page and their own address, each with where it came from. */
+function People({ data, onUse, onFind, finding, busy }) {
+  const { lead, people = [], enrichment, finder } = data;
+  const listed = new Set((lead.emails || []).map((e) => e.email));
+  return (
+    <Section title="People" sub="Who works there, from their own website, your imports and Hunter. Only addresses we’ve seen on their website are emailed without you choosing.">
+      {people.length > 0 ? (
+        <ul className="well">
+          {people.map((p) => (
+            <li key={p.id} className="jrow !block !py-3 text-[13px]">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <span className="min-w-0">
+                  <span className="font-semibold text-cream-100">{p.full_name}</span>
+                  {p.title && <span className="text-cream-500"> · {p.title}</span>}
+                </span>
+                {p.linkedin_url && <a href={p.linkedin_url} target="_blank" rel="noreferrer noopener" className="link inline-flex items-center gap-1 text-xs">LinkedIn <IconExternal size={12} /></a>}
+              </div>
+              {p.email && (
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-all text-cream-300">
+                    {p.email}
+                    <span className={CHECK_TONE[p.verification] || 'text-cream-500'}> · {CHECK_LABEL[p.verification] || 'not checked'}</span>
+                    {!p.published_url && p.email_source === 'hunter' && <span className="text-cream-500"> · not seen on their website</span>}
+                  </span>
+                  {p.email !== lead.email && listed.has(p.email) && (
+                    <button type="button" className="kbtn" onClick={() => onUse(p)}>Use this one</button>
+                  )}
+                </div>
+              )}
+              <div className="mt-1 text-xs text-cream-500">
+                {personSources(p)}
+                {p.published_url && <> · seen on <a href={p.published_url} target="_blank" rel="noreferrer noopener" className="link">{shortUrl(p.published_url)}</a></>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="sub">No one named yet.</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button size="sm" onClick={onFind} loading={busy} disabled={finding}><IconUsers size={14} /> {people.length ? 'Find people again' : 'Find people'}</Button>
+        <span className="text-xs text-cream-500" role="status">{findingLine(enrichment, finder)}</span>
+      </div>
+    </Section>
+  );
+}
+
 export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
   const options = useOptions();
   const { data, reload } = useApi(leadId ? `/leads/${leadId}` : null);
@@ -117,6 +193,14 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
   useEffect(() => {
     if (startWith === 'email' && data?.lead?.email && !data.suppressed && !data.lead.no_solicit) setEmailOpen(true);
   }, [startWith, data]);
+  // While people are being found, the panel keeps itself up to date.
+  const finding = ['queued', 'working'].includes(data?.enrichment?.state);
+  usePoll(() => reload({ quiet: true }), 5000, Boolean(leadId && finding));
+  const findPeople = () => run('find', async () => {
+    await post(`/leads/${leadId}/enrich`, {});
+    await reload({ quiet: true });
+    onChanged?.();
+  });
 
   if (!leadId) return null;
   const lead = data?.lead;
@@ -133,6 +217,9 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
     onChanged?.();
   }, { success: 'Saved.' });
   const canEmail = lead?.email && !data.suppressed && !lead.no_solicit;
+  // Addresses that belong to someone in People are shown there instead.
+  const peopleEmails = new Set((data?.people || []).map((p) => p.email).filter(Boolean));
+  const otherAddresses = (lead?.emails || []).filter((e) => e.email !== lead.email && !peopleEmails.has(e.email));
 
   return (
     <Drawer
@@ -204,11 +291,11 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
                 </a>
               )}
               {lead.phone && <div className="jrow !grid text-[13px]" style={{ gridTemplateColumns: 'auto minmax(0,1fr)' }}><IconPhone className="text-cream-500" />{lead.phone}</div>}
-              {(lead.emails || []).filter((e) => e.email !== lead.email).length > 0 && (
+              {otherAddresses.length > 0 && (
                 <div className="jrow !block">
                   <div className="cap mb-2">Other addresses</div>
                   <ul className="space-y-1.5">
-                    {lead.emails.filter((e) => e.email !== lead.email).map((e) => (
+                    {otherAddresses.map((e) => (
                       <li key={e.email} className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                         <span className="min-w-0 text-cream-100">
                           {e.email}
@@ -232,6 +319,14 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
               )}
             </div>
           </Section>
+
+          <People
+            data={data}
+            finding={finding}
+            busy={busy === 'find'}
+            onFind={findPeople}
+            onUse={(p) => setForm({ ...form, email: p.email, first_name: p.full_name.split(/\s+/)[0], contact_name: [p.full_name, p.title].filter(Boolean).join(', ') })}
+          />
 
           <Section title="Personalise" sub="A specific line about them makes the biggest difference to replies (and to landing in Primary).">
             <div className="glass">

@@ -35,6 +35,7 @@ const DEFAULT_FORM = {
   require_email: true,
   strict_hq: false,
   refresh_only: false,
+  find_people: false,
   keywords: '',
   seed_urls: '',
   sources: [],
@@ -169,6 +170,17 @@ function SearchForm({ options, onStarted }) {
         <div className="filter-section grid gap-5 sm:grid-cols-2">
           <Toggle checked={form.require_email} onChange={(v) => set({ require_email: v })} label="Only leads with an email" hint="Off: also keeps brands with just a contact form." />
           <Toggle checked={form.strict_hq} onChange={(v) => set({ strict_hq: v })} label="Sydney head office only" hint="Off: brands with a Sydney flagship or studio count too." />
+        </div>
+
+        <div className="filter-section">
+          <Toggle
+            checked={Boolean(form.find_people)}
+            onChange={(v) => set({ find_people: v })}
+            label="Also find people"
+            hint={form.find_people
+              ? 'On: once the search is over, each new lead’s team, about, contact and press pages are read again for the people there, and Hunter is asked when it’s on (Settings → Data sources).'
+              : 'Off: the people named on the pages a search reads are still saved on each lead. You can find more later from the Leads page.'}
+          />
         </div>
 
         <div className="filter-section">
@@ -350,7 +362,7 @@ function JobRow({ job, options, onChanged, expanded, onToggle }) {
         <button type="button" onClick={onToggle} className="j-ind min-w-0 bg-transparent text-left" aria-expanded={expanded}>
           <span className="jname !normal-case">{job.verticals.map((v) => labelFor(options, 'verticals', v)).join(' · ')}</span>
           <span className="jloc">
-            <span className="truncate">{area}{job.lead_types?.length ? ` · ${job.lead_types.map((t) => labelFor(options, 'leadTypes', t)).join(', ')}` : ''}{job.refresh_only ? ' · Due for a refresh' : ''}{job.keywords ? ` · “${job.keywords}”` : ''}</span>
+            <span className="truncate">{area}{job.lead_types?.length ? ` · ${job.lead_types.map((t) => labelFor(options, 'leadTypes', t)).join(', ')}` : ''}{job.refresh_only ? ' · Due for a refresh' : ''}{job.find_people ? ' · Finding people' : ''}{job.keywords ? ` · “${job.keywords}”` : ''}</span>
           </span>
         </button>
         <div className="flex min-w-0 flex-col items-start gap-1.5">
