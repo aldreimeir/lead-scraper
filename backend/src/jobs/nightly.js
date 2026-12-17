@@ -57,7 +57,7 @@ export function clockText(hhmm) {
   return `${h % 12 || 12}:${pad2(m)}${h < 12 ? 'am' : 'pm'}`;
 }
 
-const COPIED = ['verticals', 'lead_types', 'areas', 'keywords', 'sources', 'target_count', 'min_score', 'require_email', 'strict_hq', 'refresh_only'];
+const COPIED = ['verticals', 'lead_types', 'areas', 'keywords', 'sources', 'target_count', 'min_score', 'require_email', 'strict_hq', 'refresh_only', 'find_people'];
 
 /**
  * The settings a nightly search copies from the search it repeats. Websites added by hand were a

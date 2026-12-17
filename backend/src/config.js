@@ -78,6 +78,14 @@ export const config = {
     directoryRefreshDays: num(process.env.DIRECTORY_REFRESH_DAYS, 7),
   },
 
+  // Finding the people at each lead's business (src/enrich/). Hunter is optional and paid: it's only used once
+  // HUNTER_API_KEY is set and it's switched on in Settings → Data sources.
+  enrich: {
+    hunterKey: process.env.HUNTER_API_KEY || '',
+    hunterBase: trimSlash(process.env.HUNTER_API_BASE) || 'https://api.hunter.io/v2',
+    tickMs: num(process.env.ENRICH_TICK_MS, 15000),
+  },
+
   scraper: {
     // Websites checked at once. Each one is a different site, so this is gentle on every host.
     concurrency: Math.min(48, num(process.env.SCRAPER_CONCURRENCY, 24)),

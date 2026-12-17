@@ -23,7 +23,7 @@ r.get('/scrape/options', async (_req, res) => {
     sources: sourceStatus(),
     directory: await directoryStatus(),
     rejectLabels: REJECT_LABELS,
-    defaults: { target_count: 50, min_score: 40, require_email: true, strict_hq: false, refresh_only: false },
+    defaults: { target_count: 50, min_score: 40, require_email: true, strict_hq: false, refresh_only: false, find_people: false },
     maxTarget: 500,
   });
 });
@@ -72,6 +72,7 @@ async function nightlyStatus() {
       require_email: copies.require_email,
       strict_hq: copies.strict_hq,
       refresh_only: copies.refresh_only,
+      find_people: copies.find_people,
       seed_count: copies.seed_urls?.length || 0,
       created_at: copies.created_at,
     } : null,
@@ -92,7 +93,7 @@ r.put('/scrape/nightly', async (req, res) => {
   res.json({ nightly: await nightlyStatus() });
 });
 
-const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, refresh_only, status, stage, paused_reason, resumes,
+const LIST_COLS = `id, verticals, lead_types, areas, keywords, sources, target_count, min_score, require_email, strict_hq, refresh_only, find_people, status, stage, paused_reason, resumes,
   discovered, crawled, qualified, emails_found, rejected, duplicates, source_stats, reject_stats, error, schedule, next_run_at, last_run_at, parent_id,
   origin, deadline_at, created_at, started_at, finished_at`;
 
@@ -125,6 +126,7 @@ r.post('/scrape-jobs', async (req, res) => {
     require_email: b.require_email !== false,
     strict_hq: Boolean(b.strict_hq),
     refresh_only: Boolean(b.refresh_only),
+    find_people: Boolean(b.find_people),
     schedule: ['daily', 'weekly'].includes(b.schedule) ? b.schedule : null,
   });
   res.status(201).json({ job });

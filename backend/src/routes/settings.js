@@ -8,6 +8,7 @@ import {
 import { getSettings, updateSettings } from '../settings.js';
 import { sourceStatus } from '../scraper/discovery.js';
 import { usageThisMonth } from '../scraper/sources/quota.js';
+import { hunterConfigured } from '../enrich/hunter.js';
 import { addSuppression } from '../email/suppress.js';
 import { senderStatus } from '../email/sender.js';
 import { getMailbox } from '../email/mailbox.js';
@@ -29,6 +30,8 @@ function meta(req) {
     // One-click unsubscribe links need a public https address (PUBLIC_BASE_URL, or Railway's own).
     unsubscribeLinks: /^https:\/\//.test(config.unsubscribeBaseUrl),
     sources: sourceStatus(),
+    // Hunter finds the people at each lead's business (src/enrich/): it needs HUNTER_API_KEY in Railway.
+    hunterKey: hunterConfigured(),
     workersDisabled: config.workers.disabled,
     encryptionKeySet: Boolean(process.env.ENCRYPTION_KEY),
     scraperConcurrency: config.scraper.concurrency,

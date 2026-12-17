@@ -370,9 +370,15 @@ test('the leads export is sent in pieces, best leads first, and never held in me
     assert.ok(scores.every((v, i) => i === 0 || v <= scores[i - 1]), 'best leads first');
     assert.ok(lines.some((l) => l.includes(",'=1+2,")), 'still safe to open in a spreadsheet');
     // When each lead was added reads as a date and time in Sydney, not milliseconds since 1970.
-    assert.equal(lines[0].split(',').at(-1), 'created_at');
-    assert.equal(lines.find((l) => l.startsWith('Chunktest 1234,')).split(',').at(-1), '2026-07-01 09:05');
-    assert.ok(lines.slice(1).every((l) => /,\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(l)), 'every row has a readable date');
+    const header = lines[0].split(',');
+    const addedAt = header.indexOf('created_at');
+    assert.ok(addedAt > 0);
+    assert.equal(lines.find((l) => l.startsWith('Chunktest 1234,')).split(',')[addedAt], '2026-07-01 09:05');
+    assert.ok(lines.slice(1).every((l) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(l.split(',')[addedAt])), 'every row has a readable date');
+    // Then the person at each business (blank here: these leads have nobody named yet).
+    assert.deepEqual(header.slice(addedAt + 1), ['person_name', 'person_title', 'person_linkedin', 'person_email', 'person_email_check',
+      'person_email_seen_on', 'person_source']);
+    assert.ok(lines.slice(1).every((l) => l.endsWith(',,,,,,,')));
     // Nothing matches: the header alone, so the file still says what its columns are.
     const none = await api('GET', '/api/leads/export.csv?search=no-such-lead-anywhere');
     assert.equal(none.data, `${lines[0]}\n`);
@@ -446,7 +452,12 @@ test('Google Places and Brave stop at their monthly limits, set in Settings → 
 
     // Settings shows this month's use; 0 switches a source off.
     r = await api('GET', '/api/settings');
-    assert.deepEqual(r.data.meta.paid_usage, { google_places: { used: 2, limit: 2 }, brave: { used: 1, limit: 1 } });
+    assert.deepEqual(r.data.meta.paid_usage, {
+      google_places: { used: 2, limit: 2 },
+      brave: { used: 1, limit: 1 },
+      hunter_search: { used: 0, limit: 25 },
+      hunter_verify: { used: 0, limit: 50 },
+    });
     await api('PUT', '/api/settings', { scraper: { places_monthly_limit: 5 } });
     assert.equal((await searchPlaces('florist Sydney', bbox, { maxPages: 1 })).candidates.length, 1, 'a higher limit lets it carry on');
     await api('PUT', '/api/settings', { scraper: { places_monthly_limit: 0 } });
@@ -2663,6 +2674,17 @@ test('importing an Apollo export fills in leads you already have instead of skip
     }
     assert.equal(await byDomain('imptest-melb.com.au'), undefined, 'not meetable in Sydney');
 
+    // Each row's person goes on the lead's People list, with the file's own verdict on their address.
+    const peopleOf = async (id) => (await mods.db.query(
+      'SELECT full_name, title, source, linkedin_url, email, verification, verified_by, published_url FROM contacts WHERE lead_id = $1 ORDER BY id', [id],
+    )).rows;
+    assert.deepEqual(await peopleOf(hello), [{
+      full_name: 'Ava Stone', title: 'Founder', source: 'apollo', linkedin_url: 'https://www.linkedin.com/in/ava-test', email: 'ava@imptest-hello.com.au',
+      verification: 'verified', verified_by: 'file', published_url: null,
+    }]);
+    assert.deepEqual((await peopleOf(named)).map((x) => [x.full_name, x.title]), [['Chloe Park', 'Creative Director'], ['Dan Wu', 'Head of Brand']]);
+    assert.deepEqual((await peopleOf(u.id)).map((x) => [x.full_name, x.email, x.verification]), [['Hana Ito', 'hana@imptest-unverified.com.au', 'unverified']]);
+
     // The same file again: nothing new, so nothing changes.
     const again = await upload(csv(header, rows));
     assert.deepEqual(again.data, {
@@ -2671,6 +2693,7 @@ test('importing an Apollo export fills in leads you already have instead of skip
       held: { 'bounced or invalid in Apollo': 1, 'unsubscribed or bounced here before': 1, 'no-reply or similar': 1 },
     });
     assert.deepEqual((await lead(hello)).emails, h.emails);
+    assert.equal((await peopleOf(hello)).length, 1, 'nobody is saved twice');
 
     // A file with the app's own columns merges the same way: the new address is saved on the lead it belongs to.
     const own = await upload('company,email,website,notes\nImptest Hello,press@imptest-hello.com.au,imptest-hello.com.au,From a list\n');
@@ -3114,4 +3137,278 @@ test('booking page: connect Google Calendar, free times, book, move, cancel, and
   assert.ok(mock.state.revoked.includes('rt-cal'));
   fresh();
   assert.equal((await api('GET', '/api/public/booking', null, { headers: site })).data.reason, 'not_connected');
+});
+
+test('finding people: the brand’s own site, then Hunter; an address is emailed only once our crawler sees it there and it’s verified', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const http = await import('node:http');
+  const { allowTestOrigin } = await import('../src/scraper/crawl/fetcher.js');
+  const { crawlSite } = await import('../src/scraper/crawl/site.js');
+  const { config } = await import('../src/config.js');
+  const enrich = await import('../src/enrich/runner.js');
+  const { saveWebsitePeople, backfillContacts } = await import('../src/enrich/contacts.js');
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const { db } = mods;
+  const servers = [];
+  const listen = (s) => new Promise((resolve) => { servers.push(s); s.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${s.address().port}/`)); });
+  const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o?.[k] ?? null]));
+
+  // Stand-in brand websites on this machine (all made up), each publishing its own addresses.
+  const sites = {};
+  const brandSite = async (domain, { quiet = false } = {}) => {
+    const pages = {
+      '/': `<html><head><title>Atelier</title></head><body><h1>Atelier</h1><p>Prints and objects made in Paddington, Sydney.</p>
+        <a href="/team">Team</a> <a href="/contact">Contact</a></body></html>`,
+      '/team': `<html><body><h2>Our Team</h2>
+        <div class="card"><p>Jane Smith</p><p>Founder &amp; Creative Director</p><a href="https://www.linkedin.com/in/jane-smith-123">LinkedIn</a></div>
+        <div class="card"><p>Tom Baker</p><p>Head of Marketing</p></div></body></html>`,
+      '/contact': `<html><body><h1>Contact</h1><p>General enquiries: <a href="mailto:hello@${domain}">hello@${domain}</a></p>
+        <p>Jane Smith: jane@${domain}</p>${quiet ? '<p>We do not accept unsolicited emails from agencies or vendors.</p>' : ''}</body></html>`,
+      '/journal': `<html><body><h1>Journal</h1><p>For press, write to Tom Baker at tom@${domain}.</p></body></html>`,
+      '/stockists': '<html><body><h1>Stockists</h1><p>Find us in Paddington.</p></body></html>',
+    };
+    const url = await listen(http.createServer((req, res) => {
+      const body = pages[new URL(req.url, 'http://x').pathname];
+      res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }).end(body || '<html><body>Not found</body></html>');
+    }));
+    allowTestOrigin(url);
+    sites[domain] = url;
+    return url;
+  };
+
+  // A stand-in Hunter: the people it knows at a domain, and its verifier. Every request is counted.
+  const hits = { search: [], verify: [] };
+  const hunterUrl = await listen(http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const send = (code, body) => res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+    if (u.searchParams.get('api_key') !== 'test-hunter-key') return send(401, { errors: [{ id: 'authentication_failed', code: 401, details: 'No user found' }] });
+    if (u.pathname === '/v2/domain-search') {
+      const domain = u.searchParams.get('domain');
+      hits.search.push(domain);
+      const site = sites[domain] || 'http://127.0.0.1:9/';
+      const person = (first, last, position, sources, extra = {}) => ({
+        value: `${first.toLowerCase()}@${domain}`, type: 'personal', confidence: 90, first_name: first, last_name: last, position, linkedin: null,
+        sources: sources.map((uri) => ({ uri, still_on_page: true })), verification: { date: null, status: null }, ...extra,
+      });
+      return send(200, { data: { domain, emails: [
+        person('Jane', 'Smith', 'Founder', [`${site}contact`]),
+        person('Tom', 'Baker', 'Head of Marketing', [`${site}journal`], { linkedin: 'tom-baker-42' }),
+        person('Rita', 'Moss', 'Director', [`${site}stockists`]), // that page doesn't show her address
+        person('Gus', 'Hale', 'CEO', ['https://www.linkedin.com/in/gus-hale', 'https://news-test.com.au/a-story']), // never on the brand's own site
+        { value: `info@${domain}`, type: 'generic', first_name: null, last_name: null, sources: [] },
+        { value: 'sam@agencytest.com.au', first_name: 'Sam', last_name: 'Lee', sources: [{ uri: `${site}contact`, still_on_page: true }] },
+      ] }, meta: { results: 6 } });
+    }
+    if (u.pathname === '/v2/email-verifier') {
+      const email = u.searchParams.get('email');
+      hits.verify.push(email);
+      const status = email.startsWith('jane@') ? 'valid' : (email.startsWith('tom@') ? 'accept_all' : 'invalid');
+      return send(200, { data: { email, status, result: status === 'valid' ? 'deliverable' : 'risky' } });
+    }
+    return send(404, { errors: [{ details: 'Not found' }] });
+  }));
+  allowTestOrigin(hunterUrl);
+  const before = { key: config.enrich.hunterKey, base: config.enrich.hunterBase };
+  Object.assign(config.enrich, { hunterKey: 'test-hunter-key', hunterBase: `${hunterUrl}v2` });
+
+  const made = [];
+  const newLead = async (domain, { site = {}, lead = {} } = {}) => {
+    const url = await brandSite(domain, site);
+    const id = await insertLead(db, {
+      company: `Enrichtest ${domain.split('.')[0].split('-')[1].toUpperCase()}`, domain, website_url: url, vertical: 'fashion', source: 'overture',
+      email: `hello@${domain}`, email_role: 'general', email_status: 'mx_ok', emails: [{ email: `hello@${domain}`, role: 'general', source_url: `${url}contact` }],
+      ...lead,
+    });
+    made.push(id);
+    return id;
+  };
+  const panel = async (id) => (await api('GET', `/api/leads/${id}`)).data;
+  const leadIds = async (q) => (await api('GET', `/api/leads?${q}&page_size=500`)).data.rows.map((x) => x.id).filter((id) => made.includes(id)).sort((x, y) => x - y);
+
+  try {
+    // People already on leads before the contacts table existed are copied over once.
+    const old = await insertLead(db, {
+      company: 'Enrichtest Old', domain: 'enrichtest-old.com.au', source: 'import', vertical: 'fashion',
+      emails: [{ email: 'mia@enrichtest-old.com.au', role: 'personal', name: 'Mia Chen', title: 'Founder', linkedin: 'http://www.linkedin.com/in/mia-test', source: 'apollo', verified: true }],
+    });
+    const crawled = await insertLead(db, {
+      company: 'Enrichtest Crawled', domain: 'enrichtest-crawled.com.au', source: 'overture', vertical: 'fashion', email: 'leo@enrichtest-crawled.com.au',
+      email_role: 'personal', first_name: 'Leo', contact_name: 'Leo Park, Creative Director', email_source_url: 'https://enrichtest-crawled.com.au/contact',
+    });
+    made.push(old, crawled);
+    assert.ok(await backfillContacts({ log: () => {} }) >= 2);
+    assert.equal(await backfillContacts({ log: () => {} }), 0, 'only once');
+    const backfilled = (await db.query(
+      `SELECT lead_id, full_name, title, source, linkedin_url, email, verification, verified_by, published_url FROM contacts WHERE lead_id = ANY($1) ORDER BY lead_id`,
+      [[old, crawled]],
+    )).rows;
+    assert.deepEqual(backfilled, [
+      { lead_id: old, full_name: 'Mia Chen', title: 'Founder', source: 'apollo', linkedin_url: 'https://www.linkedin.com/in/mia-test', email: 'mia@enrichtest-old.com.au',
+        verification: 'verified', verified_by: 'file', published_url: null },
+      { lead_id: crawled, full_name: 'Leo Park', title: 'Creative Director', source: 'website', linkedin_url: null, email: 'leo@enrichtest-crawled.com.au',
+        verification: null, verified_by: null, published_url: 'https://enrichtest-crawled.com.au/contact' },
+    ]);
+
+    // A search keeps everyone the brand's own site names, with the LinkedIn link its team page gives.
+    const searched = await newLead('enrichtest-h.com.au');
+    const crawl = await crawlSite(sites['enrichtest-h.com.au']);
+    assert.equal(crawl.ok, true, crawl.reason);
+    // The search passes the lead's own domain, as it does for a real site (src/scraper/pipeline.js).
+    assert.equal(await saveWebsitePeople(searched, { ...crawl, domain: 'enrichtest-h.com.au' }), 2);
+    const seen = (await panel(searched)).people;
+    assert.deepEqual(seen.map((p) => pick(p, ['full_name', 'title', 'source', 'linkedin_url', 'email', 'published_url'])), [
+      { full_name: 'Jane Smith', title: 'Founder', source: 'website', linkedin_url: 'https://www.linkedin.com/in/jane-smith-123',
+        email: 'jane@enrichtest-h.com.au', published_url: `${sites['enrichtest-h.com.au']}contact` },
+      { full_name: 'Tom Baker', title: 'Head of Marketing', source: 'website', linkedin_url: null, email: null, published_url: null },
+    ]);
+
+    // 1. "Find people" with Hunter off: the brand's site is read again, Hunter isn't asked, and nobody's emails move.
+    const a = await newLead('enrichtest-a.com.au');
+    const siteA = sites['enrichtest-a.com.au'];
+    assert.equal((await api('POST', '/api/leads/999999/enrich')).status, 404);
+    assert.equal((await api('POST', '/api/leads/abc/enrich')).status, 404);
+    let r = await api('POST', `/api/leads/${a}/enrich`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(pick(r.data.enrichment, ['state', 'requested_by']), { state: 'queued', requested_by: 'lead' });
+    assert.deepEqual(await leadIds('person=finding'), [a]);
+    await enrich.runEnrichmentNow();
+    assert.deepEqual(hits, { search: [], verify: [] }, 'Hunter is off until switched on');
+    let p = await panel(a);
+    assert.deepEqual(p.finder, { hunter: false, hunter_key: true });
+    assert.equal(p.enrichment.state, 'done');
+    assert.equal(p.enrichment.note, '2 people, 1 with LinkedIn.');
+    assert.equal(p.enrichment.steps, undefined, 'the steps stay on the server');
+    assert.equal(p.lead.email, 'hello@enrichtest-a.com.au', 'not verified, so emails don’t move');
+    assert.deepEqual(p.lead.emails.map((e) => pick(e, ['email', 'role', 'name', 'verified'])), [
+      { email: 'hello@enrichtest-a.com.au', role: 'general', name: null, verified: null },
+      { email: 'jane@enrichtest-a.com.au', role: 'personal', name: 'Jane Smith', verified: null },
+    ], 'the site’s own addresses can be picked by hand (“Use this one”)');
+
+    // 2. Hunter switched on (settings are checked and kept within limits).
+    r = await api('PUT', '/api/settings', { scraper: { hunter_enabled: 'yes', hunter_search_monthly_limit: '3.6', hunter_verify_monthly_limit: -4 } });
+    assert.deepEqual(pick(r.data.settings.scraper, ['hunter_enabled', 'hunter_search_monthly_limit', 'hunter_verify_monthly_limit']),
+      { hunter_enabled: true, hunter_search_monthly_limit: 4, hunter_verify_monthly_limit: 0 });
+    r = await api('PUT', '/api/settings', { scraper: { hunter_search_monthly_limit: 1e9, hunter_verify_monthly_limit: 50 } });
+    assert.equal(r.data.settings.scraper.hunter_search_monthly_limit, 100000);
+    await api('PUT', '/api/settings', { scraper: { hunter_search_monthly_limit: 25 } });
+
+    await api('POST', `/api/leads/${a}/enrich`);
+    await enrich.runEnrichmentNow();
+    assert.deepEqual(hits.search, ['enrichtest-a.com.au']);
+    assert.deepEqual(hits.verify, ['jane@enrichtest-a.com.au', 'tom@enrichtest-a.com.au'], 'only addresses seen on the brand’s own site, two at most');
+    p = await panel(a);
+    assert.deepEqual(p.finder, { hunter: true, hunter_key: true });
+    assert.deepEqual(pick(p.lead, ['email', 'email_role', 'email_status', 'email_source_url', 'first_name', 'contact_name']), {
+      email: 'jane@enrichtest-a.com.au', email_role: 'personal', email_status: 'unchecked', email_source_url: `${siteA}contact`,
+      first_name: 'Jane', contact_name: 'Jane Smith, Founder',
+    }, 'seen on the brand’s own site and valid: emails now go to her');
+    assert.deepEqual(p.lead.emails.map((e) => [e.email, e.verified ?? null]), [
+      ['hello@enrichtest-a.com.au', null], // the shared inbox stays on the list, so it can be chosen again
+      ['jane@enrichtest-a.com.au', true],
+      ['tom@enrichtest-a.com.au', null], // our crawler found it on the journal page; Hunter's verifier couldn't confirm it
+    ]);
+    const who = Object.fromEntries(p.people.map((x) => [x.full_name, x]));
+    assert.deepEqual(Object.keys(who).sort(), ['Gus Hale', 'Jane Smith', 'Rita Moss', 'Tom Baker'], 'nameless info@ and an agency’s address are left out');
+    const fields = ['source', 'title', 'linkedin_url', 'linkedin_source', 'email', 'email_source', 'published_url', 'verification', 'verified_by'];
+    assert.deepEqual(pick(who['Jane Smith'], fields), {
+      source: 'website', title: 'Founder', linkedin_url: 'https://www.linkedin.com/in/jane-smith-123', linkedin_source: 'website',
+      email: 'jane@enrichtest-a.com.au', email_source: 'website', published_url: `${siteA}contact`, verification: 'valid', verified_by: 'hunter',
+    });
+    assert.deepEqual(pick(who['Tom Baker'], fields), {
+      source: 'website', title: 'Head of Marketing', linkedin_url: 'https://www.linkedin.com/in/tom-baker-42', linkedin_source: 'hunter',
+      email: 'tom@enrichtest-a.com.au', email_source: 'hunter', published_url: `${siteA}journal`, verification: 'accept_all', verified_by: 'hunter',
+    });
+    assert.deepEqual(pick(who['Rita Moss'], ['source', 'email', 'published_url', 'verification']),
+      { source: 'hunter', email: 'rita@enrichtest-a.com.au', published_url: null, verification: null }, 'Hunter’s page doesn’t show her address: a suggestion only');
+    assert.deepEqual(pick(who['Gus Hale'], ['source', 'email', 'published_url', 'verification']),
+      { source: 'hunter', email: 'gus@enrichtest-a.com.au', published_url: null, verification: null }, 'only on LinkedIn and another site: never checked');
+    assert.equal(p.enrichment.note, '4 people, 2 with LinkedIn, 1 verified, emails now go to jane@enrichtest-a.com.au.');
+    const usage = (await api('GET', '/api/settings')).data.meta.paid_usage;
+    assert.deepEqual([usage.hunter_search, usage.hunter_verify], [{ used: 1, limit: 25 }, { used: 2, limit: 50 }]);
+
+    // The Leads page's People filter and the export's person columns.
+    assert.deepEqual(await leadIds('person=finding'), []);
+    assert.ok((await leadIds('person=verified')).includes(a));
+    assert.ok(!(await leadIds('person=verified')).includes(searched));
+    assert.ok((await leadIds('person=linkedin')).includes(searched));
+    assert.ok((await leadIds('person=none')).every((id) => ![a, searched].includes(id)));
+    const exported = (await api('GET', '/api/leads/export.csv?person=verified')).data.trim().split('\n');
+    assert.deepEqual(exported[0].split(',').slice(-7), ['person_name', 'person_title', 'person_linkedin', 'person_email', 'person_email_check',
+      'person_email_seen_on', 'person_source']);
+    assert.deepEqual(exported.find((l) => l.startsWith('Enrichtest A,')).split(',').slice(-7), [
+      'Jane Smith', 'Founder', 'https://www.linkedin.com/in/jane-smith-123', 'jane@enrichtest-a.com.au', 'valid', `${siteA}contact`, 'website',
+    ]);
+
+    // 3. A lead that's been emailed keeps its address; one whose site asks not to be contacted is marked, and Hunter isn't asked.
+    const d = await newLead('enrichtest-d.com.au');
+    await db.query("UPDATE leads SET status = 'contacted', last_contacted_at = NOW() WHERE id = $1", [d]);
+    const e = await newLead('enrichtest-e.com.au', { site: { quiet: true } });
+    assert.equal((await api('POST', '/api/leads/enrich', { ids: [] })).status, 400);
+    r = await api('POST', '/api/leads/enrich', { ids: [d, e, 999999] });
+    assert.equal(r.data.queued, 2);
+    assert.equal(r.data.finding.queued, 2);
+    await enrich.runEnrichmentNow();
+    assert.ok(hits.search.includes('enrichtest-d.com.au'));
+    assert.ok(!hits.search.includes('enrichtest-e.com.au'), 'not asked about a site that asks not to be contacted');
+    const pd = await panel(d);
+    assert.equal(pd.lead.email, 'hello@enrichtest-d.com.au', 'already emailed: its address never moves');
+    assert.equal(pd.lead.emails.find((x) => x.email === 'jane@enrichtest-d.com.au')?.verified, true, 'the checked address can still be picked by hand');
+    const pe = await panel(e);
+    assert.equal(pe.lead.no_solicit, true);
+    assert.match(pe.lead.no_solicit_evidence, /We do not accept unsolicited emails/);
+    assert.match(pe.enrichment.note, /The website asks not to be contacted/);
+    assert.equal(pe.lead.email, 'hello@enrichtest-e.com.au');
+
+    // 4. Asked again within 30 days: Hunter's earlier answer and checks are used, nothing is paid for twice.
+    const counts = { search: hits.search.length, verify: hits.verify.length };
+    await api('POST', `/api/leads/${a}/enrich`);
+    await enrich.runEnrichmentNow();
+    assert.deepEqual({ search: hits.search.length, verify: hits.verify.length }, counts);
+    assert.equal((await panel(a)).lead.email, 'jane@enrichtest-a.com.au');
+
+    // 5. A Hunter request whose answer was lost in a restart isn't sent again.
+    const f = await newLead('enrichtest-f.com.au');
+    await db.query(
+      `INSERT INTO enrichment (lead_id, state, requested_by, steps) VALUES ($1, 'queued', 'lead', $2::jsonb)`,
+      [f, JSON.stringify({ hunter: { started_at: new Date().toISOString() } })],
+    );
+    await enrich.runEnrichmentNow();
+    assert.ok(!hits.search.includes('enrichtest-f.com.au'));
+    const pf = await panel(f);
+    assert.match(pf.enrichment.note, /Hunter’s answer was lost in a restart and not asked again/);
+    // Jane's address is on her brand's own site and the verifier says valid, so emails go to her.
+    assert.ok(hits.verify.includes('jane@enrichtest-f.com.au'));
+    assert.equal(pf.lead.email, 'jane@enrichtest-f.com.au');
+
+    // 6. A month's limit used up: the site is still read, Hunter isn't asked, and the lead panel says why.
+    await api('PUT', '/api/settings', { scraper: { hunter_search_monthly_limit: 0, hunter_verify_monthly_limit: 0 } });
+    const g = await newLead('enrichtest-g.com.au');
+    const before6 = { search: hits.search.length, verify: hits.verify.length };
+    await api('POST', `/api/leads/${g}/enrich`);
+    await enrich.runEnrichmentNow();
+    assert.deepEqual({ search: hits.search.length, verify: hits.verify.length }, before6);
+    const pg = await panel(g);
+    assert.deepEqual(pg.people.map((x) => x.full_name), ['Jane Smith', 'Tom Baker']);
+    assert.match(pg.enrichment.note, /Hunter Domain Search: this month’s limit of 0 requests is used up\. It starts again next month/);
+    assert.doesNotMatch(pg.enrichment.note, /this search/);
+    assert.equal(pg.lead.email, 'hello@enrichtest-g.com.au');
+    await api('PUT', '/api/settings', { scraper: { hunter_search_monthly_limit: 25, hunter_verify_monthly_limit: 50 } });
+
+    // 7. It never makes a search wait: while one is queued or running, finding people holds back.
+    const search = await db.one(`INSERT INTO scrape_jobs (status) VALUES ('queued') RETURNING id`);
+    try {
+      await enrich.queueEnrichment([g]);
+      assert.equal(await enrich.enrichTick({ wait: true }), 'search_running');
+      assert.equal((await db.one('SELECT state FROM enrichment WHERE lead_id = $1', [g])).state, 'queued');
+    } finally {
+      await db.query('DELETE FROM scrape_jobs WHERE id = $1', [search.id]);
+    }
+  } finally {
+    Object.assign(config.enrich, { hunterKey: before.key, hunterBase: before.base });
+    await api('PUT', '/api/settings', { scraper: { hunter_enabled: false, hunter_search_monthly_limit: 25, hunter_verify_monthly_limit: 50 } });
+    await db.query("DELETE FROM api_usage WHERE source LIKE 'hunter%'");
+    await db.query('DELETE FROM leads WHERE id = ANY($1)', [made]);
+    await mods.settings.setState('contacts:backfill', null);
+    for (const s of servers) { s.closeAllConnections?.(); s.close(); }
+  }
 });

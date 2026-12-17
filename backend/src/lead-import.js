@@ -10,6 +10,7 @@ import { hostOf, rootDomain, normalizeWebsite, isNonBrandHost } from './scraper/
 import { VERTICALS } from './scraper/taxonomy.js';
 import { isSuppressed } from './email/suppress.js';
 import { cleanCompanyName, cleanTags } from './utils/text.js';
+import { saveImportedPerson } from './enrich/contacts.js';
 
 /** A column name as the import matches it: "Company Name for Emails" -> "company_name_for_emails". */
 const norm = (k) => String(k ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -65,7 +66,7 @@ const INDUSTRY_TO_VERTICAL = {
 
 const FREEMAIL = /^(gmail|googlemail|outlook|hotmail|live|icloud|me|yahoo|bigpond|optusnet|iinet|proton|protonmail)\./;
 const OTHER_CITIES = /^(melbourne|brisbane|perth|adelaide|hobart|darwin|canberra|gold coast|geelong|auckland|wellington|london|new york|los angeles|paris|milan|singapore|hong kong|tokyo|dubai)$/;
-const GENERIC_ROLES = ['general', 'marketing', 'sales', 'support', 'other', 'third_party'];
+export const GENERIC_ROLES = ['general', 'marketing', 'sales', 'support', 'other', 'third_party'];
 const MAX_EMAILS = 12;
 
 const lc = (v) => String(v ?? '').trim().toLowerCase();
@@ -198,7 +199,7 @@ function whoFor(entry, c) {
   return { first_name: k.firstName || null, contact_name: k.firstName ? k.contactName : null };
 }
 
-async function neverEmailed(lead) {
+export async function neverEmailed(lead) {
   if (lead.status !== 'new' || lead.last_contacted_at) return false;
   const used = await one(
     `SELECT 1 AS x FROM campaign_leads WHERE lead_id = $1 UNION ALL SELECT 1 FROM messages WHERE lead_id = $1 LIMIT 1`,
@@ -395,6 +396,8 @@ export async function importLeads(rows, { limit = 5000 } = {}) {
       );
       if (ins[0]) {
         created.add(ins[0].id);
+        // eslint-disable-next-line no-await-in-loop
+        await saveImportedPerson(ins[0].id, c, entries, source.tag);
         out.added += 1;
         out.contacts_added += entries.length;
         out.unverified += entries.filter((e) => !e.verified).length;
@@ -408,6 +411,9 @@ export async function importLeads(rows, { limit = 5000 } = {}) {
 
     // eslint-disable-next-line no-await-in-loop
     const changed = await mergeInto(lead, c, entries, { tag: source.tag, createdHere: created.has(lead.id), out });
+    // The row's person (name, title, LinkedIn page and the address the file gives as theirs) on the lead's People list.
+    // eslint-disable-next-line no-await-in-loop
+    await saveImportedPerson(lead.id, c, entries, source.tag);
     if (changed && !created.has(lead.id)) updated.add(lead.id);
     if (!changed) out.unchanged += 1;
   }

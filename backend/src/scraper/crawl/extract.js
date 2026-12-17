@@ -156,6 +156,16 @@ export function socialFromUrl(href) {
   return null;
 }
 
+// A person's LinkedIn page (/in/...). Only ever read as a link on a brand's own page (or taken from a CSV or Hunter),
+// never fetched: LinkedIn needs a login and forbids scraping.
+const LINKEDIN_PERSON_RE = /^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/([A-Za-z0-9_%-]{3,100})\/?(?:[?#].*)?$/i;
+
+/** "https://www.linkedin.com/in/jane-smith" for a link to someone's LinkedIn page, or null. */
+export function linkedinPersonUrl(href) {
+  const m = String(href || '').trim().match(LINKEDIN_PERSON_RE);
+  return m ? `https://www.linkedin.com/in/${m[1].toLowerCase()}` : null;
+}
+
 // ---------------------------------------------------------------------------
 // Platform & JSON-LD
 // ---------------------------------------------------------------------------
@@ -187,7 +197,8 @@ function walkJsonLd(node, out, persons, depth = 0) {
   }
   // People with a job title (team members, founders); article authors have none and are skipped.
   if (/\bPerson\b/.test(type) && typeof node.name === 'string' && typeof node.jobTitle === 'string') {
-    persons.push({ name: node.name, title: node.jobTitle });
+    const linkedin = [].concat(node.sameAs || [], node.url || []).map((u) => (typeof u === 'string' ? linkedinPersonUrl(u) : null)).find(Boolean);
+    persons.push({ name: node.name, title: node.jobTitle, ...(linkedin ? { linkedin } : {}) });
   }
   for (const v of Object.values(node)) {
     if (v && typeof v === 'object' && v !== node['@graph']) walkJsonLd(v, out, persons, depth + 1);
@@ -243,6 +254,18 @@ export function parseJsonLd($) {
 
 function absolutize(href, base) {
   try { return new URL(href, base).toString(); } catch { return null; }
+}
+
+/** The words around a link: the smallest block it sits in that holds a few words (a team member's card), or ''. */
+function linkContext($, el) {
+  let node = $(el).parent();
+  for (let i = 0; i < 5 && node.length && node[0].type === 'tag' && !/^(body|html|main)$/i.test(node[0].name); i += 1) {
+    const t = node.text().replace(/\s+/g, ' ').trim();
+    if (t.length > 300) break;
+    if (/\p{L}{2,}\s+\p{L}{2,}/u.test(t)) return t;
+    node = node.parent();
+  }
+  return '';
 }
 
 export function extractPage(html, pageUrl) {
@@ -322,6 +345,17 @@ export function extractPage(html, pageUrl) {
   for (const e of emailsFromText(text)) addEmail(e, 'text');
   for (const p of phonesFromText(text)) phones.add(p);
 
+  // People's LinkedIn links on the page (a team page's cards), with their words, to tell whose each one is.
+  const personLinks = [];
+  const addPersonLink = (url, label, context) => {
+    if (url && personLinks.length < 60 && !personLinks.some((l) => l.url === url)) personLinks.push({ url, label, context });
+  };
+  $('a[href*="linkedin.com/in/" i]').each((_, el) => {
+    const label = [$(el).text(), $(el).attr('aria-label'), $(el).attr('title')].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+    addPersonLink(linkedinPersonUrl(absolutize($(el).attr('href'), pageUrl)), label, linkContext($, el));
+  });
+  for (const p of jsonLd.people) if (p.linkedin) addPersonLink(p.linkedin, p.name, p.name);
+
   return {
     url: pageUrl,
     title,
@@ -342,5 +376,6 @@ export function extractPage(html, pageUrl) {
     flash,
     abn: (text.match(/\bA\.?B\.?N\.?[:\s]*((?:\d\s?){11})\b/i)?.[1] || '').replace(/\s/g, '') || null,
     people: findPeople(text, jsonLd.people),
+    personLinks,
   };
 }

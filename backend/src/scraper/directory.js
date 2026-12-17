@@ -20,6 +20,8 @@ const RETRY_REFRESH_AFTER_MS = 15 * 60 * 1000;
 // How often an idle server checks whether the directory is due for a refresh.
 const IDLE_CHECK_MS = 2 * 60 * 60 * 1000;
 let building = null; // the build in progress (one at a time)
+/** True while the directory downloads (about 250 MB for a few seconds): other heavy work waits for it. */
+export const directoryBuilding = () => Boolean(building);
 
 export async function directoryStatus() {
   const [state, count] = await Promise.all([

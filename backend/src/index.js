@@ -26,6 +26,8 @@ import { startJobRunner, stopJobRunner } from './jobs/runner.js';
 import { warmDirectory } from './scraper/directory.js';
 import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
+import { startEnricher, stopEnricher } from './enrich/runner.js';
+import { backfillContacts } from './enrich/contacts.js';
 import { startPostmasterSync, stopPostmasterSync } from './email/postmaster.js';
 import { googleSpamGuard } from './email/reputation.js';
 import { isBadValueError } from './utils/input.js';
@@ -206,6 +208,9 @@ if (isMain) {
       warmDirectory();
       startSender();
       startInboxSync();
+      // "Find people": one lead at a time, while no search runs. The people already on leads are listed once.
+      backfillContacts().catch((err) => console.error('[contacts] listing the people already on leads failed:', err.message));
+      startEnricher();
       // Google's spam rate for the domain, a few times a day; a high number pauses sending straight away.
       startPostmasterSync({ afterSync: () => googleSpamGuard() });
       // Calls moved, deleted or declined in Google Calendar, every 10 minutes.
@@ -228,6 +233,7 @@ if (isMain) {
     await Promise.allSettled([
       stopJobRunner({ reason: why === 'crash' ? 'crash' : 'shutdown', waitMs: 15000 }),
       stopSender({ waitMs: 15000 }),
+      stopEnricher({ waitMs: 10000 }),
     ]);
     await pool.end().catch(() => {});
     process.exit(code);

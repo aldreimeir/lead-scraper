@@ -2,8 +2,8 @@ import { config } from '../../config.js';
 import { fetchText, fetchJson, robotsAllows } from './fetcher.js';
 import { extractPage } from './extract.js';
 import { hostOf, normalizeWebsite, isNonBrandHost, looksParked, detectNoSolicit } from '../filters.js';
-import { rankEmails, isGoodPrimary, aliasDomainsOf, median } from '../score.js';
-import { mergePeople } from './people.js';
+import { rankEmails, isGoodPrimary, aliasDomainsOf, median, classifyEmail } from '../score.js';
+import { mergePeople, linkPeople, personForEmail } from './people.js';
 import { parseAuAddresses, sydneyStatement, otherCityStatement, isSydneyLandline } from '../sydney.js';
 import { cleanCompanyName } from '../../utils/text.js';
 import { copyrightYear, oldBuilder, refreshSigns } from '../refresh.js';
@@ -148,6 +148,64 @@ function shopifyInsights(meta, productsJson, brandName) {
   return out;
 }
 
+/** Each page's people, with the page they're named on and the LinkedIn link the page gives for them. */
+function pagePeople(pages) {
+  return pages.map((p) => linkPeople(p.people || [], p.personLinks || []).map((x) => ({
+    ...x,
+    source_url: p.url,
+    ...(x.linkedin ? { linkedin_source_url: p.url } : {}),
+  })));
+}
+
+/**
+ * The people at a brand, read from its own website only (src/enrich/): the homepage, then its team, about,
+ * contact and press pages. Returns { ok, domain, people, emails, noSolicit, pageUrls } or { ok: false, reason }.
+ * People carry the page that named them and any LinkedIn link it gave; addresses carry the page they're on.
+ */
+export async function crawlPeople(websiteUrl, { signal, budgetMs = 25000, maxPages = 6, respectRobots = false } = {}) {
+  const start = normalizeWebsite(websiteUrl);
+  if (!start) return { ok: false, reason: 'no_website' };
+  if (isNonBrandHost(hostOf(start))) return { ok: false, reason: 'not_a_brand_site' };
+  const budget = AbortSignal.timeout(budgetMs);
+  const sig = signal ? AbortSignal.any([budget, signal]) : budget;
+  const allow = async (u) => (!respectRobots || robotsAllows(u, { signal: sig }));
+  if (!(await allow(start))) return { ok: false, reason: 'robots_disallowed' };
+  const home = await fetchText(start, { signal: sig });
+  if (!home.ok || !home.text) return { ok: false, reason: home.error || 'unreachable', status: home.status };
+  const finalUrl = home.url || start;
+  const domain = hostOf(finalUrl);
+  if (isNonBrandHost(domain)) return { ok: false, reason: 'redirects_to_platform', domain };
+  const homePage = extractPage(home.text, finalUrl);
+  const pages = [homePage];
+  const localePrefix = LOCALE_RE.exec(new URL(finalUrl).pathname)?.[1] || null;
+  const ranked = pickPages(homePage.links, domain, localePrefix);
+  const wanted = [
+    ...ranked.filter((p) => p.intent === 'team').slice(0, 2),
+    ...['about', 'contact', 'press'].map((i) => ranked.find((p) => p.intent === i)).filter(Boolean),
+  ].map((p) => p.url).filter((u, i, all) => all.indexOf(u) === i).slice(0, Math.max(0, maxPages - 1));
+  await Promise.all(wanted.map(async (url) => {
+    if (sig.aborted || !(await allow(url))) return;
+    const r = await fetchText(url, { signal: sig });
+    if (!r.ok || !r.text) return;
+    const landed = new URL(r.url || url);
+    if (landed.host.replace(/^www\./, '') !== new URL(url).host.replace(/^www\./, '')) return; // left the brand's site
+    pages.push(extractPage(r.text, landed.toString()));
+  }));
+  const emails = pages.flatMap((p) => p.emails.map((e) => ({ email: e.email, source_url: p.url })))
+    .filter((e, i, all) => all.findIndex((x) => x.email === e.email) === i);
+  const own = (e) => { const k = classifyEmail(e, domain); return k.role !== 'blocked' && (k.sameDomain || k.freemail); };
+  const people = mergePeople(pagePeople(pages), emails, { max: 12 }).map((p) => {
+    const mine = emails.find((e) => own(e.email) && personForEmail(e.email, [p]));
+    return mine ? { ...p, email: mine.email, email_source_url: mine.source_url } : p;
+  });
+  let noSolicit = null;
+  for (const p of pages) {
+    const evidence = detectNoSolicit(p.text);
+    if (evidence) { noSolicit = { evidence, url: p.url }; break; }
+  }
+  return { ok: true, domain, people, emails, noSolicit, pageUrls: pages.map((p) => p.url) };
+}
+
 /**
  * Crawl a brand website and return everything needed to qualify the lead.
  * Fast path: homepage, then the best 3 pages (plus Shopify endpoints) in parallel,
@@ -245,7 +303,7 @@ export async function crawlSite(websiteUrl, {
   await Promise.all([...wave1.map((u) => fetchPage(u)), ...shopifyTasks]);
 
   const allFound = () => pages.flatMap((p) => p.emails.map((e) => ({ ...e, source_url: p.url })));
-  const peopleNow = () => mergePeople(pages.map((p) => p.people), allFound());
+  const peopleNow = () => mergePeople(pagePeople(pages), allFound());
   const rank = () => rankEmails(allFound(), domain, aliasDomainsOf(allFound(), domain), peopleNow());
   let emails = rank();
 

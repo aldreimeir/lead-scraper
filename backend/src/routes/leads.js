@@ -25,6 +25,9 @@ import {
 import { googleSpamGuard, complaintReplyGuard } from '../email/reputation.js';
 import { cleanCompanyName, cleanTag, cleanTags } from '../utils/text.js';
 import { importLeads } from '../lead-import.js';
+import { listContacts } from '../enrich/contacts.js';
+import { queueEnrichment, enrichmentFor, enrichmentCounts } from '../enrich/runner.js';
+import { hunterEnabled, hunterConfigured } from '../enrich/hunter.js';
 
 const r = Router();
 r.param('id', idParam);
@@ -56,6 +59,26 @@ export const EMAIL_TYPES = ['personal', 'marketing', 'general', 'sales', 'suppor
 const EMAIL_TYPE_SQL = `CASE WHEN email IS NULL THEN 'none'
   WHEN email_role IN ('personal', 'marketing', 'general', 'sales', 'support', 'third_party') THEN email_role ELSE 'other' END`;
 
+// The People filter: what's known about the people at each lead's business (the contacts table, src/enrich/).
+export const PERSON_FILTERS = {
+  named: 'EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = leads.id)',
+  verified: `EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = leads.id AND c.email IS NOT NULL AND c.verification IN ('valid', 'verified'))`,
+  linkedin: 'EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = leads.id AND c.linkedin_url IS NOT NULL)',
+  none: 'NOT EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = leads.id)',
+  finding: `EXISTS (SELECT 1 FROM enrichment e WHERE e.lead_id = leads.id AND e.state IN ('queued', 'working'))`,
+};
+
+// The person shown for a lead in the export: the one its emails go to, else a checked address, else the most senior.
+const EXPORT_PERSON = `(SELECT jsonb_build_object('name', c.full_name, 'title', c.title, 'linkedin', c.linkedin_url, 'email', c.email,
+    'check', c.verification, 'seen_on', c.published_url, 'source', c.source)
+  FROM contacts c WHERE c.lead_id = leads.id
+  ORDER BY (c.email IS NOT NULL AND LOWER(c.email) = LOWER(leads.email)) DESC, (c.verification IN ('valid', 'verified')) DESC NULLS LAST,
+    c.weight DESC, c.id LIMIT 1) AS person_`;
+const PERSON_COLUMNS = [
+  ['person_name', 'name'], ['person_title', 'title'], ['person_linkedin', 'linkedin'], ['person_email', 'email'],
+  ['person_email_check', 'check'], ['person_email_seen_on', 'seen_on'], ['person_source', 'source'],
+];
+
 function buildFilter(q) {
   const where = [];
   const params = [];
@@ -85,6 +108,7 @@ function buildFilter(q) {
   if (q.not_in_campaign === 'true') where.push('NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id)');
   if (q.tag) add('$? = ANY(tags)', cleanTag(q.tag));
   if (q.why_now === 'true') where.push(`jsonb_array_length(why_now) > 0`);
+  if (q.person && PERSON_FILTERS[q.person]) where.push(PERSON_FILTERS[q.person]);
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
 }
 
@@ -99,7 +123,9 @@ r.get('/leads', async (req, res) => {
     query(
       `SELECT id, company, domain, website_url, email, email_role, email_status, contact_name, first_name, vertical, lead_type,
          category, suburb, phone, instagram, quality_score, tier, sydney_confidence, status, price_median, source, created_at,
-         last_contacted_at, replied_at, booked_at, no_solicit, contact_form_url, tags, why_now
+         last_contacted_at, replied_at, booked_at, no_solicit, contact_form_url, tags, why_now,
+         (SELECT COUNT(*)::int FROM contacts c WHERE c.lead_id = leads.id) AS people_count,
+         (SELECT e.state FROM enrichment e WHERE e.lead_id = leads.id) AS finding
        FROM leads ${sql} ORDER BY ${order} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     ),
@@ -107,7 +133,7 @@ r.get('/leads', async (req, res) => {
     query(`SELECT ${EMAIL_TYPE_SQL} AS type, COUNT(*)::int AS n FROM leads ${others.sql} GROUP BY 1`, others.params),
   ]);
   const emailTypes = Object.fromEntries(EMAIL_TYPES.map((t) => [t, types.rows.find((x) => x.type === t)?.n || 0]));
-  res.json({ rows, total: total.n, page, pageSize, email_types: emailTypes });
+  res.json({ rows, total: total.n, page, pageSize, email_types: emailTypes, finding: await enrichmentCounts() });
 });
 
 // Sent in pieces of EXPORT_CHUNK leads read through a cursor, so a big export never sits in memory whole.
@@ -131,7 +157,7 @@ r.get('/leads/export.csv', async (req, res) => {
        SELECT company, email, email_role, contact_name, first_name, website_url, domain, vertical, lead_type, category, suburb, postcode,
          phone, instagram, linkedin, quality_score, tier, sydney_confidence, sydney_evidence, price_median, status, source, email_source_url,
          contact_form_url, notes, array_to_string(tags, '; ') AS tags,
-         (SELECT string_agg(s->>'label', '; ') FROM jsonb_array_elements(why_now) s) AS why_now, created_at
+         (SELECT string_agg(s->>'label', '; ') FROM jsonb_array_elements(why_now) s) AS why_now, created_at, ${EXPORT_PERSON}
        FROM leads ${sql} ORDER BY quality_score DESC NULLS LAST, id`,
       params,
     );
@@ -140,14 +166,15 @@ r.get('/leads/export.csv', async (req, res) => {
       // eslint-disable-next-line no-await-in-loop
       const { rows, fields } = await client.query(`FETCH ${EXPORT_CHUNK} FROM lead_export`);
       if (!columns) {
-        columns = fields.map((f) => f.name);
+        columns = [...fields.map((f) => f.name).filter((c) => c !== 'person_'), ...PERSON_COLUMNS.map(([c]) => c)];
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="sydney-leads-${new Date().toISOString().slice(0, 10)}.csv"`);
         res.write(stringifyCsv([], columns));
       }
       if (!rows.length) break;
+      const out = rows.map(({ person_: p, ...rest }) => ({ ...rest, ...Object.fromEntries(PERSON_COLUMNS.map(([c, k]) => [c, p?.[k] ?? null])) }));
       // eslint-disable-next-line no-await-in-loop
-      if (!res.write(stringifyCsv(rows, columns, { header: false, timeZone }))) await drainedOrClosed(res);
+      if (!res.write(stringifyCsv(out, columns, { header: false, timeZone }))) await drainedOrClosed(res);
     }
     await client.query('CLOSE lead_export');
     await client.query('COMMIT');
@@ -186,16 +213,42 @@ r.post('/leads/bulk-tag', async (req, res) => {
   res.json({ updated: rowCount, add, remove });
 });
 
+// "Find people" on the selected leads: each goes in the queue the enrichment loop works through (src/enrich/runner.js).
+r.post('/leads/enrich', async (req, res) => {
+  const ids = parseIds(req.body?.ids).slice(0, 5000);
+  if (!ids.length) return res.status(400).json({ message: 'No leads selected.' });
+  const queued = await queueEnrichment(ids, { requestedBy: 'bulk' });
+  res.json({ queued, finding: await enrichmentCounts() });
+});
+
+// "Find people" on one lead: it goes to the front of the queue.
+r.post('/leads/:id/enrich', async (req, res) => {
+  const queued = await queueEnrichment([req.params.id], { priority: 1, requestedBy: 'lead' });
+  if (!queued) return res.status(404).json({ message: 'Not found' });
+  res.json({ enrichment: await enrichmentFor(req.params.id) });
+});
+
 r.get('/leads/:id', async (req, res) => {
   const lead = await one('SELECT * FROM leads WHERE id = $1', [req.params.id]);
   if (!lead) return res.status(404).json({ message: 'Not found' });
-  const [{ rows: messages }, { rows: campaigns }] = await Promise.all([
+  const [{ rows: messages }, { rows: campaigns }, people, enrichment, settings] = await Promise.all([
     query(`SELECT id, direction, kind, subject, snippet, to_email, from_email, step_order, campaign_id, created_at
            FROM messages WHERE lead_id = $1 ORDER BY created_at DESC LIMIT 100`, [lead.id]),
     query(`SELECT cl.id, cl.status, cl.next_step, cl.next_send_at, cl.error, cl.paused_at, c.id AS campaign_id, c.name, c.status AS campaign_status, c.origin
            FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE cl.lead_id = $1 ORDER BY cl.added_at DESC`, [lead.id]),
+    listContacts(lead.id),
+    enrichmentFor(lead.id),
+    getSettings(),
   ]);
-  res.json({ lead, messages, campaigns, suppressed: lead.email ? await isSuppressed(lead.email) : false });
+  res.json({
+    lead,
+    messages,
+    campaigns,
+    people,
+    enrichment: enrichment ? { ...enrichment, steps: undefined } : null,
+    finder: { hunter: hunterEnabled(settings), hunter_key: hunterConfigured() },
+    suppressed: lead.email ? await isSuppressed(lead.email) : false,
+  });
 });
 
 const EDITABLE = ['company', 'email', 'contact_name', 'first_name', 'personal_line', 'notes', 'status', 'tags', 'vertical', 'lead_type', 'phone', 'suburb', 'category'];

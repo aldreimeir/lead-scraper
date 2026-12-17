@@ -311,7 +311,7 @@ export function personForEmail(email, people = []) {
  * Combines what every page said about people: repeated mentions and a matching inbox raise
  * confidence, and only confident names are kept, most senior first.
  */
-export function mergePeople(lists, emails = []) {
+export function mergePeople(lists, emails = [], { max = 6 } = {}) {
   const byName = new Map();
   for (const list of lists) {
     for (const p of list || []) {
@@ -321,6 +321,9 @@ export function mergePeople(lists, emails = []) {
       cur.mentions += 1;
       cur.confidence = Math.max(cur.confidence, p.confidence);
       if (p.weight > cur.weight) { cur.title = p.title; cur.weight = p.weight; }
+      // The first page that named them, and the first LinkedIn link a page gave for them.
+      if (!cur.source_url && p.source_url) cur.source_url = p.source_url;
+      if (!cur.linkedin && p.linkedin) { cur.linkedin = p.linkedin; cur.linkedin_source_url = p.linkedin_source_url || p.source_url || null; }
     }
   }
   const locals = emails.map((e) => (typeof e === 'string' ? e : e?.email)).filter(Boolean);
@@ -328,11 +331,74 @@ export function mergePeople(lists, emails = []) {
     .map((p) => {
       let confidence = p.confidence + (p.mentions >= 2 ? 1 : 0);
       if (locals.some((e) => personForEmail(e, [p]))) confidence += 3;
-      return { name: p.name, title: p.title, weight: p.weight, confidence, mentions: p.mentions };
+      return {
+        name: p.name,
+        title: p.title,
+        weight: p.weight,
+        confidence,
+        mentions: p.mentions,
+        ...(p.source_url ? { source_url: p.source_url } : {}),
+        ...(p.linkedin ? { linkedin: p.linkedin, linkedin_source_url: p.linkedin_source_url || p.source_url || null } : {}),
+      };
     })
     .filter((p) => p.confidence >= 3)
     .sort((a, b) => b.weight - a.weight || b.confidence - a.confidence || b.mentions - a.mentions)
-    .slice(0, 6);
+    .slice(0, max);
+}
+
+/** How senior and relevant a job title is, on the same scale as the people found on websites (0 if none of ROLES). */
+export function titleWeight(title) {
+  const toks = tokenize(title);
+  let best = 0;
+  for (let i = 0; i < toks.length; i += 1) {
+    const r = roleAt(toks, i);
+    if (r && r.weight > best) best = r.weight;
+  }
+  return best;
+}
+
+const words = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+const nameParts = (name) => words(name).filter((w) => !PARTICLES.has(w) && !HONORIFICS.has(w));
+
+/**
+ * Which person a LinkedIn link on a page belongs to: its address (/in/jane-smith), its own words ("Jane Smith on
+ * LinkedIn") or the card it sits in, when that card names only one of the people on the page. A link that could be
+ * either of two people is left out. Returns the people with `linkedin` added; the links are only read, never fetched.
+ */
+export function linkPeople(people = [], links = []) {
+  if (!people.length || !links.length) return people;
+  const named = people.map((p) => {
+    const parts = nameParts(p.name);
+    return { first: parts[0], last: parts.length > 1 ? parts[parts.length - 1] : null };
+  });
+  const has = (ws, n) => n.first && n.last && ws.includes(n.first) && ws.includes(n.last);
+  const strength = (link, n) => {
+    if (!n.first || !n.last || n.first.length < 2) return 0;
+    const slug = String(link.url).split('/in/')[1] || '';
+    const toks = words(slug.replace(/[0-9]+/g, ' '));
+    const compact = toks.join('');
+    if ((toks.includes(n.first) && toks.includes(n.last)) || compact.startsWith(n.first + n.last)
+      || (n.last.length >= 4 && compact === n.first[0] + n.last)) return 3;
+    if (has(words(link.label), n)) return 2;
+    const ctx = words(link.context);
+    if (has(ctx, n) && named.filter((o) => has(ctx, o)).length === 1) return 1;
+    return 0;
+  };
+  const out = people.map((p) => ({ ...p }));
+  const pairs = [];
+  for (const link of links) {
+    const scores = named.map((n) => strength(link, n));
+    const best = Math.max(...scores);
+    if (best > 0 && scores.filter((x) => x === best).length === 1) pairs.push({ link, i: scores.indexOf(best), best });
+  }
+  pairs.sort((a, b) => b.best - a.best);
+  const used = new Set();
+  for (const { link, i } of pairs) {
+    if (out[i].linkedin || used.has(link.url)) continue;
+    out[i].linkedin = link.url;
+    used.add(link.url);
+  }
+  return out;
 }
 
 /** "Jane Smith, Founder" */

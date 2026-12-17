@@ -444,3 +444,57 @@ CREATE INDEX IF NOT EXISTS idx_bookings_lead ON bookings(lead_id);
 CREATE INDEX IF NOT EXISTS idx_bookings_email ON bookings(LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_bookings_created ON bookings(created_at);
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS booked_at TIMESTAMPTZ; -- their latest call booked (status 'booked')
+
+-- The people at each lead's business (src/enrich/): one row per person per lead, from three places only:
+-- the brand's own website (our crawler), a CSV you import (Apollo or similar), and Hunter when it's switched
+-- on. Each field keeps where it came from. A LinkedIn URL is only ever read from one of those three, never
+-- fetched. published_url is a page on the brand's own site where our crawler saw the address: the Spam Act
+-- basis (a conspicuously published address). verification is a verifier's answer (Hunter: valid, accept_all,
+-- unknown, invalid, webmail, disposable) or a file's (verified, unverified).
+CREATE TABLE IF NOT EXISTS contacts (
+  id SERIAL PRIMARY KEY,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  full_name TEXT NOT NULL,
+  title TEXT,
+  weight INTEGER NOT NULL DEFAULT 0, -- how senior and relevant the title is (people.js ROLES)
+  source TEXT NOT NULL, -- where the name and title came from: website | apollo | import | hunter
+  source_url TEXT, -- the page they were read on, or the page the provider cites
+  linkedin_url TEXT, -- their /in/ page: a link, never fetched
+  linkedin_source TEXT,
+  linkedin_source_url TEXT,
+  email TEXT,
+  email_source TEXT,
+  email_source_url TEXT, -- where the address was found (a provider may cite another site)
+  email_seen_on JSONB NOT NULL DEFAULT '[]'::JSONB, -- every page the provider cites, for checking on the brand's site
+  published_url TEXT,
+  published_at TIMESTAMPTZ,
+  verification TEXT,
+  verified_by TEXT, -- hunter | file
+  verified_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_contacts_person ON contacts(lead_id, LOWER(full_name));
+CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(LOWER(email)) WHERE email IS NOT NULL;
+
+-- Finding people for a lead (src/enrich/runner.js): one row per lead, worked through one lead at a time by
+-- a loop beside the sender. steps records each paid call before it's made and when it's answered, so a
+-- server that stops mid-call never pays for it twice.
+CREATE TABLE IF NOT EXISTS enrichment (
+  lead_id INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
+  state TEXT NOT NULL DEFAULT 'queued', -- queued | working | done | failed
+  priority INTEGER NOT NULL DEFAULT 0, -- 1: asked for from the lead panel, goes first
+  requested_by TEXT, -- lead | bulk | search
+  queued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  heartbeat_at TIMESTAMPTZ,
+  worker_id TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  steps JSONB NOT NULL DEFAULT '{}'::JSONB,
+  result JSONB,
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_enrichment_queue ON enrichment(priority DESC, queued_at) WHERE state = 'queued';
+-- "Also find people" on the Find page: the search queues each new lead for finding people.
+ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS find_people BOOLEAN NOT NULL DEFAULT FALSE;

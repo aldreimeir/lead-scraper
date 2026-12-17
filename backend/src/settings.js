@@ -73,6 +73,11 @@ export const DEFAULT_SETTINGS = {
     // amounts by default (Google Places Text Search: 1,000; Brave Search: about 1,000 with its $5 monthly credit).
     places_monthly_limit: 1000,
     brave_monthly_limit: 1000,
+    // Hunter (src/enrich/hunter.js) finds the people at a lead's business and checks their addresses. It's off until
+    // switched on, and needs HUNTER_API_KEY. The limits start low (Hunter's free plan, to confirm on hunter.io/pricing).
+    hunter_enabled: false,
+    hunter_search_monthly_limit: 25,
+    hunter_verify_monthly_limit: 50,
   },
   // The nightly search (src/jobs/nightly.js): between these times (the sending time zone, Sydney) the
   // server runs the most recent search started by hand again, and stops it at the end time.
@@ -147,6 +152,8 @@ const LIMITS = {
   'booking.buffer_minutes': [0, 120],
   'scraper.places_monthly_limit': [0, 100000],
   'scraper.brave_monthly_limit': [0, 100000],
+  'scraper.hunter_search_monthly_limit': [0, 100000],
+  'scraper.hunter_verify_monthly_limit': [0, 100000],
 };
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -311,7 +318,10 @@ function clampPatch(section, patch) {
     if ('first_name' in out) out.first_name = String(out.first_name || '').replace(/[<>{}\r\n]/g, '').trim().slice(0, 40);
   }
   if (section === 'scraper') {
-    for (const k of ['places_monthly_limit', 'brave_monthly_limit']) if (k in out) out[k] = Math.round(out[k]);
+    for (const k of ['places_monthly_limit', 'brave_monthly_limit', 'hunter_search_monthly_limit', 'hunter_verify_monthly_limit']) {
+      if (k in out) out[k] = Math.round(out[k]);
+    }
+    if ('hunter_enabled' in out) out.hunter_enabled = Boolean(out.hunter_enabled);
   }
   if (section === 'scraper' && 'blocked_domains' in out) {
     out.blocked_domains = (Array.isArray(out.blocked_domains) ? out.blocked_domains : String(out.blocked_domains || '').split(/[\s,]+/))

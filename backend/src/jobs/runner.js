@@ -134,8 +134,8 @@ export async function pump() {
 }
 
 const INSERT_JOB = `INSERT INTO scrape_jobs (verticals, lead_types, areas, keywords, seed_urls, sources, target_count, min_score,
-    require_email, strict_hq, schedule, next_run_at, parent_id, refresh_only, origin, deadline_at, log, status, stage)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, 'queued', 'Waiting to start')
+    require_email, strict_hq, schedule, next_run_at, parent_id, refresh_only, origin, deadline_at, log, find_people, status, stage)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, 'queued', 'Waiting to start')
   RETURNING *`;
 
 // Who started a search (origin), when a nightly one stops (deadlineAt) and its first notes (log) are
@@ -146,7 +146,7 @@ function jobParams(fields, { origin = 'manual', deadlineAt = null, log = [] } = 
     fields.seed_urls || [], fields.sources || [], fields.target_count || 50, fields.min_score ?? 40,
     fields.require_email !== false, Boolean(fields.strict_hq), fields.schedule || null,
     fields.schedule ? new Date(Date.now() + SCHEDULE_MS[fields.schedule]) : null, fields.parent_id || null,
-    Boolean(fields.refresh_only), origin, deadlineAt, JSON.stringify(log),
+    Boolean(fields.refresh_only), origin, deadlineAt, JSON.stringify(log), Boolean(fields.find_people),
   ];
 }
 

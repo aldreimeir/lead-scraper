@@ -8,6 +8,8 @@ import { mineEditorial } from './sources/editorial.js';
 import { resolveWebsite } from './sources/resolve.js';
 import { crawlSite } from './crawl/site.js';
 import { evaluateCrawl, insertLead, Rejection } from './evaluate.js';
+import { saveWebsitePeople } from '../enrich/contacts.js';
+import { queueEnrichment } from '../enrich/runner.js';
 import { hostOf, rootDomain, normalizeWebsite, isBlockedHost } from './filters.js';
 import { REJECT_CACHE_DAYS, rejectStillApplies } from './cache-rules.js';
 import { placesConfigured } from './sources/places.js';
@@ -486,6 +488,10 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
     if (!id) { stats.duplicates += 1; return; }
     existingDomains.add(root);
     if (lead.email) existingEmails.add(lead.email.toLowerCase());
+    // Everyone the site names, with their LinkedIn links from its own pages ("Also find people" looks further,
+    // once the search is over: src/enrich/runner.js).
+    await saveWebsitePeople(id, { ...crawl, domain: lead.domain || crawl.domain }).catch((err) => note('warn', `People at ${lead.company} not saved: ${err.message}`));
+    if (job.find_people) await queueEnrichment([id], { requestedBy: 'search' }).catch(() => {});
     stats.qualified += 1;
     bumpSource(candidate.source, 'qualified');
     note('ok', `✓ ${lead.company} — ${lead.email || 'contact form'} · ${lead.suburb || 'Sydney'} · score ${lead.quality_score}`);

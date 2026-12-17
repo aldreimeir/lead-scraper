@@ -1851,12 +1851,12 @@ describe('the nightly search', async () => {
   it('copies every setting of the search it repeats except websites added by hand', () => {
     const src = {
       id: 7, verticals: ['fashion', 'beauty'], lead_types: ['brand'], areas: ['eastern'], keywords: 'bridal', target_count: 500,
-      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, schedule: 'daily', parent_id: 3,
+      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, find_people: true, schedule: 'daily', parent_id: 3,
       seed_urls: ['https://a.example'], sources: ['manual', 'osm', 'overture'], log: [{ msg: 'old' }], status: 'done', origin: 'manual',
     };
     assert.deepEqual(nightly.nightlyFields(src), {
       verticals: ['fashion', 'beauty'], lead_types: ['brand'], areas: ['eastern'], keywords: 'bridal', target_count: 500,
-      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, sources: ['osm', 'overture'],
+      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, find_people: true, sources: ['osm', 'overture'],
       seed_urls: [], schedule: null, parent_id: null,
     });
     assert.deepEqual(nightly.nightlyFields({ ...src, sources: ['manual'] }).sources, [], 'only hand-added websites: the recommended sources');
@@ -2263,6 +2263,158 @@ describe('monthly limits on the paid search APIs', () => {
     assert.equal(billingMonth(new Date('2026-12-01T09:00:00Z')), '2026-12');
     assert.equal(billingMonth(new Date('2027-01-01T07:59:00Z')), '2026-12');
     assert.equal(billingMonth(new Date('2027-01-01T08:00:00Z')), '2027-01');
+  });
+});
+
+describe('finding the people at a lead', async () => {
+  const hunter = await import('../src/enrich/hunter.js');
+  const { ownAddress, cleanPersonName } = await import('../src/enrich/contacts.js');
+  const { promotionChoice } = await import('../src/enrich/runner.js');
+  const { config } = await import('../src/config.js');
+
+  it('reads a person’s LinkedIn page from a link, and nothing else on LinkedIn', () => {
+    assert.equal(extract.linkedinPersonUrl('https://www.linkedin.com/in/Jane-Smith-123/'), 'https://www.linkedin.com/in/jane-smith-123');
+    assert.equal(extract.linkedinPersonUrl('http://au.linkedin.com/in/jane-smith?trk=profile'), 'https://www.linkedin.com/in/jane-smith');
+    assert.equal(extract.linkedinPersonUrl('https://linkedin.com/in/tom_baker#about'), 'https://www.linkedin.com/in/tom_baker');
+    for (const bad of [
+      'https://www.linkedin.com/company/vellatest', 'https://www.linkedin.com/posts/jane-smith_activity-1', 'https://www.linkedin.com/in/',
+      'https://evillinkedin.com/in/jane-smith', 'https://linkedin.com.evil.example/in/jane-smith', 'https://www.linkedin.com/in/jane-smith/details/experience/',
+      'javascript:alert(1)//linkedin.com/in/jane-smith', 'ftp://linkedin.com/in/jane-smith', 'https://www.instagram.com/jane.smith', '', null,
+    ]) assert.equal(extract.linkedinPersonUrl(bad), null, String(bad));
+  });
+
+  it('works out whose LinkedIn link is whose on a team page, and leaves out a link that could be anyone’s', () => {
+    const html = `<html><body><h2>Our Team</h2>
+      <div class="card"><p>Jane Smith</p><p>Founder &amp; Creative Director</p><a href="https://www.linkedin.com/in/jsmith-sydney">LinkedIn</a></div>
+      <div class="card"><p>Tom Baker</p><p>Head of Marketing</p><a href="https://au.linkedin.com/in/tom-baker-42?trk=x" aria-label="Tom Baker on LinkedIn"><svg></svg></a></div>
+      <div class="card"><p>Jane Smith and Tom Baker at the studio</p><a href="https://www.linkedin.com/in/studio-feed">Follow</a></div>
+      <footer><a href="https://www.linkedin.com/company/vellatest">Follow us</a> <a href="https://www.linkedin.com/in/someone-else">Our agency</a></footer>
+      <script type="application/ld+json">{"@type":"Person","name":"Ana Ng","jobTitle":"Marketing Manager","sameAs":["https://www.instagram.com/anang","https://www.linkedin.com/in/ana-ng"]}</script>
+      </body></html>`;
+    const page = extract.extractPage(html, 'https://vellatest.com.au/team');
+    assert.deepEqual(page.personLinks.map((l) => l.url), [
+      'https://www.linkedin.com/in/jsmith-sydney', 'https://www.linkedin.com/in/tom-baker-42', 'https://www.linkedin.com/in/studio-feed',
+      'https://www.linkedin.com/in/someone-else', 'https://www.linkedin.com/in/ana-ng',
+    ], 'people’s pages only: never the company page or Instagram');
+    const linked = people.linkPeople(page.people, page.personLinks);
+    assert.deepEqual(Object.fromEntries(linked.map((p) => [p.name, p.linkedin || null])), {
+      'Ana Ng': 'https://www.linkedin.com/in/ana-ng', // from the page's JSON-LD
+      'Jane Smith': 'https://www.linkedin.com/in/jsmith-sydney', // the card that names only her
+      'Tom Baker': 'https://www.linkedin.com/in/tom-baker-42', // the link's own address
+    });
+    // A link in a card naming two people, or naming nobody, is nobody's; a link is used once; a known link is kept.
+    const two = people.linkPeople([{ name: 'Jane Smith' }, { name: 'Tom Baker' }], [{ url: 'https://www.linkedin.com/in/x-1', label: '', context: 'Jane Smith and Tom Baker' }]);
+    assert.deepEqual(two.map((p) => p.linkedin || null), [null, null]);
+    const once = people.linkPeople([{ name: 'Jane Smith' }, { name: 'Tom Baker' }], [
+      { url: 'https://www.linkedin.com/in/x-2', label: 'Jane Smith on LinkedIn', context: '' },
+      { url: 'https://www.linkedin.com/in/x-2', label: '', context: 'Tom Baker, Head of Marketing' },
+    ]);
+    assert.deepEqual(once.map((p) => p.linkedin || null), ['https://www.linkedin.com/in/x-2', null], 'the surer match wins, and only once');
+    const kept = people.linkPeople([{ name: 'Jane Smith', linkedin: 'https://www.linkedin.com/in/jane-s' }], [{ url: 'https://www.linkedin.com/in/jane-smith', label: '', context: '' }]);
+    assert.equal(kept[0].linkedin, 'https://www.linkedin.com/in/jane-s');
+    assert.ok(people.titleWeight('Founder & Creative Director') > people.titleWeight('Marketing Manager'));
+    assert.ok(people.titleWeight('Marketing Manager') > 0);
+    assert.equal(people.titleWeight('Barista'), 0);
+    assert.equal(people.titleWeight(null), 0);
+  });
+
+  it('keeps only named people at the brand’s own domain from Hunter, and only the brand’s own pages as where they were seen', () => {
+    const json = { data: { domain: 'vellatest.com.au', emails: [
+      { value: 'Jane@Vellatest.com.au', type: 'personal', confidence: 94, first_name: 'Jane', last_name: 'Smith', position: 'Founder',
+        linkedin: 'https://www.linkedin.com/in/jane-smith', verification: { date: '2026-11-02', status: 'valid' },
+        sources: [
+          { domain: 'vellatest.com.au', uri: 'https://www.vellatest.com.au/team', still_on_page: true },
+          { domain: 'linkedin.com', uri: 'https://www.linkedin.com/in/jane-smith', still_on_page: true },
+          { domain: 'vellatest.com.au', uri: 'https://vellatest.com.au/old-page', still_on_page: false },
+          { domain: 'news.com.au', uri: 'https://news.com.au/vellatest-story', still_on_page: true },
+        ] },
+      { value: 'tom@vellatest.com.au', first_name: 'Tom', last_name: 'Baker', position: 'Head of Marketing', linkedin: 'tom-baker-42',
+        sources: [{ uri: 'http://127.0.0.1:8080/journal', still_on_page: true }], verification: { date: null, status: null } },
+      { value: 'info@vellatest.com.au', first_name: null, last_name: null, sources: [] },
+      { value: 'gus@vellatest.com.au', first_name: 'Gus', last_name: null },
+      { value: 'sam@agencytest.com.au', first_name: 'Sam', last_name: 'Lee' },
+      { value: 'not an address', first_name: 'Not', last_name: 'Real' },
+    ] } };
+    const got = hunter.parseDomainSearch(json, 'vellatest.com.au', { siteHosts: ['127.0.0.1:8080'] });
+    assert.deepEqual(got.map((p) => p.email), ['jane@vellatest.com.au', 'tom@vellatest.com.au']);
+    assert.deepEqual(got[0], {
+      full_name: 'Jane Smith', title: 'Founder', email: 'jane@vellatest.com.au', linkedin_url: 'https://www.linkedin.com/in/jane-smith',
+      confidence: 94, seen_on: ['https://www.vellatest.com.au/team'], verification: 'valid', verified_at: '2026-11-02',
+    });
+    assert.equal(got[1].linkedin_url, 'https://www.linkedin.com/in/tom-baker-42', 'Hunter can give just the name in the address');
+    assert.deepEqual(got[1].seen_on, ['http://127.0.0.1:8080/journal'], 'the host the brand’s website answered on');
+    assert.equal(got[1].verification, null);
+    assert.equal(got[1].verified_at, null);
+    assert.deepEqual(hunter.parseDomainSearch(null, 'vellatest.com.au'), []);
+    assert.deepEqual(hunter.parseDomainSearch({ data: { emails: 'nope' } }, 'vellatest.com.au'), []);
+
+    assert.equal(hunter.parseVerifier({ data: { status: 'valid', result: 'deliverable' } }, 200), 'valid');
+    assert.equal(hunter.parseVerifier({ data: { status: 'accept_all' } }, 200), 'accept_all');
+    assert.equal(hunter.parseVerifier({ data: { status: 'valid' } }, 202), 'unknown', 'Hunter is still checking');
+    assert.equal(hunter.parseVerifier({ data: { status: 'something new' } }, 200), 'unknown');
+    assert.equal(hunter.parseVerifier(null, 200), 'unknown');
+  });
+
+  it('counts a page as the brand’s own only on its domain or the host its website answered on', () => {
+    const own = ['vellatest.com.au', '127.0.0.1:8080'];
+    for (const ok of ['https://vellatest.com.au/contact', 'https://www.vellatest.com.au/contact', 'http://shop.vellatest.com.au/a?b=1', 'http://127.0.0.1:8080/journal']) {
+      assert.equal(hunter.ownSiteUrl(ok, own), new URL(ok).toString(), ok);
+    }
+    for (const bad of [
+      'http://127.0.0.1:9090/journal', 'https://vellatest.com.au.evil.example/', 'https://notvellatest.com.au/', 'https://www.linkedin.com/in/jane-smith',
+      'https://www.instagram.com/vellatest', 'https://www.facebook.com/vellatest', 'ftp://vellatest.com.au/x', 'https://user:pw@vellatest.com.au/',
+      'javascript:alert(1)', 'not a url', '',
+    ]) assert.equal(hunter.ownSiteUrl(bad, own), null, bad);
+
+    assert.equal(ownAddress('jane@vellatest.com.au', 'vellatest.com.au'), true);
+    assert.equal(ownAddress('jane@vellatest.com', 'vellatest.com.au'), true, 'the .com of the same business');
+    assert.equal(ownAddress('vellatest.studio@gmail.com', 'vellatest.com.au'), true, 'a small brand’s webmail');
+    assert.equal(ownAddress('noreply@vellatest.com.au', 'vellatest.com.au'), false);
+    assert.equal(ownAddress('sam@agencytest.com.au', 'vellatest.com.au'), false, 'another company’s');
+    assert.equal(ownAddress('jane@vellatest.com.au', null), false);
+    assert.equal(cleanPersonName('  Jane   Smith '), 'Jane Smith');
+    for (const bad of ['jane@vellatest.com.au', 'https://vellatest.com.au', 'J.', '', null]) assert.equal(cleanPersonName(bad), null, String(bad));
+  });
+
+  it('moves a lead’s emails to a person only when it’s safe to', () => {
+    const lead = { id: 1, domain: 'vellatest.com.au', status: 'new', email: 'hello@vellatest.com.au', email_role: 'general', no_solicit: false, booked_at: null };
+    const jane = { id: 10, email: 'jane@vellatest.com.au', published_url: 'https://vellatest.com.au/team', verification: 'valid', verified_by: 'hunter', weight: 100 };
+    const tom = { id: 11, email: 'tom@vellatest.com.au', published_url: 'https://vellatest.com.au/journal', verification: 'valid', verified_by: 'hunter', weight: 90 };
+    const fresh = { neverEmailed: true };
+    assert.equal(promotionChoice(lead, [tom, jane], fresh)?.email, 'jane@vellatest.com.au', 'the most senior');
+    assert.equal(promotionChoice({ ...lead, email: null, email_role: null }, [tom], fresh)?.email, 'tom@vellatest.com.au', 'a lead with no address yet');
+    assert.equal(promotionChoice({ ...lead, email_role: 'marketing' }, [jane], fresh)?.email, 'jane@vellatest.com.au', 'press@ is a shared inbox too');
+    // Never once the lead's been emailed, booked or asks not to be contacted, and never away from a person.
+    assert.equal(promotionChoice(lead, [jane], { neverEmailed: false }), null, 'already emailed');
+    assert.equal(promotionChoice({ ...lead, status: 'contacted' }, [jane], fresh), null);
+    assert.equal(promotionChoice({ ...lead, no_solicit: true }, [jane], fresh), null, 'asks not to be contacted');
+    assert.equal(promotionChoice({ ...lead, booked_at: new Date() }, [jane], fresh), null, 'booked a call');
+    assert.equal(promotionChoice({ ...lead, email: 'chloe@vellatest.com.au', email_role: 'personal' }, [jane], fresh), null, 'already goes to a person');
+    // Only an address seen on the brand's own site that Hunter's verifier says is valid, at the brand's own domain.
+    assert.equal(promotionChoice(lead, [{ ...jane, published_url: null }], fresh), null, 'not seen on the brand’s site');
+    for (const v of ['accept_all', 'unknown', 'invalid', 'webmail', 'disposable', 'verified', null]) {
+      assert.equal(promotionChoice(lead, [{ ...jane, verification: v }], fresh), null, String(v));
+    }
+    assert.equal(promotionChoice(lead, [{ ...jane, verified_by: 'file' }], fresh), null, 'a file’s “verified” isn’t our check');
+    assert.equal(promotionChoice(lead, [{ ...jane, email: 'jane.smith@gmail.com' }], fresh), null, 'webmail');
+    assert.equal(promotionChoice(lead, [{ ...jane, email: 'jane@agencytest.com.au' }], fresh), null, 'another company’s');
+    assert.equal(promotionChoice(lead, [{ ...jane, email: 'hello@vellatest.com.au' }], fresh), null, 'the address it already has');
+    assert.equal(promotionChoice(lead, [], fresh), null);
+  });
+
+  it('is off until switched on, and needs HUNTER_API_KEY', () => {
+    const before = config.enrich.hunterKey;
+    try {
+      assert.equal(DEFAULT_SETTINGS.scraper.hunter_enabled, false);
+      config.enrich.hunterKey = '';
+      assert.equal(hunter.hunterEnabled({ scraper: { hunter_enabled: true } }), false, 'no key');
+      config.enrich.hunterKey = 'test-key';
+      assert.equal(hunter.hunterEnabled({ scraper: { hunter_enabled: true } }), true);
+      assert.equal(hunter.hunterEnabled({ scraper: { hunter_enabled: false } }), false, 'switched off');
+      assert.equal(hunter.hunterEnabled(DEFAULT_SETTINGS), false);
+    } finally {
+      config.enrich.hunterKey = before;
+    }
   });
 });
 
