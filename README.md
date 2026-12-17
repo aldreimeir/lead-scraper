@@ -133,7 +133,27 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   that hasn't been emailed yet moves from a general inbox (hello@, info@) to the named person; one that has
   keeps its address. Only addresses the file marks verified are emailed: the rest are saved on the lead, to
   pick by hand. Addresses that bounced, opted out or are no-reply are left out, rows outside Sydney are
-  skipped, and importing the same file again changes nothing. The dialog then lists what happened.
+  skipped, and importing the same file again changes nothing. The dialog then lists what happened. Each row's
+  person also goes on the lead's **People** list, with the file's own verdict on their address.
+- **The people at each lead.** Each lead's panel has a **People** list: name, job title, LinkedIn page and work
+  email, each with where it came from. It fills from three places only: the brand's own website (every search
+  keeps everyone the site names, with the LinkedIn links on its own pages), CSV imports (Apollo's columns), and
+  Hunter when it's switched on (see [Data sources](#data-sources)). LinkedIn, Instagram and Facebook pages are
+  never fetched: a LinkedIn link is only ever read from the brand's own site, a file you import, or Hunter.
+  - **Find people** in a lead's panel, or on the leads you've selected on the Leads page, reads the brand's
+    homepage and its team, about, contact and press pages again, then asks Hunter who works there (when it's on).
+    The Find page's **Also find people** switch does the same for each new lead once the search is over.
+  - Hunter only suggests. An address becomes one the app emails only when the crawler finds it on a public page
+    of the brand's own site (with no "don't contact us" note) and Hunter's verifier says it's valid. Then, on a
+    lead that's never been emailed, booked or marked "don't contact", whose address is empty or a shared inbox
+    (hello@, info@, press@), emails move to that person; the shared inbox stays on the list. A lead that's been
+    emailed keeps its address, and an address Hunter only saw on LinkedIn or another site is never emailed.
+  - It runs on the server, one lead at a time: it waits while a search runs, the business directory downloads or
+    memory is tight, and carries on after a restart without paying for a Hunter request twice. Asking again
+    within 30 days reuses Hunter's earlier answer, and a check from the last 90 days is used as it is.
+  - The Leads page's **People** filter shows leads with someone named, a verified address, a LinkedIn page, no one
+    yet, or being looked into now, and the export adds the person's name, title, LinkedIn, email, check, the
+    page it was seen on and its source.
 
 ### Outreach: sends email that reads like a person wrote it
 
@@ -624,6 +644,7 @@ Free sources work with no setup, led by the Sydney business directory. Each sear
 | **Google Places** | `GOOGLE_MAPS_API_KEY` | Best for stores, showrooms and institutions. In the same Google Cloud project, enable **Places API (New)**, create an API key (**APIs & Services → Credentials**) and restrict it to Places API (New). Needs billing on the project; Google includes a monthly free allowance. |
 | **SerpAPI** | `SERPAPI_KEY` | Google Maps and Google web results. [serpapi.com](https://serpapi.com) |
 | **Brave Search** | `BRAVE_SEARCH_API_KEY` | Independent web index, good for indie labels. [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) |
+| **Hunter** | `HUNTER_API_KEY` | Not a lead source: finds the people at a lead's business (Domain Search) and checks their addresses (Email Verifier) for **Find people**. Off until switched on in Settings → Data sources. Create a key at [hunter.io](https://hunter.io) (API → API key); check its pricing page for what your plan includes. |
 
 Business directory data © Overture Maps Foundation and contributors, under CDLA-Permissive-2.0, Apache-2.0 and
 CC0 ([overturemaps.org](https://overturemaps.org)). Only names, websites, categories and locations are kept from
@@ -634,7 +655,9 @@ Keys are read from the server's environment, so they never pass through the brow
 shows which are active. Google Places and Brave Search cost money past their free amounts, so each has a limit
 of requests a month (1,000 each to start, about their free amounts; months in Pacific time, as Google bills).
 Once a limit is used up, searches carry on without that source and say so in the search log; Settings → Data
-sources shows this month's use, and 0 switches a source off. You can also add domains you never want to contact (existing clients, competitors),
+sources shows this month's use, and 0 switches a source off. Hunter has two limits of its own, for its searches and
+its address checks (25 and 50 a month to start, meant to match its free plan: check hunter.io's pricing page); once one
+is used up, Find people carries on with the brand's own website and the lead's panel says why. You can also add domains you never want to contact (existing clients, competitors),
 and choose whether to follow robots.txt (off by default; when on, it reads fewer pages and finds slightly fewer emails).
 
 The crawler only visits public websites. It follows each redirect itself and checks every address first, so a
@@ -702,7 +725,11 @@ pausing and skipping one person, a reply stopping them and counting for the vers
 people are mid-way, picking a winner, a removed version keeping its results, "Cancel queued" leaving cadences alone,
 and ending, copying and deleting); and the
 Sydney business directory being built from a stand-in for Overture's bucket (only the Sydney part downloaded),
-then a search crawling its places and the next search skipping the ones just checked.
+then a search crawling its places and the next search skipping the ones just checked. Finding people runs against a
+stand-in brand website and a stand-in Hunter: the people and LinkedIn links on the site's own pages, Hunter off and on,
+an address moving to the lead only once it's on the brand's site and valid, a lead already emailed keeping its address,
+a site asking not to be contacted, nothing paid for twice after a restart or within 30 days, the monthly limits, and
+waiting while a search runs.
 
 ---
 
@@ -721,6 +748,7 @@ then a search crawling its places and the next search skipping the ones just che
 | `GOOGLE_MAPS_API_KEY` | no | Google Places (New) lead source |
 | `SERPAPI_KEY` | no | SerpAPI lead source |
 | `BRAVE_SEARCH_API_KEY` | no | Brave Search lead source |
+| `HUNTER_API_KEY` | no | Hunter, for **Find people**: the people at a lead's business and checks on their addresses. Switched on in Settings → Data sources |
 | `SPAMHAUS_DQS_KEY` | no | Spamhaus Data Query Service key, so the daily blocklist check works from any server |
 | `SCRAPER_CONCURRENCY` | no | Websites checked at once. Default 24, max 48 |
 | `SCRAPER_MAX_PAGES` / `SCRAPER_TIMEOUT_MS` / `SCRAPER_CACHE_DAYS` | no | Crawl depth, timeout, cache |

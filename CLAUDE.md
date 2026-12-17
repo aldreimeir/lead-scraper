@@ -41,6 +41,14 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   CSV imports go through `src/lead-import.js`: it recognises Apollo exports by their columns, and a row for a business
   that's already a lead merges into it (new people and blank fields only; never notes, personal lines or statuses). Only
   addresses the file marks verified become a lead's main email, and only on a lead that hasn't been emailed.
+  The people at each lead are in the `contacts` table (`src/enrich/contacts.js`): name, title, LinkedIn URL, email, the
+  verifier's answer, and where each came from. Three sources only: the brand's own website (a search saves everyone
+  `people.js` names, with the LinkedIn links on its own pages), CSV imports (`saveImportedPerson`), and Hunter when it's
+  switched on (`src/enrich/hunter.js`, `HUNTER_API_KEY`, capped per month through `quota.js`). "Find people" (the lead
+  panel, the Leads page's selection, a search's `find_people`) queues leads in the `enrichment` table, and
+  `src/enrich/runner.js` works through it in a loop of its own beside the sender: one server (advisory lock), one lead
+  at a time, holding back while a search is queued or running, the directory downloads or memory is tight. Each paid
+  Hunter request is recorded before it's sent and after it answers, and one whose answer was lost is never sent again.
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
@@ -92,8 +100,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 - Leads stay high-end. Wine & spirits means wine bars, wineries, distilleries and wine merchants only, never a
   general bottle shop or liquor chain; hotels, clubs, cars and yachting skip budget chains, licensed gaming clubs,
   mainstream dealers and small-boat hire (`src/scraper/sector-rules.js`).
-- Don't fetch Instagram, LinkedIn or Facebook pages for leads or "why now" signs: they need a login and forbid
-  scraping. Reading the links to them on a brand's own website is fine.
+- Don't fetch Instagram, LinkedIn or Facebook pages for leads, "why now" signs or people: they need a login and
+  forbid scraping. Reading the links to them on a brand's own website is fine, and so is a LinkedIn URL from an
+  imported CSV or from Hunter; the pages Hunter names are fetched only when they're on the brand's own site
+  (`ownSiteUrl` in `src/enrich/hunter.js`).
 - The crawler only reaches public addresses: `fetchText` follows redirects itself and checks each one first
   (`addressProblem` in `src/scraper/crawl/fetcher.js`). Tests name their stand-in websites with `allowTestOrigin`.
 - Email goes out from hello@humanstudios.co only, in plain text by default (a single text/plain part).
@@ -143,4 +153,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   is found again, never added twice.
 - The Admin page and everything else count replies and booked calls, never opens or clicks.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
-  or phone numbers. Contact details come only from each brand's own website.
+  or phone numbers. Contact details come only from each brand's own website, a CSV the owner imports, or Hunter.
+- Hunter only suggests. Finding people makes an address a lead's main email only when our crawler has seen it on a
+  public page of the brand's own site with no "don't contact" note (`published_url`) and Hunter's verifier says
+  'valid', and only on a lead that's never been emailed, booked or marked "don't contact" and whose address is empty
+  or a shared inbox (`promotionChoice` in `src/enrich/runner.js`). Everything else is kept as a suggestion.
