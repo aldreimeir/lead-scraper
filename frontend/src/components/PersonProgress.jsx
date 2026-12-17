@@ -55,11 +55,12 @@ function StepList({ steps }) {
         else if (s.state === 'current') when = s.paused ? 'Paused here' : s.overdue ? `Overdue since ${fmtDay(s.at)}` : s.kind === 'email' && new Date(s.at) <= new Date() ? 'Next to go out' : `Due ${fmtDay(s.at)}`;
         else if (s.state === 'upcoming') when = s.at ? `Around ${fmtDay(s.at)}` : '';
         else if (s.state === 'not_reached') when = 'Not reached';
+        // A step still to come is named in grey rather than faded: fading took its grey text below 4.5:1.
         return (
-          <li key={s.id} style={{ display: 'flex', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)', opacity: dim ? 0.6 : 1 }}>
+          <li key={s.id} style={{ display: 'flex', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)' }}>
             <span style={{ width: 16, textAlign: 'center', color: on ? 'var(--text)' : 'var(--muted)', fontSize: 12, lineHeight: '18px', flexShrink: 0 }}>{MARK[s.state]}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--text)', fontWeight: on ? 700 : 400 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: dim ? 'var(--muted)' : 'var(--text)', fontWeight: on ? 700 : 400 }}>
                 <KindIcon kind={s.kind} size={13} />
                 <span>{s.name}</span>
                 {s.version && <span className="tag tag-gray" title="The A/B version they got">Version {s.version}</span>}

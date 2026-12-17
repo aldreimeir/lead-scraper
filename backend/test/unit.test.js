@@ -2294,6 +2294,16 @@ describe('the dashboard', async () => {
     }
   });
 
+  it('shows the steps still to come in a person’s progress in grey, not faded below 4.5:1', () => {
+    // Faded to 60%, their grey text (the date, the subject, a task's notes) fell to about 2.7:1 in the light theme.
+    const src = readFileSync(new URL('components/PersonProgress.jsx', DASH), 'utf8');
+    const at = src.indexOf('function StepList(');
+    assert.ok(at >= 0);
+    const list = src.slice(at, src.indexOf('\n}\n', at));
+    assert.doesNotMatch(list, /opacity/, 'no step is faded');
+    assert.match(list, /color: dim \? 'var\(--muted\)' : 'var\(--text\)'/, 'a step still to come is named in grey instead');
+  });
+
   it('previews the Builder email’s opt-out line in the colour it’s sent in', () => {
     const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
     const server = readFileSync(new URL('../src/email/builder.js', import.meta.url), 'utf8');
