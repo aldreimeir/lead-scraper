@@ -870,6 +870,29 @@ describe('RawLeads-style builder emails, made safe to send', () => {
     assert.ok(!out.text.includes('-- '));
     assert.match(out.text, /Not for you\? Reply "unsubscribe"\.$/);
   });
+  it('keeps the opt-out line and the Unsubscribe link readable (4.5:1) on the email’s own background', () => {
+    // They were #8a8378 whatever the background: 3.35:1 on the Human Studios cream. Now the quietest grey that reads.
+    const lum = (h) => {
+      const x = h.replace('#', '').length === 3 ? h.replace('#', '').split('').map((c) => c + c).join('') : h.replace('#', '');
+      return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    for (const bgColor of ['#f5f2ec', '#ffffff', '#eef1ea', '#0b0f1a', '#000', '#555555', '#808080', '#d86c2d']) {
+      const mail = compose.renderStep({
+        step: { step_order: 1, subject: '', body_text: '', builder: { ...design, style: { ...design.style, bgColor } } }, lead, campaign: { format: 'plain' }, settings,
+        sender: { name: 'Human Studios' }, unsubscribeUrl: 'https://outreach.example.test/u/tok',
+      });
+      assert.ok(mail.html.includes(`background:${bgColor}"`), `the email's background is ${bgColor}`);
+      const line = (mail.html.match(/font-size:11px;line-height:1\.5;color:(#[0-9a-f]{3,6})">Not for you/i) || [])[1];
+      const link = (mail.html.match(/u\/tok" style="color:(#[0-9a-f]{3,6});/i) || [])[1];
+      assert.ok(line && link, `the opt-out line and the link on ${bgColor}`);
+      for (const [what, ink] of [['opt-out line', line], ['Unsubscribe link', link]]) {
+        assert.ok(ratio(ink, bgColor) >= 4.5, `${what} ${ink} on ${bgColor}: ${ratio(ink, bgColor).toFixed(2)}:1`);
+      }
+    }
+    assert.equal(builderMod.smallPrintOn('#f5f2ec'), '#6e675d', 'a warm grey on the cream, not black');
+  });
   it('reports merge tags with no value, including tags inside blocks', () => {
     const step = { step_order: 1, subject: 'x', body_text: '', builder: { blocks: [{ type: 'text', content: 'Hi {{first_name}}' }] } };
     assert.deepEqual(compose.missingTagsFor(step, lead), ['first_name']);
@@ -2269,6 +2292,18 @@ describe('the dashboard', async () => {
         assert.ok(ratio(muted, rgb(value(src, bg))) >= 4.5, `${theme}: --muted on --${bg} is ${ratio(muted, rgb(value(src, bg))).toFixed(2)}:1`);
       }
     }
+  });
+
+  it('previews the Builder email’s opt-out line in the colour it’s sent in', () => {
+    const preview = readFileSync(new URL('pages/outreach/builder.jsx', DASH), 'utf8');
+    const server = readFileSync(new URL('../src/email/builder.js', import.meta.url), 'utf8');
+    const lists = (src) => (src.match(/const SMALL_PRINT = (\{[^\n]*\});/) || [])[1];
+    const picks = (src) => { const at = src.indexOf('function smallPrintOn(bg) {'); return at < 0 ? null : src.slice(at, src.indexOf('\n}\n', at)); };
+    assert.ok(lists(server) && picks(server), 'the server picks the small print’s colour');
+    assert.equal(lists(preview), lists(server), 'from the same greys');
+    assert.equal(picks(preview), picks(server), 'the same way');
+    assert.match(preview, /lineHeight: 1\.5, color: smallPrintOn\(s\.bgColor\) \}\}>/, 'for the opt-out line in the preview');
+    assert.deepEqual(files().filter((f) => /#8a8378/i.test(readFileSync(f, 'utf8'))).map((f) => f.pathname.split('/frontend/src/')[1]), []);
   });
 
   it('shows a switched-off A/B version in grey and struck through, never faded below 4.5:1', () => {

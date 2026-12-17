@@ -97,13 +97,29 @@ function splitSignOff(t) {
   return m ? { main: text.slice(0, m.index).replace(/\s+$/, ''), signOff: m[0].trim() } : { main: text, signOff: '' };
 }
 const bareLink = (u) => String(u || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-function readableOn(hex) {
+// The server's colour helpers (backend/src/email/builder.js), so the preview shows what's sent.
+function luminance(hex) {
   let h = String(hex || '').trim().replace(/^#/, '');
   if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
   const rgb = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16) / 255);
-  if (!rgb.every(Number.isFinite)) return '#ffffff';
+  if (!rgb.every(Number.isFinite)) return null;
   const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]) > 0.4 ? '#000000' : '#ffffff';
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+}
+function readableOn(hex) {
+  const l = luminance(hex);
+  return l !== null && l > 0.4 ? '#000000' : '#ffffff';
+}
+const contrast = (a, b) => {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+// Small print on the email's background (the opt-out line and Unsubscribe): the quietest grey that reads at 4.5:1.
+const SMALL_PRINT = { light: ['#6e675d', '#4f4a43', '#2e2b27', '#000000'], dark: ['#a39d93', '#c9c4bb', '#e8e4dc', '#ffffff'] };
+function smallPrintOn(bg) {
+  if (luminance(bg) === null) return SMALL_PRINT.light[0];
+  const list = contrast('#ffffff', bg) > contrast('#000000', bg) ? SMALL_PRINT.dark : SMALL_PRINT.light;
+  return list.find((c) => contrast(c, bg) >= 4.5) || list[list.length - 1];
 }
 
 // ── LiveEmailPreview ──────────────────────────────────────────────
@@ -258,7 +274,7 @@ export function LiveEmailPreview({ blocks, style, logo, footer, editId, onSelect
         </div>
       )}
       {compliance && (compliance.optOut || compliance.unsubscribe) && (
-        <div style={{ maxWidth: 600, margin: '0 auto', padding: '18px 8px 0', textAlign: 'center', fontFamily: 'Arial, sans-serif', fontSize: 11, lineHeight: 1.5, color: '#8a8378' }}>
+        <div style={{ maxWidth: 600, margin: '0 auto', padding: '18px 8px 0', textAlign: 'center', fontFamily: 'Arial, sans-serif', fontSize: 11, lineHeight: 1.5, color: smallPrintOn(s.bgColor) }}>
           {compliance.optOut}
           {compliance.optOut && compliance.unsubscribe && ' · '}
           {compliance.unsubscribe && <span style={{ textDecoration: 'underline' }}>Unsubscribe</span>}

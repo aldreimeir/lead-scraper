@@ -31,14 +31,34 @@ const clamp = (v, lo, hi, d) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 };
 
-/** Black or white, whichever reads better on this background colour. */
-export function readableOn(hex) {
+// A colour's relative luminance (WCAG 2), or null if it isn't #rgb, #rgba, #rrggbb or #rrggbbaa.
+function luminance(hex) {
   let h = String(hex || '').trim().replace(/^#/, '');
   if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
   const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16) / 255);
-  if (![r, g, b].every(Number.isFinite)) return '#ffffff';
+  if (![r, g, b].every(Number.isFinite)) return null;
   const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > 0.4 ? '#000000' : '#ffffff';
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** Black or white, whichever reads better on this background colour. */
+export function readableOn(hex) {
+  const l = luminance(hex);
+  return l !== null && l > 0.4 ? '#000000' : '#ffffff';
+}
+
+const contrast = (a, b) => {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+// Small print on the email's own background (the opt-out line and the Unsubscribe link): the quietest of these greys
+// that still reads at 4.5:1, WCAG's minimum for text. The last of each list always does. The preview in the
+// dashboard's Builder (frontend/src/pages/outreach/builder.jsx) keeps the same lists.
+const SMALL_PRINT = { light: ['#6e675d', '#4f4a43', '#2e2b27', '#000000'], dark: ['#a39d93', '#c9c4bb', '#e8e4dc', '#ffffff'] };
+export function smallPrintOn(bg) {
+  if (luminance(bg) === null) return SMALL_PRINT.light[0];
+  const list = contrast('#ffffff', bg) > contrast('#000000', bg) ? SMALL_PRINT.dark : SMALL_PRINT.light;
+  return list.find((c) => contrast(c, bg) >= 4.5) || list[list.length - 1];
 }
 
 /**
@@ -218,13 +238,15 @@ export function renderBuilderEmail(raw, { mergeData = {}, onMissing, signature =
   const cardDiv = s.cardEnabled
     ? `<div style="max-width:600px;margin:${s.cardMarginTop}px auto 0;background:${s.cardColor};border-radius:${s.cardRadius}px;padding:${cp}px ${Math.round(cp * 1.1)}px">${innerHtml}</div>`
     : `<div style="max-width:600px;margin:${s.cardMarginTop}px auto 0">${innerHtml}</div>`;
-  // Spam Act 2003: who it's from (the signature) and a working way to opt out, in every email.
+  // Spam Act 2003: who it's from (the signature) and a working way to opt out, in every email, readable on the
+  // email's background.
+  const small = smallPrintOn(s.bgColor);
   const compliance = [
     optOut ? htmlEscape(optOut) : '',
-    unsubscribeUrl ? `<a href="${htmlEscape(unsubscribeUrl)}" style="color:#8a8378;text-decoration:underline">Unsubscribe</a>` : '',
+    unsubscribeUrl ? `<a href="${htmlEscape(unsubscribeUrl)}" style="color:${small};text-decoration:underline">Unsubscribe</a>` : '',
   ].filter(Boolean).join(' &middot; ');
   const complianceHtml = compliance
-    ? `<div style="max-width:600px;margin:0 auto;padding:18px 8px 0;text-align:center;font-family:Arial,sans-serif;font-size:11px;line-height:1.5;color:#8a8378">${compliance}</div>`
+    ? `<div style="max-width:600px;margin:0 auto;padding:18px 8px 0;text-align:center;font-family:Arial,sans-serif;font-size:11px;line-height:1.5;color:${small}">${compliance}</div>`
     : '';
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title></title></head><body style="margin:0;padding:24px;background:${s.bgColor}">${aboveSection}${cardDiv}${belowSection}${complianceHtml}</body></html>`;
 
