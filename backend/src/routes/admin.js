@@ -107,12 +107,21 @@ r.get('/admin/overview', async (_req, res) => {
   });
 });
 
-// What works: of the leads emailed, how many replied and booked a call, by sector, kind of email, source, lead type,
-// "why now" sign and first line. Replies count like the funnel's (including "not interested"); a call counts when a
-// confirmed booking is the lead's or came from an address the app wrote to. `days` keeps leads first emailed in the
-// last so many days (0: all time). A lead with two signs counts under both. The first line is where the lead's
-// personal line came from as it is now: 'drafted' (the suggestion, chosen), 'written' or 'none'.
-export const SEGMENTS = ['vertical', 'email', 'source', 'lead_type', 'why_now', 'first_line'];
+// What works: of the leads emailed, how many replied, booked a call and bounced, by sector, kind of email, source, lead
+// type, "why now" sign, first line and where the address came from. Replies count like the funnel's (including "not
+// interested"); a call counts when a confirmed booking is the lead's or came from an address the app wrote to; a bounce
+// is a hard bounce, or two soft ones in a month, from the lead's address. `days` keeps leads first emailed in the last
+// so many days (0: all time). A lead with two signs counts under both. The first line is where the lead's personal line
+// came from as it is now: 'drafted' (the suggestion, chosen), 'written' or 'none'. The address's origin is that of the
+// lead's main email as it is now: 'hunter' (found by Hunter, then seen on their site), 'website' (read on their own
+// site), 'import' (a CSV) or 'other' (typed by hand, or saved before the app kept track).
+export const SEGMENTS = ['vertical', 'email', 'source', 'lead_type', 'why_now', 'first_line', 'address_from'];
+const ADDRESS_FROM = `CASE
+        WHEN EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = l.id AND LOWER(c.email) = LOWER(l.email) AND c.email_source = 'hunter') THEN 'hunter'
+        WHEN COALESCE(l.email_source_url, '') <> '' THEN 'website'
+        WHEN l.source = 'import' OR EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = l.id AND LOWER(c.email) = LOWER(l.email)
+                                              AND c.email_source IN ('apollo', 'import')) THEN 'import'
+        ELSE 'other' END`;
 const SEGMENT_SQL = `
   WITH e AS (
     SELECT lead_id, MIN(created_at) AS first_sent, ARRAY_AGG(DISTINCT LOWER(to_email)) AS addresses
@@ -120,28 +129,32 @@ const SEGMENT_SQL = `
   ), o AS (
     SELECT l.id, COALESCE(l.vertical, '') AS vertical, COALESCE(l.email_role, '') AS email, COALESCE(l.source, '') AS source,
       COALESCE(l.lead_type, '') AS lead_type, COALESCE(NULLIF(l.personal_line_source, ''), 'none') AS first_line,
+      ${ADDRESS_FROM} AS address_from,
       CASE WHEN jsonb_typeof(l.why_now) = 'array' THEN l.why_now ELSE '[]'::jsonb END AS why_now,
       (EXISTS (SELECT 1 FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in' AND m.kind IN ('reply', 'negative'))
         OR EXISTS (SELECT 1 FROM messages m WHERE m.lead_id IS NULL AND m.direction = 'in' AND m.kind IN ('reply', 'negative')
                      AND LOWER(m.from_email) = ANY(e.addresses))) AS replied,
       (EXISTS (SELECT 1 FROM bookings b WHERE b.status = 'confirmed' AND b.lead_id = l.id)
-        OR EXISTS (SELECT 1 FROM bookings b WHERE b.status = 'confirmed' AND LOWER(b.email) = ANY(e.addresses))) AS booked
+        OR EXISTS (SELECT 1 FROM bookings b WHERE b.status = 'confirmed' AND LOWER(b.email) = ANY(e.addresses))) AS booked,
+      (l.status = 'bounced' OR l.email_status = 'bounced'
+        OR EXISTS (SELECT 1 FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in' AND m.kind = 'bounce')) AS bounced
     FROM e JOIN leads l ON l.id = e.lead_id
     WHERE $1::int = 0 OR e.first_sent > NOW() - make_interval(days => $1::int)
   ), signs AS (
-    SELECT o.id, o.replied, o.booked, COALESCE(s.key, 'none') AS key
+    SELECT o.id, o.replied, o.booked, o.bounced, COALESCE(s.key, 'none') AS key
     FROM o LEFT JOIN LATERAL (
       SELECT DISTINCT x->>'key' AS key FROM jsonb_array_elements(o.why_now) x WHERE COALESCE(x->>'key', '') <> ''
     ) s ON TRUE
   )
-  ${['vertical', 'email', 'source', 'lead_type', 'first_line'].map((d) => `
+  ${['vertical', 'email', 'source', 'lead_type', 'first_line', 'address_from'].map((d) => `
   SELECT '${d}' AS segment, ${d} AS key, COUNT(*)::int AS emailed, COUNT(*) FILTER (WHERE replied)::int AS replied,
-    COUNT(*) FILTER (WHERE booked)::int AS booked FROM o GROUP BY ${d}`).join('\n  UNION ALL')}
+    COUNT(*) FILTER (WHERE booked)::int AS booked, COUNT(*) FILTER (WHERE bounced)::int AS bounced FROM o GROUP BY ${d}`).join('\n  UNION ALL')}
   UNION ALL
   SELECT 'why_now', key, COUNT(DISTINCT id)::int, COUNT(DISTINCT id) FILTER (WHERE replied)::int,
-    COUNT(DISTINCT id) FILTER (WHERE booked)::int FROM signs GROUP BY key
+    COUNT(DISTINCT id) FILTER (WHERE booked)::int, COUNT(DISTINCT id) FILTER (WHERE bounced)::int FROM signs GROUP BY key
   UNION ALL
-  SELECT 'all', '', COUNT(*)::int, COUNT(*) FILTER (WHERE replied)::int, COUNT(*) FILTER (WHERE booked)::int FROM o`;
+  SELECT 'all', '', COUNT(*)::int, COUNT(*) FILTER (WHERE replied)::int, COUNT(*) FILTER (WHERE booked)::int,
+    COUNT(*) FILTER (WHERE bounced)::int FROM o`;
 
 // Fewer leads emailed than this in a group, and its rates are shown as too early to compare.
 export const SEGMENT_MIN = 20;
@@ -150,8 +163,11 @@ const per100 = (part, whole) => (whole ? Math.round((part / whole) * 1000) / 10 
 r.get('/admin/segments', async (req, res) => {
   const days = intInRange(req.query.days, { min: 0, max: 3650, fallback: 0 });
   const { rows } = await query(SEGMENT_SQL, [days]);
-  const withRates = (x) => ({ ...x, reply_rate: per100(x.replied, x.emailed), booked_rate: per100(x.booked, x.emailed), few: x.emailed < SEGMENT_MIN });
-  const all = rows.find((x) => x.segment === 'all') || { emailed: 0, replied: 0, booked: 0 };
+  const withRates = (x) => ({
+    ...x, reply_rate: per100(x.replied, x.emailed), booked_rate: per100(x.booked, x.emailed),
+    bounce_rate: per100(x.bounced, x.emailed), few: x.emailed < SEGMENT_MIN,
+  });
+  const all = rows.find((x) => x.segment === 'all') || { emailed: 0, replied: 0, booked: 0, bounced: 0 };
   const segments = {};
   for (const seg of SEGMENTS) {
     // Groups with enough emails first, best reply rate (then booked calls) first; then the small ones, biggest first.

@@ -36,7 +36,7 @@ const STAGE_TONE = {
   found: 'neutral', queued: 'neutral', emailed: 'info', replied: 'good', booked: 'good', not_interested: 'warn', opted_out: 'warn', bounced: 'bad',
 };
 
-// What works (src/routes/admin.js /admin/segments): replies and booked calls per 100 leads emailed, by kind of lead.
+// What works (src/routes/admin.js /admin/segments): replies, booked calls and bounces per 100 leads emailed, by kind of lead.
 const SEGMENT_TABS = [
   { key: 'vertical', label: 'Sector' },
   { key: 'email', label: 'Email' },
@@ -44,6 +44,7 @@ const SEGMENT_TABS = [
   { key: 'lead_type', label: 'Lead type' },
   { key: 'why_now', label: 'Why now' },
   { key: 'first_line', label: 'First line' },
+  { key: 'address_from', label: 'Address from' },
 ];
 const SIGN_LABEL = {
   new_location: 'New or moved location', new_owner: 'New owners or management', new_name: 'New name or look', holding_page: 'Holding page',
@@ -51,9 +52,13 @@ const SIGN_LABEL = {
   old_copyright: 'Old copyright line', none: 'No sign',
 };
 const FIRST_LINE_LABEL = { drafted: 'Suggested line, chosen', written: 'Written by hand', none: 'No personal line' };
+const ADDRESS_FROM_LABEL = {
+  website: 'Their own website', hunter: 'Hunter, then seen on their site', import: 'Imported list', other: 'Typed by hand, or older',
+};
 const SEGMENT_NOTE = {
   why_now: 'A lead with two signs counts under both.',
   first_line: 'Where each lead’s personal line came from, as it is now. A suggested line counts once you choose it in the lead panel.',
+  address_from: 'Where each lead’s main email came from, as it is now. Sending pauses itself at 3% bounces, so a source that bounces often is one to use less.',
 };
 
 const share = (part, whole) => (whole ? `${Math.round((part / whole) * 1000) / 10}%` : '–');
@@ -64,6 +69,7 @@ function segmentLabel(options, segment, key) {
   if (segment === 'email') return ROLE_LABEL[key] || (key ? key.replace(/_/g, ' ') : 'Not known');
   if (segment === 'source') return SOURCE_LABEL[key] || (key ? key.replace(/_/g, ' ') : 'Not known');
   if (segment === 'why_now') return SIGN_LABEL[key] || key.replace(/_/g, ' ');
+  if (segment === 'address_from') return ADDRESS_FROM_LABEL[key] || key;
   return FIRST_LINE_LABEL[key] || key;
 }
 
@@ -76,7 +82,7 @@ function RateCell({ rate, count }) {
   );
 }
 
-/** Which kinds of lead reply and book calls: per 100 emailed, with small groups greyed. */
+/** Which kinds of lead reply, book calls and bounce: per 100 emailed, with small groups greyed. */
 function WhatWorks() {
   const options = useOptions();
   const [segment, setSegment] = useState('vertical');
@@ -87,7 +93,7 @@ function WhatWorks() {
     <Card
       eyebrow="What works"
       title="Replies and calls by kind of lead"
-      subtitle={`Of the leads you’ve emailed, how many replied (including “not interested”) and how many booked a call, per 100. Groups with fewer than ${data?.min ?? 20} emailed are greyed: too few to compare yet.`}
+      subtitle={`Of the leads you’ve emailed, how many replied (including “not interested”), booked a call or bounced, per 100. Groups with fewer than ${data?.min ?? 20} emailed are greyed: too few to compare yet.`}
       actions={<Segmented options={[['0', 'All time'], ['90', 'Last 90 days']]} value={days} onChange={setDays} />}
       bodyClassName="!px-0 !pb-2 !pt-0"
     >
@@ -98,13 +104,14 @@ function WhatWorks() {
           {/* Focusable so the table can be scrolled sideways from the keyboard on a phone. */}
           <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Replies and calls by kind of lead">
             <table className="w-full">
-              <caption className="sr-only">Leads emailed, replies and booked calls by {SEGMENT_TABS.find((t) => t.key === segment)?.label.toLowerCase()}</caption>
+              <caption className="sr-only">Leads emailed, replies, booked calls and bounces by {SEGMENT_TABS.find((t) => t.key === segment)?.label.toLowerCase()}</caption>
               <thead>
                 <tr>
                   <th scope="col" className="text-left">{SEGMENT_TABS.find((t) => t.key === segment)?.label}</th>
                   <th scope="col" className="text-right">Emailed</th>
                   <th scope="col" className="text-right">Replied</th>
                   <th scope="col" className="text-right">Booked a call</th>
+                  <th scope="col" className="text-right">Bounced</th>
                 </tr>
               </thead>
               <tbody>
@@ -113,6 +120,7 @@ function WhatWorks() {
                   <td className="num text-right">{n(data.all.emailed)}</td>
                   <RateCell rate={data.all.reply_rate} count={data.all.replied} />
                   <RateCell rate={data.all.booked_rate} count={data.all.booked} />
+                  <RateCell rate={data.all.bounce_rate} count={data.all.bounced} />
                 </tr>
                 {rows.map((x) => (
                   <tr key={x.key} className={x.few ? 'text-cream-500' : undefined}>
@@ -123,6 +131,7 @@ function WhatWorks() {
                     <td className="num text-right">{n(x.emailed)}</td>
                     <RateCell rate={x.reply_rate} count={x.replied} />
                     <RateCell rate={x.booked_rate} count={x.booked} />
+                    <RateCell rate={x.bounce_rate} count={x.bounced} />
                   </tr>
                 ))}
               </tbody>

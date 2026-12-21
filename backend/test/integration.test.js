@@ -2020,7 +2020,7 @@ test('suggested first lines: offered from a lead’s signs, used only when chose
   }
 });
 
-test('admin: replies and booked calls per lead emailed, by sector, kind of email, source, sign and first line', { skip }, async () => {
+test('admin: replies, booked calls and bounces per lead emailed, by sector, kind of email, source, sign, first line and address', { skip }, async () => {
   await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
   const { insertLead } = await import('../src/scraper/evaluate.js');
   const { db } = mods;
@@ -2030,13 +2030,17 @@ test('admin: replies and booked calls per lead emailed, by sector, kind of email
     const row = seg === 'all' ? data.all : data.segments[seg].find((x) => x.key === key);
     return row ? [row.emailed, row.replied, row.booked] : [0, 0, 0];
   };
+  const bounces = (data, seg, key) => {
+    const row = seg === 'all' ? data.all : data.segments[seg].find((x) => x.key === key);
+    return row ? [row.emailed, row.bounced] : [0, 0];
+  };
   const before = await segments();
   const before90 = await segments(90);
   const base = { lead_type: 'indie_brand', quality_score: 70 };
   const lead = (name, extra) => insertLead(db, {
     ...base, company: `Segment ${name}`, domain: `segment${name}.com.au`, website_url: `https://segment${name}.com.au/`, email: `hello@segment${name}.com.au`, ...extra,
   });
-  const a = await lead('a', { vertical: 'fragrance', source: 'overture', why_now: [{ key: 'new_location', label: 'Opening a new location' }, { key: 'old_copyright', label: 'Copyright line last updated 2019' }] });
+  const a = await lead('a', { vertical: 'fragrance', source: 'overture', email_source_url: 'https://segmenta.com.au/contact', why_now: [{ key: 'new_location', label: 'Opening a new location' }, { key: 'old_copyright', label: 'Copyright line last updated 2019' }] });
   const b = await lead('b', { vertical: 'fragrance', source: 'editorial', why_now: [] });
   const c = await lead('c', { vertical: 'art', source: 'overture', why_now: [{ key: 'new_location', label: 'Opening a new location' }] });
   const d = await lead('d', { vertical: 'art', source: 'overture', why_now: [] });
@@ -2059,6 +2063,13 @@ test('admin: replies and booked calls per lead emailed, by sector, kind of email
       ('in', 'negative', NULL, 'hello@segmentc.com.au', 'hello@humanstudios.co', 'Re: Films'),
       ('in', 'auto_reply', $2, 'hello@segmente.com.au', 'hello@humanstudios.co', 'Out of office'),
       ('in', 'reply', $3, 'hello@segmentd.com.au', 'hello@humanstudios.co', 'Hello')`, [a, e, d]);
+    // B's address bounced; E's stopped after two soft bounces. A's address was read on their site, C's came from Hunter,
+    // E's from an Apollo file, and B's was typed by hand.
+    await db.query(`INSERT INTO messages (direction, kind, lead_id, from_email, to_email, subject)
+      VALUES ('in', 'bounce', $1, 'mailer-daemon@googlemail.com', 'hello@humanstudios.co', 'Delivery Status Notification (Failure)')`, [b]);
+    await db.query(`UPDATE leads SET email_status = 'bounced' WHERE id = $1`, [e]);
+    await db.query(`INSERT INTO contacts (lead_id, full_name, source, email, email_source) VALUES
+      ($1, 'Cam Segment', 'hunter', 'hello@segmentc.com.au', 'hunter'), ($2, 'Eve Segment', 'apollo', 'HELLO@segmente.com.au', 'apollo')`, [c, e]);
     await db.query(`INSERT INTO bookings (token_hash, status, start_at, end_at, name, email, lead_id) VALUES
       ('segment-test-1', 'confirmed', NOW() + INTERVAL '2 days', NOW() + INTERVAL '2 days 30 minutes', 'B', 'HELLO@segmentb.com.au', NULL),
       ('segment-test-2', 'cancelled', NOW() + INTERVAL '3 days', NOW() + INTERVAL '3 days 30 minutes', 'A', 'hello@segmenta.com.au', $1)`, [a]);
@@ -2080,9 +2091,19 @@ test('admin: replies and booked calls per lead emailed, by sector, kind of email
     assert.deepEqual(delta('first_line', 'drafted'), [1, 1, 0]);
     assert.deepEqual(delta('first_line', 'written'), [1, 1, 0]);
     assert.deepEqual(delta('first_line', 'none'), [2, 0, 1]);
+    // Bounces, overall and by where the address came from (and in every other split).
+    const bounced = (seg, key) => bounces(after, seg, key).map((v, i) => v - bounces(before, seg, key)[i]);
+    assert.deepEqual(bounced('all'), [4, 2], 'B bounced; E stopped after two soft bounces');
+    assert.deepEqual(bounced('address_from', 'website'), [1, 0]);
+    assert.deepEqual(bounced('address_from', 'hunter'), [1, 0]);
+    assert.deepEqual(bounced('address_from', 'import'), [1, 1]);
+    assert.deepEqual(bounced('address_from', 'other'), [1, 1]);
+    assert.deepEqual(bounced('source', 'editorial'), [1, 1]);
+    assert.deepEqual(bounced('why_now', 'none'), [2, 2]);
     // Rates are per 100 leads emailed; a group under 20 is marked as too few to compare, and listed after the rest.
     const all = after.all;
     assert.equal(all.reply_rate, Math.round((all.replied / all.emailed) * 1000) / 10);
+    assert.equal(all.bounce_rate, Math.round((all.bounced / all.emailed) * 1000) / 10);
     assert.equal(after.min, 20);
     for (const rows of Object.values(after.segments)) {
       for (const x of rows) assert.equal(x.few, x.emailed < 20, JSON.stringify(x));
@@ -2093,6 +2114,7 @@ test('admin: replies and booked calls per lead emailed, by sector, kind of email
     const recent = await segments(90);
     assert.equal(recent.days, 90);
     assert.deepEqual(pick(recent, 'all').map((v, i) => v - pick(before90, 'all')[i]), [3, 2, 1]);
+    assert.deepEqual(bounces(recent, 'all').map((v, i) => v - bounces(before90, 'all')[i]), [3, 1]);
     assert.equal((await segments('abc')).days, 0);
     assert.equal((await segments(-5)).days, 0);
   } finally {
