@@ -49,7 +49,18 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
     have keep the sector they were found under.
 - **Lead types:** indie & emerging brands, established luxury houses (with a Sydney boutique or
   office), concept stores & stockists, venues & showrooms (hotels, clubs, galleries, marinas, car
-  showrooms and wine bars), government & cultural institutions.
+  showrooms and wine bars), government & cultural institutions, and two kinds of business that hire a
+  studio for someone else (`backend/src/scraper/partners.js`):
+  - **Agencies:** PR, talent, influencer and creative agencies. One is kept only when its own website names
+    at least two luxury brands as clients (`PARTNER_BRANDS` in `backend/src/scraper/taxonomy.js`); the lead's
+    panel lists them ("Luxury brands named on their site: …"), and each one adds to its score.
+  - **Distributors:** Australian distributors of luxury brands, kept on the same terms with the brands they
+    carry. When a brand's own site names its Australian distributor, the search checks that distributor's
+    site too.
+  - Both are found only by a search that picks them on the Find page. Other searches leave agencies out, and
+    judge a distributor that also sells to the public (a wine importer with a shop, say) as the shop it is. To
+    follow the distributors that brands name, pick **Distributors** together with the brand types. The
+    **Agencies & distributors** starter email and sequence pitch Human Studios as a production partner.
 - **Sydney only.** Every website is checked for a Sydney head office, studio, store or registered
   address: footers, contact and about pages, store locators, Google Maps listings, (02) numbers and
   Greater Sydney postcodes. Brands run from Melbourne, Byron Bay or overseas are dropped. You can
@@ -86,6 +97,23 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   - The signs count in the quality score (`backend/src/scraper/timing.js`), up to 10 points: a new location 8,
     new owners, a new name or a holding page 7, an anniversary 6, and a dated website 1 or 2. Leads found
     before this got their points once, with the reasons.
+- **What's changed since we last looked.** Each saved lead's own website is read again about once a month
+  (`backend/src/watch/`): the homepage and its team, about, stockists, careers and news pages. What's new since
+  the last visit becomes a dated why-now sign: a new marketing, brand or content lead (8 points), job ads for
+  marketing or content roles (6), a new head of the business (5), a new collection (4), a new store or stockist
+  (3), a new website (2), and news such as a new location. The first visit only notes what's there, so changes
+  show from the second. A page that was rebuilt wholesale records nothing rather than a list of "new" things that
+  were always there. It runs on the server one lead at a time and waits while a search runs. The lead's panel
+  says when its site was last read, with **Check now**; Settings → Data sources → **Website changes** switches it
+  off, sets how often (7 to 90 days, 30 to start) and lists the newest changes. Leads that unsubscribed, bounced
+  or ask not to be contacted are left out, and a site that now asks not to be contacted is marked so on the lead.
+- **Job moves in the trade press.** Free news feeds from marketing, media and retail titles (Mumbrella, B&T,
+  Campaign Brief, Mediaweek, Inside Retail and Marketing Mag) are read every 6 hours for appointments ("Jane Smith
+  joins Zimmermann as marketing director"). One at a saved lead becomes a dated why-now sign on it, with a link
+  to the item. Only headlines and summaries are read, never the article. A name from the press is offered as the
+  greeting (**Greet Jane by name**), never used to find or guess an email address, and never added to the lead's
+  people. Settings → Data sources → **Trade press** switches it off, edits the feeds (up to 12) and shows
+  whether each one answers. Check each title's terms before relying on its feed.
 - **Seasons: when to email each sector.** The Overview's **Good time to email** card shows the sectors whose
   campaign planning is under way (Mother's Day, Australian Fashion Week, the collections, Father's Day,
   Sydney Contemporary, Christmas, the summer season, Valentine's Day), with their leads ready to email, and the
@@ -103,8 +131,10 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   search a deep pool to draw from, best prospects first. Places already in your leads are skipped, and so
   are sites checked recently for a reason that still applies (no email: 3 weeks; not in Sydney: a month; a
   different sector: only while you search the same sectors; below your quality bar: only while the bar is
-  as high; no sign of a refresh: 3 weeks, and only while the switch is on). When everything a search can
-  reach has been checked, it says so and suggests how to widen it.
+  as high; no sign of a refresh: 3 weeks, and only while the switch is on; an agency or distributor naming
+  fewer than two luxury brands: 45 days; an agency found by a search that didn't pick agencies: only while
+  you leave them out). When everything a search can reach has been checked, it says so and suggests how to
+  widen it.
 - **Fast, up to 500 leads a search.** 24 websites are read at once (2 per host), with 9-second timeouts and
   at most 8 pages per site. Sources are queried in parallel, and the crawl stops early on a site once a good
   contact is found. Big searches get more time (45 minutes for 500). Progress, a live log, each source's
@@ -297,9 +327,11 @@ How it sends:
 `/admin` puts it all in one place: leads found, people emailed, replies and calls booked (all time, and week by week
 for 12 weeks), the path from a lead to a call, upcoming, held and cancelled calls (cancel one from here), what
 happened lately, and every lead with where they're up to. **What works** compares replies and booked calls per
-100 leads emailed by sector, kind of email, source, lead type, why-now sign and first line (suggested, written
-by hand or none), for all time or the last 90 days; groups with fewer than 20 emailed are greyed, as too few to
-compare yet. Opens aren't counted: the hidden image that counts opens is
+100 leads emailed by sector, kind of email, source, lead type, why-now sign, first line (suggested, written
+by hand or none) and where the address came from (the brand's own website, Hunter then seen on their site, an
+imported list, or typed by hand), for all time or the last 90 days. Each split also counts bounces per 100 (a
+hard bounce, or two soft ones in a month), so a source that brings bad addresses shows. Groups with fewer than
+20 emailed are greyed, as too few to compare yet. Opens aren't counted: the hidden image that counts opens is
 one of the things that sends cold email to Promotions or spam, so replies and booked calls are the signals.
 
 ### The dashboard
@@ -345,6 +377,24 @@ than a week old. A pause waits for you to press Resume. The Overview, Outreach �
 is on and why.
 
 ---
+
+### Alerts: an email when something needs you
+
+The app emails you when a search fails, sending pauses itself, careful mode starts, or the booking page loses
+Google Calendar (`backend/src/alerts.js`). Alerts are plain text from the connected mailbox to hello@ itself, or
+to another address you give in Settings → Alerts, which also has **Send a test alert** and the last 25 alerts
+(including any held back or that couldn't go). They go only to you, never to a lead, so they don't go through
+the paced sender or count towards its limits. At most one of each kind goes every 12 hours, and 6 a day in all,
+and each is recorded before it's sent, so a lost answer never sends it twice. Alerts need the mailbox: while it's
+disconnected they're listed in Settings → Alerts but can't be emailed.
+
+A stopped app can't send its own alerts, so GitHub checks it from outside (`.github/workflows/uptime.yml`): every
+15 minutes it asks the live app's `/healthz`. After three failed tries a minute apart, it opens an issue called
+**The app is down**, which GitHub emails to whoever watches the repository, and closes it once the app answers
+again. A repository variable named `APP_URL` (Settings → Secrets and variables → Actions → Variables) changes the
+address it checks. Scheduled checks run from the default branch only, and GitHub pauses them in a public
+repository after 60 days without a commit; a free service such as UptimeRobot does the same job without that
+limit.
 
 ## How it keeps emails out of spam (and out of Promotions)
 
@@ -666,6 +716,8 @@ Free sources work with no setup, led by the Sydney business directory. Each sear
 | **Google Places** | `GOOGLE_MAPS_API_KEY` | Best for stores, showrooms and institutions. In the same Google Cloud project, enable **Places API (New)**, create an API key (**APIs & Services → Credentials**) and restrict it to Places API (New). Needs billing on the project; Google includes a monthly free allowance. |
 | **SerpAPI** | `SERPAPI_KEY` | Google Maps and Google web results. [serpapi.com](https://serpapi.com) |
 | **Brave Search** | `BRAVE_SEARCH_API_KEY` | Independent web index, good for indie labels. [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) |
+| Website changes | none | Not a lead source: reads each saved lead's own website again about once a month for what's new (see [What's changed since we last looked](#finds-sydney-leads)). Settings → Data sources → **Website changes** |
+| Trade press | none | Not a lead source: free news feeds from marketing, media and retail titles, read every 6 hours for job moves at saved leads. Headlines and summaries only. Settings → Data sources → **Trade press** edits the feeds; check each title's terms |
 | **Hunter** | `HUNTER_API_KEY` | Not a lead source: finds the people at a lead's business (Domain Search) and checks their addresses (Email Verifier) for **Find people**. Off until switched on in Settings → Data sources. Create a key at [hunter.io](https://hunter.io) (API → API key); check its pricing page for what your plan includes. |
 
 Business directory data © Overture Maps Foundation and contributors, under CDLA-Permissive-2.0, Apache-2.0 and

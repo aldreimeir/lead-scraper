@@ -56,6 +56,19 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `src/enrich/runner.js` works through it in a loop of its own beside the sender: one server (advisory lock), one lead
   at a time, holding back while a search is queued or running, the directory downloads or memory is tight. Each paid
   Hunter request is recorded before it's sent and after it answers, and one whose answer was lost is never sent again.
+  Agencies and distributors (lead types 'agency' and 'distributor', `src/scraper/partners.js`) are kept only when
+  their own site names at least two brands from `PARTNER_BRANDS` in `taxonomy.js`, and only a search whose lead types
+  pick them judges a site as one (`partnerTypesOf`); other searches reject an agency (`off_type`) and judge a
+  distributor as the business it is. A cached rejection records how the site reads (`partner`) and how it was judged
+  (`as`), and `rejectStillApplies` (`cache-rules.js`) checks it again when a search would judge it differently.
+  `src/watch/` reads saved leads' websites again (`runner.js`, a loop of its own like the people finder: one server,
+  one lead at a time, holding back for searches, the directory and tight memory; `watch` settings), keeps a snapshot
+  (`snapshot.js`) and records what changed in `lead_changes`, and `press.js` reads the trade press feeds (`press`
+  settings) for job moves (`moves.js`) at saved leads, also into `lead_changes` (source 'press'). Both feed the
+  "why now" signs, so the score and suggested first line follow. `src/alerts.js` emails the owner (search failed,
+  sending paused, careful mode, calendar lost; `alerts` settings): only the owner's own address, never a lead, so not
+  through the paced sender, at most one per kind every 12 hours and 6 a day, each recorded before it's sent.
+  `.github/workflows/uptime.yml` checks `/healthz` from outside every 15 minutes and opens an issue when it's down.
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
@@ -164,6 +177,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   and a suggestion never mentions a dated website.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website, a CSV the owner imports, or Hunter.
+- A name read from the trade press or a brand's news page is only a "why now" sign and a greeting the owner can
+  choose: it never makes someone one of a lead's people (those come from the site's homepage, team and about pages,
+  imports and Hunter) or an email address, and a feed item's article is never fetched.
 - Hunter only suggests. Finding people makes an address a lead's main email only when our crawler has seen it on a
   public page of the brand's own site with no "don't contact" note (`published_url`) and Hunter's verifier says
   'valid', and only on a lead that's never been emailed, booked or marked "don't contact" and whose address is empty
