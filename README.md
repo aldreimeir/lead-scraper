@@ -61,7 +61,9 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   inboxes come last, and no-reply, careers, privacy and accounts inboxes are never used.
 - **Who runs the brand.** Founders, owners and creative or marketing leads are read from the site
   ("founded by Nicky and Simone Zimmermann", "Jane Smith, Founder", team pages and structured data)
-  and shown as the lead's contact. An inbox that belongs to one of them (nicky@…) counts as that
+  and shown as the lead's contact. So are the people who commission content: heads of content, social,
+  influencer, digital, PR and communications, e-commerce and events, and titles like "Marketing &
+  Communications Manager". A winery's or a music producer, and a photo or film credit, aren't taken for one. An inbox that belongs to one of them (nicky@…) counts as that
   person's. `{{first_name}}` is still only filled when the address is the person's own, so a generic
   hello@ inbox gets "Hi there"; the lead panel offers a one-click "greet them by name" when you know
   the inbox reaches them. Web-design credits, sponsors and former staff are ignored.
@@ -81,6 +83,21 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
     leads, because most good sites show no sign.
   - Instagram activity isn't checked: Instagram only shows a profile's posts to signed-in users and doesn't
     allow automated reading, so a quiet account can't be detected reliably.
+  - The signs count in the quality score (`backend/src/scraper/timing.js`), up to 10 points: a new location 8,
+    new owners, a new name or a holding page 7, an anniversary 6, and a dated website 1 or 2. Leads found
+    before this got their points once, with the reasons.
+- **Seasons: when to email each sector.** The Overview's **Good time to email** card shows the sectors whose
+  campaign planning is under way (Mother's Day, Australian Fashion Week, the collections, Father's Day,
+  Sydney Contemporary, Christmas, the summer season, Valentine's Day), with their leads ready to email, and the
+  next season coming. It only shows them: nothing starts or sends by itself. The dates are starting points:
+  check and change them in Settings → Sending → Seasons, or switch the card off.
+- **A suggested first line.** When a lead's website shows a strong sign (a new space, new owners, a new
+  name, a launch or an anniversary), its panel suggests a personal line: a few words about that, then a
+  published project close to its sector ("I saw the news about your new boutique. We shot campaign and
+  website photography for Kulan Beauty."). A dated website is never mentioned. It's only a suggestion: it
+  becomes the lead's personal line when you choose **Use this line** (or **Edit first**), so careful mode
+  still counts only lines you approved. The project lines are in Settings → Sender & signature: keep them to
+  what the credits on humanstudios.co say, with no links.
 - **Fresh leads on every search.** The Sydney business directory (about 18,000 Sydney shops, studios,
   venues and institutions with a website in these sectors, from Overture Maps' open data) gives every
   search a deep pool to draw from, best prospects first. Places already in your leads are skipped, and so
@@ -279,7 +296,10 @@ How it sends:
 
 `/admin` puts it all in one place: leads found, people emailed, replies and calls booked (all time, and week by week
 for 12 weeks), the path from a lead to a call, upcoming, held and cancelled calls (cancel one from here), what
-happened lately, and every lead with where they're up to. Opens aren't counted: the hidden image that counts opens is
+happened lately, and every lead with where they're up to. **What works** compares replies and booked calls per
+100 leads emailed by sector, kind of email, source, lead type, why-now sign and first line (suggested, written
+by hand or none), for all time or the last 90 days; groups with fewer than 20 emailed are greyed, as too few to
+compare yet. Opens aren't counted: the hidden image that counts opens is
 one of the things that sends cold email to Promotions or spam, so replies and booked calls are the signals.
 
 ### The dashboard

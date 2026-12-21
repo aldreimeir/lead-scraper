@@ -33,6 +33,12 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `MAP_VERSION` in `places-map.js` when the mapping changes, so the directory rebuilds once after the deploy.
   `refresh.js` reads the "why now" signs (a brand due for new branding) from the pages the crawler already fetched;
   the Find page's "Only brands due for a refresh" switch (`refresh_only` on a search) keeps only leads with a sign.
+  `timing.js` turns the signs into up to 10 score points and holds the seasons (the `seasons` settings; the Overview's
+  "Good time to email" only shows them, it starts nothing). `src/email/first-line.js` suggests a personal line from the
+  strongest sign and the owner's project line for the sector (the `first_lines` settings); `leads.personal_line_source`
+  says whether a line was the suggestion ('drafted') or typed ('written'), and the Admin page's "What works"
+  (`/admin/segments`) compares replies and booked calls per 100 emailed by it, the sector, the email kind, the source,
+  the lead type and the sign.
   The nightly search (`src/jobs/nightly.js`, started by `fireNightly` in `src/jobs/runner.js`, times in the `nightly`
   settings) copies the latest search started by hand (`origin = 'manual'`, without its hand-added websites) once a
   night and keeps going until its `deadline_at`: a search with a `deadline_at` has no number of leads to reach
@@ -153,6 +159,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   bookings in 24 hours. A booking's event has a fixed id (`eventIdFor`), so a try whose answer from Google got lost
   is found again, never added twice.
 - The Admin page and everything else count replies and booked calls, never opens or clicks.
+- A suggested first line is only shown: it becomes a lead's personal line only when the owner chooses it, so careful mode
+  counts only lines the owner approved. Project lines stay within humanstudios.co's published credits and carry no link,
+  and a suggestion never mentions a dated website.
 - Don't commit Overture (or other map) data extracts: the directory is built at runtime, and keeps no emails
   or phone numbers. Contact details come only from each brand's own website, a CSV the owner imports, or Hunter.
 - Hunter only suggests. Finding people makes an address a lead's main email only when our crawler has seen it on a
