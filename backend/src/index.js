@@ -30,6 +30,7 @@ import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
 import { startEnricher, stopEnricher } from './enrich/runner.js';
 import { startWatcher, stopWatcher } from './watch/runner.js';
+import { startPressReader, stopPressReader } from './watch/press.js';
 import { backfillContacts } from './enrich/contacts.js';
 import { startPostmasterSync, stopPostmasterSync } from './email/postmaster.js';
 import { googleSpamGuard } from './email/reputation.js';
@@ -218,6 +219,7 @@ if (isMain) {
       startEnricher();
       // Change tracking: each saved lead's own website read again about once a month, while no search runs.
       startWatcher();
+      startPressReader();
       // Google's spam rate for the domain, a few times a day; a high number pauses sending straight away.
       startPostmasterSync({ afterSync: () => googleSpamGuard() });
       // Calls moved, deleted or declined in Google Calendar, every 10 minutes.
@@ -242,6 +244,7 @@ if (isMain) {
       stopSender({ waitMs: 15000 }),
       stopEnricher({ waitMs: 10000 }),
       stopWatcher({ waitMs: 10000 }),
+      stopPressReader({ waitMs: 5000 }),
     ]);
     await pool.end().catch(() => {});
     process.exit(code);

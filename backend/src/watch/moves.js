@@ -97,13 +97,17 @@ function titleAt(text, from) {
 
 const NOT_A_COMPANY = new Set(['us', 'the team', 'our team', 'we', 'she', 'he', 'they', 'the company', 'the brand', 'the business']);
 const cleanCompany = (c) => {
-  const s = tidy(c).replace(/^the\s+/i, '').replace(/[’']s$/, '');
+  const s = tidy(c).replace(/[.,:;]+$/, '').replace(/^the\s+/i, '').replace(/[’']s$/, '');
   return s && !NOT_A_COMPANY.has(s.toLowerCase()) ? s : null;
 };
+// Headlines in Title Case ("Zimmermann Appoints Jane Smith As Global Marketing Director") put a capital on the
+// little words after a name too: those aren't part of it.
+const AFTER_NAME = new Set(['as', 'at', 'to', 'for', 'of', 'and', 'the', 'in', 'on', 'with', 'from', 'is', 'has', 'was',
+  'will', 'joins', 'joined', 'named', 'appointed', 'new', 'its', 'our', 'their']);
 const personName = (n) => {
-  const s = tidy(n);
-  const first = s.split(' ')[0];
-  return isKnownFirstName(first.toLowerCase()) ? s : null;
+  const words = tidy(n).split(' ');
+  while (words.length > 2 && AFTER_NAME.has(words[words.length - 1].toLowerCase())) words.pop();
+  return isKnownFirstName(words[0].toLowerCase()) ? words.join(' ') : null;
 };
 // The sentence around a match, for showing where a move was read.
 const sentenceAround = (text, at, end) => {

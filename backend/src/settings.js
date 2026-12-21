@@ -94,6 +94,19 @@ export const DEFAULT_SETTINGS = {
     enabled: true,
     every_days: 30,
   },
+  // Trade press job moves (src/watch/press.js): free news feeds read every 6 hours for appointments at saved leads.
+  // Each is the title's standard feed address; Settings → Data sources shows whether each one answers.
+  press: {
+    enabled: true,
+    feeds: [
+      'https://mumbrella.com.au/feed/',
+      'https://www.bandt.com.au/feed/',
+      'https://campaignbrief.com/feed/',
+      'https://www.mediaweek.com.au/feed/',
+      'https://insideretail.com.au/feed/',
+      'https://www.marketingmag.com.au/feed/',
+    ],
+  },
   // Alert emails to the owner (src/alerts.js) when a search fails, sending pauses itself, careful mode
   // starts or the booking page loses the calendar. `email` empty: they go to the connected mailbox (hello@).
   alerts: {
@@ -210,6 +223,25 @@ export function validMonthDay(v) {
   const month = Number(m[1]);
   const day = Number(m[2]);
   return month >= 1 && month <= 12 && day >= 1 && day <= DAYS_IN_MONTH[month - 1];
+}
+
+// News feed addresses for the trade press reader: whole web addresses, at most 12, each once.
+function cleanFeeds(value) {
+  const list = Array.isArray(value) ? value : String(value || '').split(/[\s,]+/);
+  const out = [];
+  for (const raw of list) {
+    const s = String(raw ?? '').trim();
+    if (!s) continue;
+    let url;
+    try { url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`); } catch { url = null; }
+    if (!url || !['http:', 'https:'].includes(url.protocol) || !url.hostname.includes('.') || s.length > 300 || url.username || url.password) {
+      throw badRequest(`“${s.slice(0, 80)}” isn’t a feed address. Enter each one in full, like https://example.com.au/feed/.`);
+    }
+    url.hash = '';
+    if (!out.includes(url.href)) out.push(url.href);
+  }
+  if (out.length > 12) throw badRequest('Add up to 12 news feeds.');
+  return out;
 }
 
 function badRequest(message) {
@@ -369,6 +401,11 @@ function clampPatch(section, patch) {
     for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.watch)) delete out[k];
     if ('enabled' in out) out.enabled = Boolean(out.enabled);
     if ('every_days' in out) out.every_days = Math.round(out.every_days);
+  }
+  if (section === 'press') {
+    for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.press)) delete out[k];
+    if ('enabled' in out) out.enabled = Boolean(out.enabled);
+    if ('feeds' in out) out.feeds = cleanFeeds(out.feeds);
   }
   if (section === 'alerts') {
     for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.alerts)) delete out[k];

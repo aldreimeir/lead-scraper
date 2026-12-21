@@ -109,6 +109,12 @@ function WatchLine({ watch, website, onCheck, busy }) {
 }
 
 const SIGN_SOURCE = { site: 'New on their website', press: 'In the trade press' };
+// The person a "new marketing lead" or "new head" sign names ("New Head of Marketing: Jane Smith"), for the greeting.
+function signPerson(sign) {
+  if (!['new_marketing_lead', 'new_leader'].includes(sign?.key)) return null;
+  const m = /^New (.+?)(?: on their team)?: (.+)$/.exec(String(sign.label || ''));
+  return m ? { title: m[1], name: m[2], first: m[2].split(/\s+/)[0] } : null;
+}
 
 function Section({ title, sub, children, className }) {
   return (
@@ -313,6 +319,16 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
                           {s.url && <> · <a href={s.url} target="_blank" rel="noreferrer noopener" className="link">{s.source === 'press' ? 'Read it' : 'See the page'}</a></>}
                         </div>
                       )}
+                      {(() => {
+                        const person = signPerson(s);
+                        if (!person || !form || lead.email_role === 'personal' || form.first_name === person.first) return null;
+                        return (
+                          <div className="mt-1 text-xs text-cream-500">
+                            <button type="button" className="link font-semibold" onClick={() => setForm({ ...form, first_name: person.first, contact_name: `${person.name}, ${person.title}` })}>Greet {person.first} by name</button>
+                            {' '}if {lead.email || 'their inbox'} reaches them, then save.
+                          </div>
+                        );
+                      })()}
                     </li>
                   ))}
                 </ul>

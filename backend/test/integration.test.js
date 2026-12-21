@@ -3902,3 +3902,106 @@ test('change tracking: each lead’s own website is read again, and what changed
     server.close();
   }
 });
+
+test('trade press: a job move at a saved lead becomes a dated sign; the name is never a contact or an address', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const http = await import('node:http');
+  const { allowTestOrigin } = await import('../src/scraper/crawl/fetcher.js');
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const press = await import('../src/watch/press.js');
+  const { db } = mods;
+  const day = 864e5;
+  const ago = (d) => new Date(Date.now() - d * day).toUTCString();
+
+  // Stand-in trade press feeds on this machine (made up): RSS, Atom, one that's gone and one that's a web page.
+  const rss = `<?xml version="1.0"?><rss version="2.0"><channel><title>Trade test</title>
+    <item><title>Presstest Atelier appoints Jane Example as head of marketing</title><link>https://trade.example/jane</link><pubDate>${ago(2)}</pubDate>
+      <description>&lt;p&gt;The Paddington label has a new head of marketing.&lt;/p&gt;</description></item>
+    <item><title>Noah Example joins Elsewhere Label as marketing manager</title><link>https://trade.example/noah</link><pubDate>${ago(1)}</pubDate></item>
+    <item><title>Mia Example joins Pressgone Label as brand director</title><link>https://trade.example/mia</link><pubDate>${ago(1)}</pubDate></item>
+    <item><title>Ella Example joins Presstest Atelier as content director</title><link>https://trade.example/ella</link><pubDate>${ago(60)}</pubDate></item>
+    <item><title>Retail sales rose in November</title><link>https://trade.example/sales</link><pubDate>${ago(1)}</pubDate></item>
+  </channel></rss>`;
+  const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Atom test</title>
+    <entry><title>Olivia Sample joins Pressdomain as managing director</title><link rel="alternate" href="https://atom.example/olivia"/>
+      <id>tag:atom.example,2026:olivia</id><updated>${new Date(Date.now() - 3 * day).toISOString()}</updated></entry></feed>`;
+  const server = http.createServer((req, res) => {
+    const path = new URL(req.url, 'http://x').pathname;
+    if (path === '/feed/') return res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' }).end(rss);
+    if (path === '/atom') return res.writeHead(200, { 'content-type': 'application/atom+xml' }).end(atom);
+    if (path === '/page') return res.writeHead(200, { 'content-type': 'text/html' }).end('<html><body>News</body></html>');
+    return res.writeHead(404, { 'content-type': 'text/html' }).end('Not found');
+  });
+  const base = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
+  allowTestOrigin(`${base}/`);
+  const feeds = [`${base}/feed/`, `${base}/atom`, `${base}/missing`, `${base}/page`];
+
+  const lead = (fields) => insertLead(db, {
+    vertical: 'fashion', source: 'overture', email_role: 'general', email_status: 'mx_ok', quality_score: 60, tier: 'luxury',
+    signals: ['luxury prices'], why_now: [], ...fields,
+  });
+  const a = await lead({ company: 'Presstest Atelier', domain: 'presstest-atelier.com.au', website_url: 'https://presstest-atelier.com.au/', email: 'hello@presstest-atelier.com.au' });
+  const b = await lead({ company: 'PD Studio', domain: 'pressdomain.com.au', website_url: 'https://pressdomain.com.au/', email: 'info@pressdomain.com.au' });
+  const c = await lead({ company: 'Pressgone Label', domain: 'pressgone.com.au', website_url: 'https://pressgone.com.au/', email: 'hello@pressgone.com.au' });
+  await db.query("UPDATE leads SET status = 'unsubscribed' WHERE id = $1", [c]);
+  const contactsBefore = (await db.one('SELECT COUNT(*)::int AS n FROM contacts')).n;
+
+  try {
+    // Feed addresses are checked when they're saved.
+    assert.equal((await api('PUT', '/api/settings', { press: { feeds: ['not a feed address'] } })).status, 400);
+    assert.equal((await api('PUT', '/api/settings', { press: { feeds: Array.from({ length: 13 }, (_, i) => `https://feed${i}.example.com/feed/`) } })).status, 400);
+    assert.equal((await api('PUT', '/api/settings', { press: { enabled: false, feeds } })).status, 200);
+    assert.equal(await press.pressTick({ force: true }), 'off');
+    assert.equal((await api('POST', '/api/press/read')).status, 409, '"Read now" needs it switched on');
+    await api('PUT', '/api/settings', { press: { enabled: true } });
+
+    assert.equal(await press.pressTick({ force: true }), 'read 2 of 4');
+    assert.equal(await press.pressTick(), 'not_due', 'the feeds are read every 6 hours, not every turn');
+
+    // The move at a saved lead is a dated sign from the press, with the article; its score and first line follow.
+    const changesOf = async (id) => (await db.query('SELECT kind, title, source, url, seen_at, detail FROM lead_changes WHERE lead_id = $1 ORDER BY id', [id])).rows;
+    const [ca] = await changesOf(a);
+    assert.equal((await changesOf(a)).length, 1, 'the 60-day-old move is too old to count');
+    assert.deepEqual([ca.kind, ca.title, ca.source, ca.url], ['new_marketing_lead', 'New Head of Marketing: Jane Example', 'press', 'https://trade.example/jane']);
+    assert.ok(Math.abs(new Date(ca.seen_at) - (Date.now() - 2 * day)) < 60_000, 'dated when the news came out');
+    const leadA = await db.one('SELECT why_now, quality_score, email, first_name, contact_name FROM leads WHERE id = $1', [a]);
+    const sign = leadA.why_now.find((s) => s.key === 'new_marketing_lead');
+    assert.equal(sign.source, 'press');
+    assert.equal(sign.url, 'https://trade.example/jane');
+    assert.equal(leadA.quality_score, 68, 'a new marketing lead adds 8 timing points');
+    assert.deepEqual([leadA.email, leadA.first_name, leadA.contact_name], ['hello@presstest-atelier.com.au', null, null], 'the address and greeting stay as they were');
+    assert.equal((await db.one('SELECT COUNT(*)::int AS n FROM contacts')).n, contactsBefore, 'a name from the press is never saved as a contact');
+    const panel = (await api('GET', `/api/leads/${a}`)).data;
+    assert.match(panel.draft?.text || '', /has a new head of marketing/i);
+
+    // Matched by its website when the name differs; a lead that unsubscribed gets nothing.
+    assert.deepEqual((await changesOf(b)).map((x) => [x.kind, x.title, x.source]), [['new_leader', 'New Managing Director: Olivia Sample', 'press']]);
+    assert.deepEqual(await changesOf(c), []);
+
+    // Settings shows each feed's last read, and the newest moves, at saved leads or not.
+    const { data } = await api('GET', '/api/press');
+    assert.equal(data.enabled, true);
+    const st = Object.fromEntries(data.status.feeds.map((f) => [f.url.slice(base.length), [f.ok, f.error, f.items, f.moves, f.matched]]));
+    assert.deepEqual(st, {
+      '/feed/': [true, null, 5, 3, 1],
+      '/atom': [true, null, 1, 1, 1],
+      '/missing': [false, 'http_404', 0, 0, 0],
+      '/page': [false, 'not_a_feed', 0, 0, 0],
+    });
+    const recent = Object.fromEntries(data.status.recent.map((m) => [m.name, m.leads.map((l) => l.company)]));
+    assert.deepEqual(recent, { 'Jane Example': ['Presstest Atelier'], 'Noah Example': [], 'Mia Example': [], 'Olivia Sample': ['PD Studio'] });
+    assert.ok(data.status.matched_30d >= 2);
+
+    // Reading again adds nothing twice; "Read now" reads in the background.
+    assert.equal((await api('POST', '/api/press/read')).status, 202);
+    for (let i = 0; i < 50 && press.pressReading(); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(press.pressReading(), false);
+    assert.equal((await changesOf(a)).length, 1);
+    assert.equal((await changesOf(b)).length, 1);
+    assert.equal((await api('GET', '/api/press')).data.status.recent.length, 4);
+  } finally {
+    await api('PUT', '/api/settings', { press: mods.settings.DEFAULT_SETTINGS.press });
+    await mods.settings.setState('press_last_run', null);
+    await new Promise((r) => server.close(r));
+  }
+});

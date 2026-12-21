@@ -3183,3 +3183,70 @@ describe('change tracking: appointments, job ads, collections and stockists, and
     assert.equal(draftFirstLine({ ...lead, why_now: [{ key: 'new_stockist', label: 'New store or stockist listed: Mosman NSW 2088' }, { key: 'new_website', label: 'New website' }] }), null);
   });
 });
+
+describe('trade press: job moves in news feeds', async () => {
+  const { parseFeed, movesIn, companyKey, domainKey } = await import('../src/watch/press.js');
+  const { findMoves } = await import('../src/watch/moves.js');
+  const day = 864e5;
+
+  it('reads RSS and Atom items: the headline, a plain summary, the link and the date, never the full article', () => {
+    const rss = `<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+      <item><title>Maison Example appoints Jane Example as head of brand</title><link>https://news.example/a</link>
+        <guid isPermaLink="false">https://news.example/?p=1</guid><pubDate>${new Date(Date.now() - 2 * day).toUTCString()}</pubDate>
+        <description><![CDATA[<p>The Sydney label has a <b>new</b> head of brand.</p>]]></description>
+        <content:encoded><![CDATA[<p>The whole article, which is never read.</p>]]></content:encoded></item>
+      <item><title></title><link>https://news.example/empty</link></item>
+      <item><title>No link or date</title><link>javascript:alert(1)</link></item>
+    </channel></rss>`;
+    const items = parseFeed(rss);
+    assert.equal(items.length, 2, 'an item without a headline is skipped');
+    assert.equal(items[0].title, 'Maison Example appoints Jane Example as head of brand');
+    assert.equal(items[0].summary, 'The Sydney label has a new head of brand.');
+    assert.equal(items[0].link, 'https://news.example/a');
+    assert.equal(items[0].id, 'https://news.example/?p=1');
+    assert.ok(Math.abs(Date.parse(items[0].published_at) - (Date.now() - 2 * day)) < 5000);
+    assert.ok(!JSON.stringify(items).includes('whole article'));
+    assert.equal(items[1].link, null, 'only web links are kept');
+    assert.equal(items[1].published_at, null);
+
+    const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><title type="html">Olivia Sample joins Atelier Example as brand director</title>
+        <link rel="replies" href="https://atom.example/1#comments"/><link rel="alternate" type="text/html" href="https://atom.example/1"/>
+        <id>tag:atom.example,2026:1</id><updated>2026-11-30T09:00:00Z</updated>
+        <summary type="html">&lt;p&gt;A new brand director.&lt;/p&gt;</summary></entry></feed>`;
+    const [entry] = parseFeed(atom);
+    assert.deepEqual(entry, { id: 'tag:atom.example,2026:1', title: 'Olivia Sample joins Atelier Example as brand director',
+      summary: 'A new brand director.', link: 'https://atom.example/1', published_at: '2026-11-30T09:00:00.000Z' });
+  });
+
+  it('reads moves from headlines in Title Case or not, and keeps only recent ones that name a business and a role', () => {
+    const [m] = findMoves('Maison Example Appoints Jane Example As Global Marketing Director');
+    assert.deepEqual([m.name, m.title, m.company, m.kind], ['Jane Example', 'Global Marketing Director', 'Maison Example', 'marketing']);
+    assert.equal(findMoves('Former agency lead Olivia Sample named CMO at Atelier Example.')[0].company, 'Atelier Example', 'no full stop on the name');
+    const now = Date.now();
+    const items = [
+      { title: 'Atelier Example names Emma Sample general manager, Australia and New Zealand', published_at: new Date(now - day).toISOString() },
+      { title: 'Media moves: Laura Example joins Studio Example as head of content', published_at: null },
+      { title: 'Ella Example joins Old Example as brand manager', published_at: new Date(now - 45 * day).toISOString() },
+      { title: 'Myer appoints new chief customer officer', published_at: new Date(now).toISOString() },
+      { title: 'Please welcome Kate Example, our new Head of Marketing', published_at: new Date(now).toISOString() },
+      { title: 'Retail sales rose in November', published_at: new Date(now).toISOString() },
+    ];
+    const found = movesIn(items, { now });
+    assert.deepEqual(found.map((f) => [f.move.name, f.move.company, f.move.kind]), [
+      ['Emma Sample', 'Atelier Example', 'leader'],
+      ['Laura Example', 'Studio Example', 'marketing'],
+    ], 'an old item, one with no name and one that doesn’t say which business are left out');
+  });
+
+  it('matches a business by its name or its website, however it’s written', () => {
+    assert.equal(companyKey('Camilla & Marc'), companyKey('Camilla and Marc'));
+    assert.equal(companyKey('THE ICONIC'), 'iconic');
+    assert.equal(companyKey('Aesop Australia Pty Ltd'), 'aesop');
+    assert.equal(companyKey('Maison Exámple'), 'maisonexample');
+    assert.equal(companyKey('Co'), null, 'too short to tell');
+    assert.equal(domainKey('www.zimmermann.com'), 'zimmermann');
+    assert.equal(domainKey('maison-example.com.au'), 'maisonexample');
+    assert.equal(domainKey('ab.com'), null);
+  });
+});

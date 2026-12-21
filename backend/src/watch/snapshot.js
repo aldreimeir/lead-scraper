@@ -31,7 +31,7 @@ const MAX_LIST = 20;
 const wholesale = (added, total) => added > Math.max(3, Math.ceil(total / 2));
 
 const tidy = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
-const keyOf = (s) => tidy(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9&]+/g, ' ').trim();
+export const keyOf = (s) => tidy(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9&]+/g, ' ').trim();
 const hash = (s) => createHash('sha1').update(tidy(s)).digest('hex').slice(0, 12);
 const uniqBy = (list, key) => list.filter((x, i, all) => all.findIndex((y) => key(y) === key(x)) === i);
 

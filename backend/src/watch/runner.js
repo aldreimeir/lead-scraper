@@ -30,7 +30,7 @@ const MAX_TRIES = 3;
 const LEAD_BUDGET_MS = 45_000;
 const FILL_EVERY_MS = 10 * 60_000;
 // Leads that are never emailed again aren't watched.
-const DONE_STATUSES = ['unsubscribed', 'bounced'];
+export const DONE_STATUSES = ['unsubscribed', 'bounced'];
 // "Why now" signs read from the site itself (refresh.js). Dated changes are kept apart from them.
 const SITE_SIGNS = new Set(['holding_page', 'not_secure', 'not_mobile', 'old_builder', 'old_copyright', ...BUSINESS_SIGNS]);
 const PAGE_SIGNS = new Set(['holding_page', 'not_secure', 'not_mobile', 'old_builder', 'old_copyright']);
@@ -124,16 +124,17 @@ export async function refreshLeadSigns(leadId, { fresh = null, fullRead = false 
   return true;
 }
 
-/** Records changes once each: returns how many were new. */
+/** Records changes once each: returns how many were new. A change can carry when it happened (`seen_at`, never later than now). */
 export async function recordChanges(leadId, changes, { source = 'site' } = {}) {
   let added = 0;
   for (const c of changes) {
+    const at = c.seen_at && Date.parse(c.seen_at) < Date.now() ? new Date(c.seen_at).toISOString() : null;
     // eslint-disable-next-line no-await-in-loop
     const { rowCount } = await query(
-      `INSERT INTO lead_changes (lead_id, kind, dedupe, title, detail, evidence, url, source)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8) ON CONFLICT (lead_id, kind, dedupe) DO NOTHING`,
+      `INSERT INTO lead_changes (lead_id, kind, dedupe, title, detail, evidence, url, source, seen_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, COALESCE($9::timestamptz, NOW())) ON CONFLICT (lead_id, kind, dedupe) DO NOTHING`,
       [leadId, c.kind, String(c.key || c.title).slice(0, 300), String(c.title).slice(0, 300), c.detail || null,
-        c.evidence ? String(c.evidence).slice(0, 400) : null, c.url ? String(c.url).slice(0, 600) : null, source],
+        c.evidence ? String(c.evidence).slice(0, 400) : null, c.url ? String(c.url).slice(0, 600) : null, source, at],
     );
     added += rowCount;
   }

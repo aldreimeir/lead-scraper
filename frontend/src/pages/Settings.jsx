@@ -11,7 +11,7 @@ import { IconExternal, IconSearch } from '../components/Icons.jsx';
 import BookingLimitNote from '../components/BookingLimitNote.jsx';
 import { linkifyPlain } from './outreach/parts.jsx';
 import { useOptions } from '../options.js';
-import { fmtDate, n, timeAgo } from '../format.js';
+import { fmtDate, n, plural, timeAgo } from '../format.js';
 
 // The email connection lives in Outreach → Settings (RawLeads' layout); /settings/email redirects there.
 const TABS = [
@@ -587,6 +587,7 @@ function SourceSettings({ settings, meta, onSaved }) {
         </div>
       </Card>
       <WatchSettings settings={settings} onSaved={onSaved} />
+      <PressSettings settings={settings} onSaved={onSaved} />
     </div>
   );
 }
@@ -636,6 +637,105 @@ function WatchSettings({ settings, onSaved }) {
               ))}
             </ul>
           ) : <p className="sub">None yet. The first visits only note what’s on each site.</p>}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+// Trade press job moves (src/watch/press.js): news feeds read every 6 hours for appointments at saved leads.
+const FEED_ERROR = {
+  not_a_feed: 'this address isn’t a news feed',
+  timeout: 'it didn’t answer in time',
+  blocked_address: 'that address isn’t on the public internet',
+  bad_url: 'that isn’t a web address',
+  enotfound: 'that website doesn’t exist',
+  host_backoff: 'the site asked us to slow down; it’s tried again next time',
+  too_many_redirects: 'it redirects in a loop',
+  not_text: 'it didn’t send text',
+};
+const feedError = (e) => FEED_ERROR[e] || (/^http_\d+$/.test(String(e)) ? `the site answered with an error (${String(e).slice(5)})` : `it couldn’t be read (${e})`);
+
+function PressSettings({ settings, onSaved }) {
+  const { form, set, dirty, save, saving, reset } = useSection(settings, 'press', onSaved);
+  const [text, setText] = useState((settings.press?.feeds || []).join('\n'));
+  useEffect(() => { setText((settings.press?.feeds || []).join('\n')); }, [settings]);
+  const { data, error, reload } = useApi('/press');
+  const [busy, run] = useAction();
+  const [reading, setReading] = useState(false);
+  const st = data?.status;
+  usePoll(async () => {
+    const r = await reload({ quiet: true });
+    if (r && !r.status?.running) setReading(false);
+  }, 4000, reading || Boolean(st?.running));
+  const readNow = () => run('read', async () => {
+    await post('/press/read');
+    setReading(true);
+    await reload({ quiet: true });
+  }, { success: 'Reading the feeds now. This takes up to a minute.' });
+  const onText = (v) => {
+    setText(v);
+    set({ feeds: v.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean) });
+  };
+  return (
+    <Card
+      className="lg:col-span-2"
+      title="Trade press"
+      subtitle="News feeds from marketing, media and retail titles are read every 6 hours for job moves, like “Jane Smith joins Zimmermann as marketing director”. A move at one of your saved leads becomes a dated “why now” sign on it. Only headlines and summaries are read, and a name from the press is never used to find an email address."
+      footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => { reset(); setText((settings.press?.feeds || []).join('\n')); }} />}
+    >
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-5">
+          <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })} label="Read the trade press for job moves at your leads" hint="Free: each title’s public news feed." />
+          <Field label="News feeds" hint="One address per line, up to 12. Most news sites have one at /feed/.">
+            <Textarea rows={6} value={text} onChange={(e) => onText(e.target.value)} placeholder={'https://example.com.au/feed/'} />
+          </Field>
+          <ErrorNote error={error} onRetry={reload} />
+          {st && (
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="fhint">
+                  {st.running || reading ? 'Reading the feeds now…' : st.last_run ? `Last read ${timeAgo(st.last_run)}.` : 'Not read yet.'}
+                  {' '}{plural(st.matched_30d, 'move')} at your leads in the last 30 days.
+                </p>
+                <Button size="sm" onClick={readNow} loading={busy === 'read'} disabled={dirty || !form.enabled || !(form.feeds || []).length || st.running || reading}>Read now</Button>
+              </div>
+              {st.feeds.length > 0 && (
+                <ul className="mt-2">
+                  {st.feeds.map((f) => (
+                    <li key={f.url} className="hairline py-2 text-[12.5px] first:border-t-0 first:shadow-none">
+                      <span className="font-semibold text-cream-100">{f.host}</span>
+                      <span className="text-cream-500">
+                        {!f.checked_at ? ' · not read yet'
+                          : f.ok ? ` · ${plural(f.items, 'item')} · ${plural(f.moves, 'job move')} · ${n(f.matched)} at your leads`
+                            : ` · couldn’t be read: ${feedError(f.error)}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+        <div>
+          <div className="flabel">Job moves in the press</div>
+          {!data ? !error && <Loading /> : st.recent.length ? (
+            <ul>
+              {st.recent.slice(0, 15).map((m) => (
+                <li key={m.id} className="hairline py-2.5 first:border-t-0 first:shadow-none">
+                  <div className="text-[13.5px] text-cream-100">{m.name}, {m.title} at {m.company}</div>
+                  <div className="mt-0.5 text-[12.5px] text-cream-500">
+                    {m.feed}{m.published_at ? ` · ${fmtDate(m.published_at, { time: false })}` : ''}
+                    {m.url && <> · <a href={m.url} target="_blank" rel="noreferrer noopener" className="link">Read it</a></>}
+                    {' · '}
+                    {m.leads.length ? m.leads.map((l, i) => (
+                      <span key={l.id}>{i > 0 && ', '}<Link to={`/leads?lead=${l.id}`} className="link">{l.company}</Link></span>
+                    )) : 'not one of your leads'}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="sub">None yet. Moves from the last 30 days show here after the feeds are read.</p>}
         </div>
       </div>
     </Card>
