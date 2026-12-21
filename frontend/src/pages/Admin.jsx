@@ -95,7 +95,8 @@ function WhatWorks() {
       <ErrorNote error={error} onRetry={reload} />
       {!data ? !error && <Loading /> : data.all.emailed ? (
         <>
-          <div className="overflow-x-auto">
+          {/* Focusable so the table can be scrolled sideways from the keyboard on a phone. */}
+          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Replies and calls by kind of lead">
             <table className="w-full">
               <caption className="sr-only">Leads emailed, replies and booked calls by {SEGMENT_TABS.find((t) => t.key === segment)?.label.toLowerCase()}</caption>
               <thead>

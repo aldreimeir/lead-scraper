@@ -482,7 +482,7 @@ thead th{text-align:left;font-size:.6rem;font-weight:400;text-transform:uppercas
 tbody tr{border-bottom:1px solid var(--line);transition:background-color var(--t-fast) ease}
 tbody tr:last-child{border-bottom:none}
 tbody tr:hover{background:rgba(var(--accent-rgb),.035)}
-tbody td{padding:16px 20px;font-size:13px;vertical-align:middle}
+tbody td,tbody th[scope="row"]{padding:16px 20px;font-size:13px;vertical-align:middle}
 .td-main{font-weight:700;color:var(--text)}
 .td-sub{font-size:11px;color:var(--muted);margin-top:3px}
 .table-wrap{border-radius:0;overflow:hidden;background:var(--surface);position:relative;border:1px solid var(--line)}
