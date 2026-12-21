@@ -49,7 +49,9 @@ const SEGMENT_TABS = [
 const SIGN_LABEL = {
   new_location: 'New or moved location', new_owner: 'New owners or management', new_name: 'New name or look', holding_page: 'Holding page',
   anniversary: 'Anniversary', old_builder: 'Outdated website builder', not_mobile: 'Not built for phones', not_secure: 'Not secure (no https)',
-  old_copyright: 'Old copyright line', none: 'No sign',
+  old_copyright: 'Old copyright line', new_marketing_lead: 'New marketing or brand lead', new_leader: 'New head of the business',
+  hiring_content: 'Hiring for marketing or content', new_collection: 'New collection', new_stockist: 'New store or stockist',
+  new_website: 'New website', none: 'No sign',
 };
 const FIRST_LINE_LABEL = { drafted: 'Suggested line, chosen', written: 'Written by hand', none: 'No personal line' };
 const ADDRESS_FROM_LABEL = {

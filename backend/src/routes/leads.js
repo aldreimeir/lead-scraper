@@ -29,6 +29,7 @@ import { listContacts } from '../enrich/contacts.js';
 import { draftFirstLine } from '../email/first-line.js';
 import { queueEnrichment, enrichmentFor, enrichmentCounts } from '../enrich/runner.js';
 import { hunterEnabled, hunterConfigured } from '../enrich/hunter.js';
+import { watchFor } from '../watch/runner.js';
 
 const r = Router();
 r.param('id', idParam);
@@ -109,6 +110,10 @@ function buildFilter(q) {
   if (q.not_in_campaign === 'true') where.push('NOT EXISTS (SELECT 1 FROM campaign_leads cl WHERE cl.lead_id = leads.id)');
   if (q.tag) add('$? = ANY(tags)', cleanTag(q.tag));
   if (q.why_now === 'true') where.push(`jsonb_array_length(why_now) > 0`);
+  // Changed on their own site, or in the trade press, in the last 90 days (src/watch/).
+  if (q.why_now === 'changed') {
+    where.push(`EXISTS (SELECT 1 FROM lead_changes lc WHERE lc.lead_id = leads.id AND lc.seen_at > NOW() - INTERVAL '90 days')`);
+  }
   if (q.person && PERSON_FILTERS[q.person]) where.push(PERSON_FILTERS[q.person]);
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
 }
@@ -232,7 +237,7 @@ r.post('/leads/:id/enrich', async (req, res) => {
 r.get('/leads/:id', async (req, res) => {
   const lead = await one('SELECT * FROM leads WHERE id = $1', [req.params.id]);
   if (!lead) return res.status(404).json({ message: 'Not found' });
-  const [{ rows: messages }, { rows: campaigns }, people, enrichment, settings] = await Promise.all([
+  const [{ rows: messages }, { rows: campaigns }, people, enrichment, settings, watch] = await Promise.all([
     query(`SELECT id, direction, kind, subject, snippet, to_email, from_email, step_order, campaign_id, created_at
            FROM messages WHERE lead_id = $1 ORDER BY created_at DESC LIMIT 100`, [lead.id]),
     query(`SELECT cl.id, cl.status, cl.next_step, cl.next_send_at, cl.error, cl.paused_at, c.id AS campaign_id, c.name, c.status AS campaign_status, c.origin
@@ -240,6 +245,7 @@ r.get('/leads/:id', async (req, res) => {
     listContacts(lead.id),
     enrichmentFor(lead.id),
     getSettings(),
+    watchFor(lead.id),
   ]);
   res.json({
     lead,
@@ -247,6 +253,8 @@ r.get('/leads/:id', async (req, res) => {
     campaigns,
     people,
     enrichment: enrichment ? { ...enrichment, steps: undefined } : null,
+    // The monthly check of their own website: when it was read, when it's next read, and what changed (src/watch/).
+    watch: { ...watch, enabled: Boolean(settings.watch?.enabled) },
     finder: { hunter: hunterEnabled(settings), hunter_key: hunterConfigured() },
     suppressed: lead.email ? await isSuppressed(lead.email) : false,
     // A suggested personal line from what's new at the brand and the closest published project. Only shown:

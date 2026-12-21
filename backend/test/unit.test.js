@@ -3077,3 +3077,109 @@ describe('alerts: one email per kind of problem every 12 hours, at most 6 a day,
     assert.doesNotMatch(t, /<[a-z]/i, 'no HTML');
   });
 });
+
+describe('change tracking: appointments, job ads, collections and stockists, and only real changes', async () => {
+  const { findMoves, roleKind } = await import('../src/watch/moves.js');
+  const snap = await import('../src/watch/snapshot.js');
+  const { draftFirstLine } = await import('../src/email/first-line.js');
+  const { timingPoints } = await import('../src/scraper/timing.js');
+  const brief = (text) => findMoves(text).map(({ name, title, company, kind }) => [name, title, company, kind]);
+
+  it('reads appointments in headlines and on a brand’s own news page, with the person, the title and the company', () => {
+    assert.deepEqual(brief('Jane Smith Joins Zimmermann As Global Marketing Director'), [['Jane Smith', 'Global Marketing Director', 'Zimmermann', 'marketing']]);
+    assert.deepEqual(brief('Luxury retailer Harrolds appoints Emma Brown as head of digital'), [['Emma Brown', 'Head of Digital', 'Harrolds', 'marketing']]);
+    assert.deepEqual(brief('Aesop appoints new CMO Jane Smith'), [['Jane Smith', 'CMO', 'Aesop', 'marketing']]);
+    assert.deepEqual(brief('Daniel Lee has been appointed head of marketing at Camilla and Marc'), [['Daniel Lee', 'Head of Marketing', 'Camilla and Marc', 'marketing']]);
+    assert.deepEqual(brief('Country Road names Lucy Hall general manager'), [['Lucy Hall', 'General Manager', 'Country Road', 'leader']]);
+    assert.deepEqual(brief('Please welcome Jane Smith, our new Head of Marketing.'), [['Jane Smith', 'Head of Marketing', null, 'marketing']]);
+    assert.deepEqual(brief('People moves: Tom Baker joins Mecca as head of brand; Kate Lee named CEO of Sass & Bide'),
+      [['Tom Baker', 'Head of Brand', 'Mecca', 'marketing'], ['Kate Lee', 'CEO', 'Sass & Bide', 'leader']]);
+    // Not appointments: a founder's story, a launch, a store, someone quoted.
+    for (const t of ['Our founder Jane Smith started the brand in 2010.', 'Valentino launches new fragrance', 'Zimmermann opens new store in Paddington',
+      'Grace Kim, marketing manager at Aesop, said the campaign was a success.']) assert.deepEqual(findMoves(t), [], t);
+    assert.equal(roleKind('Store Manager'), null);
+    assert.equal(roleKind('Marketing Assistant'), null);
+  });
+
+  it('reads the content roles a careers page advertises, and nothing when it says it isn’t hiring', () => {
+    assert.deepEqual(snap.careerRoles('Open roles: Social Media Manager (full time). Senior Content Producer. Retail Assistant, weekends.'),
+      ['Social Media Manager', 'Senior Content Producer']);
+    assert.deepEqual(snap.careerRoles('We are hiring a Marketing & Communications Manager and a photographer.'), ['Marketing & Communications Manager', 'Photographer']);
+    assert.deepEqual(snap.careerRoles('There are no open positions right now, but our Marketing Manager reads every letter.'), []);
+  });
+
+  it('takes collections from the homepage only when they read as a launch', () => {
+    const links = [
+      { href: 'https://brand.example/collections/resort-2027', text: 'Resort 2027' },
+      { href: 'https://brand.example/collections/the-riviera-collection', text: 'Shop now' },
+      { href: 'https://brand.example/collections/new-arrivals', text: 'New Arrivals' },
+      { href: 'https://brand.example/collections/winter-sale', text: 'Winter Sale' },
+      { href: 'https://other.example/collections/summer-2027', text: 'Summer 2027' },
+    ];
+    assert.deepEqual(snap.launchCollections(links, 'brand.example').map((c) => c.name), ['Resort 2027', 'The Riviera Collection']);
+  });
+
+  const base = (over = {}) => ({
+    v: snap.SNAPSHOT_VERSION, platform: 'shopify',
+    read: { home: 'ok', team: 'ok', about: 'ok', stockists: 'ok', careers: 'ok', news: 'ok' },
+    people: [{ name: 'Jane Smith', title: 'Founder' }], jobs: [], moves: [], signs: [],
+    places: [{ key: 'paddington 2021', label: 'Paddington NSW 2021' }, { key: 'double bay 2028', label: 'Double Bay NSW 2028' }],
+    collections: [{ name: 'Resort 2026', url: 'https://brand.example/collections/resort-2026' }],
+    urls: { team: 'https://brand.example/team' },
+    ...over,
+  });
+
+  it('records what changed between two visits', () => {
+    const next = base({
+      platform: 'wordpress',
+      people: [{ name: 'Jane Smith', title: 'Founder' }, { name: 'Olivia Chen', title: 'Head of Marketing' }, { name: 'Amy Lee', title: 'Designer' }],
+      jobs: ['Social Media Manager'],
+      places: [...base().places, { key: 'mosman 2088', label: 'Mosman NSW 2088' }],
+      collections: [...base().collections, { name: 'Autumn Winter 2027', url: 'https://brand.example/collections/aw27' }],
+    });
+    const found = snap.diffSnapshots(base(), next, { whyNow: [{ key: 'new_location', label: 'Opening a new location', evidence: '…opens in Mosman…' }, { key: 'not_mobile', label: 'x' }] });
+    assert.deepEqual(found.map((c) => [c.kind, c.title]), [
+      ['new_marketing_lead', 'New Head of Marketing on their team: Olivia Chen'],
+      ['hiring_content', 'Hiring a Social Media Manager'],
+      ['new_stockist', 'New store or stockist listed: Mosman NSW 2088'],
+      ['new_collection', 'New collection on their site: Autumn Winter 2027'],
+      ['new_website', 'New website'],
+      ['new_location', 'Opening a new location'],
+    ]);
+    // A first visit, or the same site again, finds nothing.
+    assert.deepEqual(snap.diffSnapshots(null, next), []);
+    assert.deepEqual(snap.diffSnapshots(next, next), []);
+  });
+
+  it('never takes a page it couldn’t read, a page that’s new to it, or a rebuilt page for a change', () => {
+    const withNew = { people: [{ name: 'Jane Smith', title: 'Founder' }, { name: 'Olivia Chen', title: 'Head of Marketing' }] };
+    // The team page couldn't be read last time, or this time, or is new: the names on it aren't news.
+    for (const read of [{ team: 'failed' }, { team: 'none' }]) {
+      assert.deepEqual(snap.diffSnapshots(base({ read: { ...base().read, ...read } }), base(withNew)), [], JSON.stringify(read));
+    }
+    assert.deepEqual(snap.diffSnapshots(base(), base({ ...withNew, read: { ...base().read, team: 'failed' } })), []);
+    // A whole new team list is a rebuilt page, not five new hires.
+    const many = ['Amy Lee', 'Ben Hart', 'Cleo Park', 'Dan Moss', 'Eve Hunt'].map((name) => ({ name, title: 'Marketing Manager' }));
+    assert.deepEqual(snap.diffSnapshots(base(), base({ people: [...base().people, ...many] })), []);
+    // A careers page that couldn't be read last time: its job ads aren't new.
+    assert.deepEqual(snap.diffSnapshots(base({ read: { ...base().read, careers: 'failed' } }), base({ jobs: ['Content Manager'] })), []);
+    // A stockists page that listed no addresses before (a map, say), or a homepage with a whole new menu.
+    assert.deepEqual(snap.diffSnapshots(base({ places: [] }), base()), []);
+    const menu = ['Spring 2027', 'Summer 2027', 'Resort 2027', 'Holiday 2027'].map((name) => ({ name, url: 'x' }));
+    assert.deepEqual(snap.diffSnapshots(base({ collections: [] }), base({ collections: menu })), []);
+    // Another snapshot version starts again.
+    assert.deepEqual(snap.diffSnapshots({ ...base(), v: 0 }, base(withNew)), []);
+  });
+
+  it('gives the new signs their points and a suggested first line', () => {
+    assert.deepEqual(timingPoints([{ key: 'new_marketing_lead', label: 'a' }, { key: 'hiring_content', label: 'b' }]).map((p) => p.points), [8, 2]);
+    const lead = { company: 'Brand', vertical: 'beauty' };
+    const sign = { key: 'new_marketing_lead', label: 'New Head of Marketing on their team: Olivia Chen' };
+    assert.match(draftFirstLine({ ...lead, why_now: [sign] }).text, /^I saw Brand has a new head of marketing\. /);
+    assert.match(draftFirstLine({ ...lead, first_name: 'Olivia', why_now: [sign] }).text, /^Congratulations on the new role at Brand\. /);
+    assert.match(draftFirstLine({ ...lead, why_now: [{ key: 'hiring_content', label: 'Hiring a Social Media Manager' }] }).text, /^I saw Brand is hiring a social media manager\. /);
+    assert.match(draftFirstLine({ ...lead, why_now: [{ key: 'new_collection', label: 'New collection on their site: The Riviera Collection' }] }).text, /^I saw the new Riviera collection\. /);
+    // No line from a new stockist or a new website alone.
+    assert.equal(draftFirstLine({ ...lead, why_now: [{ key: 'new_stockist', label: 'New store or stockist listed: Mosman NSW 2088' }, { key: 'new_website', label: 'New website' }] }), null);
+  });
+});

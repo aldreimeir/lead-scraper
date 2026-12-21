@@ -586,7 +586,59 @@ function SourceSettings({ settings, meta, onSaved }) {
           </div>
         </div>
       </Card>
+      <WatchSettings settings={settings} onSaved={onSaved} />
     </div>
+  );
+}
+
+// Change tracking (src/watch/ on the server): each saved lead's own website read again about once a month.
+function WatchSettings({ settings, onSaved }) {
+  const { form, set, dirty, save, saving, reset } = useSection(settings, 'watch', onSaved);
+  const { data, error, reload } = useApi('/watch');
+  const st = data?.status;
+  return (
+    <Card
+      className="lg:col-span-2"
+      title="Website changes"
+      subtitle="Each saved lead’s own website is read again about once a month: the homepage, team, about, stockists, careers and news pages. What’s new since the last visit becomes a dated “why now” sign on the lead: a new marketing or brand lead, job ads for marketing or content roles, a new collection, store or website, and news such as a new location. It waits while a search runs."
+      footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />}
+    >
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-5">
+          <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })} label="Read saved leads’ websites for changes" hint="Free: only each brand’s own public pages, never social media. Leads that unsubscribed, bounced or ask not to be contacted are left out." />
+          <Field label="Read each website every" hint="7 to 90 days. The first visit only notes what’s there; changes show from the second.">
+            <div className="flex items-center gap-2">
+              <Input type="number" min="7" max="90" value={form.every_days} onChange={(e) => set({ every_days: Number(e.target.value) })} className="!w-24" />
+              <span className="sub">days</span>
+            </div>
+          </Field>
+          <ErrorNote error={error} onRetry={reload} />
+          {st && (
+            <p className="fhint">
+              {n(st.watched)} leads watched · {n(st.checked_30d)} read in the last 30 days{st.due ? ` · ${n(st.due)} due now` : ''}
+              {st.unreachable ? ` · ${n(st.unreachable)} couldn’t be read last time` : ''} · {n(st.changes_30d)} changes found in the last 30 days.
+              {st.last_checked_at ? ` Last read ${timeAgo(st.last_checked_at)}.` : ''}
+            </p>
+          )}
+        </div>
+        <div>
+          <div className="flabel">Newest changes</div>
+          {!data ? !error && <Loading /> : data.recent.length ? (
+            <ul>
+              {data.recent.map((c) => (
+                <li key={c.id} className="hairline flex items-start justify-between gap-3 py-2.5 first:border-t-0 first:shadow-none">
+                  <div className="min-w-0">
+                    <Link to={`/leads?lead=${c.lead_id}`} className="link text-[13.5px]">{c.company}</Link>
+                    <div className="mt-0.5 text-[12.5px] text-cream-500">{c.title}</div>
+                  </div>
+                  <span className="shrink-0 text-[12.5px] text-cream-500">{c.source === 'press' ? 'Press · ' : ''}{fmtDate(c.seen_at, { time: false })}</span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="sub">None yet. The first visits only note what’s on each site.</p>}
+        </div>
+      </div>
+    </Card>
   );
 }
 

@@ -53,10 +53,28 @@ const INTENTS = [
     text: /^(privacy|privacy policy|terms|terms and conditions|terms & conditions|terms of service|legal)$/,
   },
 ];
+// Pages only the monthly change check reads (crawlChanges): job ads and the brand's own news. Searches never read
+// them. "Work with us" stays a partners page: it's as often about collaborations as jobs.
+const WATCH_INTENTS = [
+  ...INTENTS,
+  {
+    intent: 'careers', weight: 40,
+    seg: /^(careers?|jobs|join-?us|join-?the-?team|join-?our-?team|vacanc(y|ies)|employment|work-?for-?us|we-?re-?hiring|hiring|open-?positions|positions|current-?(vacancies|openings|opportunities))$/,
+    text: /^(careers?|jobs|join us|join the team|join our team|vacancies|employment|work for us|we['’]re hiring|hiring|open positions|current vacancies)$/,
+  },
+  {
+    intent: 'news', weight: 30,
+    seg: /^(news|journal|the-?journal|blogs?|stories|editorial|updates|announcements|whats-?new|latest|diary)$/,
+    text: /^(news|journal|the journal|blog|stories|editorial|updates|latest|what['’]s new|diary)$/,
+  },
+];
+
 // Test and local sites: never probed for https (nothing to learn, and nothing to slow tests down).
 const LOCAL_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$|\.(test|invalid|localhost)$/i;
 const STORE_PAGE_RE = /stockist|stores|boutique|locator|location|visit|find-?us|find-?a|where-?to|showroom|flagship/i;
 const SKIP_PATH = /\/(products?|collections?|cart|checkout|account|login|register|search|wishlist|tags?|category|categories|blogs?|journal|news|recipes?|events?)\/.+|\.(pdf|jpe?g|png|gif|webp|zip|mp4|mov|docx?)$/i;
+// The change check reads a news or journal page itself ("/blogs/news", "/journal"), never one post.
+const WATCH_SKIP = /\/(products?|collections?|cart|checkout|account|login|register|search|wishlist|tags?|category|categories|recipes?|events?)\/.+|\/blogs?\/[^/]+\/.+|\/(journal|news|stories|editorial)\/.+|\.(pdf|jpe?g|png|gif|webp|zip|mp4|mov|docx?)$/i;
 
 // Locale prefixes that geo-redirects add ("/us", "/en-us", "/en-gb"...). We prefer the Australian site.
 const LOCALE_RE = /^\/((?:en|fr|de|it|es|ja|zh|ko)[-_](?:us|gb|uk|eu|ca|nz|au|sg|hk|ae|int|row)|us|uk|gb|eu|ca|nz|au|int|intl|row|global|ww|en)(?=\/|$)/i;
@@ -72,16 +90,16 @@ function normPath(u) {
   return u.pathname.replace(/\/+$/, '').toLowerCase() || '/';
 }
 
-function scoreLink(link, siteHost, localePrefix) {
+function scoreLink(link, siteHost, localePrefix, { intents = INTENTS, skip = SKIP_PATH } = {}) {
   let u;
   try { u = new URL(link.href); } catch { return null; }
   if (u.host.toLowerCase().replace(/^www\./, '') !== siteHost) return null;
   let path = normPath(u);
-  if (path === '/' || SKIP_PATH.test(path)) return null;
+  if (path === '/' || skip.test(path)) return null;
   if (localePrefix && path.startsWith(`/${localePrefix.toLowerCase()}`)) path = path.slice(localePrefix.length + 1) || '/';
   const segs = path.split('/').filter(Boolean).map((s) => s.replace(/\.(html?|php|aspx?)$/, ''));
   const text = String(link.text || link.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  for (const it of INTENTS) {
+  for (const it of intents) {
     const segIdx = segs.findIndex((s) => it.seg.test(s));
     const segHit = segIdx >= 0 && segIdx >= segs.length - 2; // matched segment must be at (or next to) the end
     if (segHit || it.text.test(text)) {
@@ -92,10 +110,10 @@ function scoreLink(link, siteHost, localePrefix) {
   return null;
 }
 
-function pickPages(links, siteHost, localePrefix) {
+function pickPages(links, siteHost, localePrefix, opts) {
   const best = new Map();
   for (const l of links) {
-    const s = scoreLink(l, siteHost, localePrefix);
+    const s = scoreLink(l, siteHost, localePrefix, opts);
     if (!s) continue;
     const key = s.url.replace(/\/+$/, '');
     const prev = best.get(key);
@@ -146,6 +164,26 @@ function shopifyInsights(meta, productsJson, brandName) {
     out.topVendors = others.sort((a, b) => b[1] - a[1]).slice(0, 8).map(([v]) => v);
   }
   return out;
+}
+
+/**
+ * "Why now": signs the site, or the business behind it, is due for new branding (refresh.js). A site that stays on
+ * http is checked once over https before it counts as not secure.
+ */
+async function siteWhyNow(homePage, textAll, finalUrl, sig) {
+  let secure = finalUrl.startsWith('https:') ? true : null;
+  if (secure === null && !LOCAL_HOST_RE.test(new URL(finalUrl).hostname) && !sig.aborted) {
+    const probe = await fetchText(`https://${new URL(finalUrl).host}/`, { signal: sig, timeoutMs: 6000, maxBytes: 200_000 });
+    secure = Boolean(probe.ok && String(probe.url || '').startsWith('https:'));
+  }
+  return refreshSigns({
+    secure,
+    viewport: homePage.viewport,
+    builder: oldBuilder(homePage),
+    copyrightYear: copyrightYear(`${homePage.footerText} ${homePage.text.slice(-3000)}`),
+    homeText: homePage.text,
+    allText: textAll,
+  });
 }
 
 /** Each page's people, with the page they're named on and the LinkedIn link the page gives for them. */
@@ -204,6 +242,83 @@ export async function crawlPeople(websiteUrl, { signal, budgetMs = 25000, maxPag
     if (evidence) { noSolicit = { evidence, url: p.url }; break; }
   }
   return { ok: true, domain, people, emails, noSolicit, pageUrls: pages.map((p) => p.url) };
+}
+
+// What the change check reads, and how many of each: the team (two pages), about, stockists, careers and news.
+const WATCH_PAGES = [['team', 2], ['about', 1], ['stockists', 1], ['careers', 1], ['news', 1]];
+
+/**
+ * The pages the monthly change check compares (src/watch/): the homepage, then the team, about, stockists, careers
+ * and news pages it links to, on the brand's own site only. Returns { ok, domain, url, platform, pages, missing,
+ * failed, people, whyNow, noSolicit, emails } or { ok: false, reason }. `pages` are [{ intent, url, page }]
+ * (page as extractPage gives it); `missing` are the kinds of page the site doesn't link to, `failed` the ones it
+ * links to that couldn't be read this time, so they're never mistaken for a change.
+ */
+export async function crawlChanges(websiteUrl, { signal, budgetMs = 30000, respectRobots = false } = {}) {
+  const start = normalizeWebsite(websiteUrl);
+  if (!start) return { ok: false, reason: 'no_website' };
+  if (isNonBrandHost(hostOf(start))) return { ok: false, reason: 'not_a_brand_site' };
+  const budget = AbortSignal.timeout(budgetMs);
+  const sig = signal ? AbortSignal.any([budget, signal]) : budget;
+  const allow = async (u) => (!respectRobots || robotsAllows(u, { signal: sig }));
+  if (!(await allow(start))) return { ok: false, reason: 'robots_disallowed' };
+  const home = await fetchText(start, { signal: sig });
+  if (!home.ok || !home.text) return { ok: false, reason: home.error || 'unreachable', status: home.status };
+  const finalUrl = home.url || start;
+  const domain = hostOf(finalUrl);
+  if (isNonBrandHost(domain)) return { ok: false, reason: 'redirects_to_platform', domain };
+  if (/\/password\/?$/i.test(new URL(finalUrl).pathname)) return { ok: false, reason: 'store_password_protected', domain };
+  const homePage = extractPage(home.text, finalUrl);
+  if (looksParked(homePage.text)) return { ok: false, reason: 'parked_domain', domain };
+  const localePrefix = LOCALE_RE.exec(new URL(finalUrl).pathname)?.[1] || null;
+  const ranked = pickPages(homePage.links, domain, localePrefix, { intents: WATCH_INTENTS, skip: WATCH_SKIP });
+  const wanted = [];
+  const missing = [];
+  for (const [intent, n] of WATCH_PAGES) {
+    const found = ranked.filter((p) => p.intent === intent).slice(0, n);
+    if (!found.length) missing.push(intent);
+    for (const p of found) if (!wanted.some((w) => w.url === p.url)) wanted.push({ intent, url: p.url });
+  }
+  const pages = [{ intent: 'home', url: finalUrl, page: homePage }];
+  const failed = [];
+  await Promise.all(wanted.map(async (w) => {
+    if (sig.aborted || !(await allow(w.url))) { failed.push(w.intent); return; }
+    const r = await fetchText(w.url, { signal: sig });
+    const landed = r.ok && r.text ? new URL(r.url || w.url) : null;
+    // Gone, or sent somewhere else (another site, or back to the homepage): it couldn't be read this time.
+    if (!landed || landed.host.replace(/^www\./, '') !== new URL(w.url).host.replace(/^www\./, '') || normPath(landed) === normPath(new URL(finalUrl))) {
+      failed.push(w.intent);
+      return;
+    }
+    pages.push({ intent: w.intent, url: landed.toString(), page: extractPage(r.text, landed.toString()) });
+  }));
+  // The same order every time, so the snapshot of an unchanged site is the same.
+  const order = ['home', ...WATCH_PAGES.map(([i]) => i)];
+  pages.sort((a, b) => order.indexOf(a.intent) - order.indexOf(b.intent) || a.url.localeCompare(b.url));
+  const textAll = pages.map((p) => p.page.text).join(' \n ');
+  const emails = pages.flatMap((p) => p.page.emails.map((e) => ({ email: e.email, source_url: p.url })))
+    .filter((e, i, all) => all.findIndex((x) => x.email === e.email) === i);
+  // The team as the site names it: the homepage, team and about pages (not news, where people are often guests).
+  const teamPages = pages.filter((p) => ['home', 'team', 'about'].includes(p.intent)).map((p) => p.page);
+  const people = mergePeople(pagePeople(teamPages), emails, { max: 25 });
+  let noSolicit = null;
+  for (const p of pages) {
+    const evidence = detectNoSolicit(p.page.text);
+    if (evidence) { noSolicit = { evidence, url: p.url }; break; }
+  }
+  return {
+    ok: true,
+    domain,
+    url: finalUrl,
+    platform: homePage.platform || null,
+    pages,
+    missing,
+    failed: [...new Set(failed)],
+    people,
+    emails,
+    whyNow: await siteWhyNow(homePage, textAll, finalUrl, sig),
+    noSolicit,
+  };
 }
 
 /**
@@ -372,21 +487,7 @@ export async function crawlSite(websiteUrl, {
     shopify.meta?.name, homePage.siteName, ld.names[0], homePage.title?.split(/\s[|–—:-]\s/)[0],
   ].filter((n) => n && n.length >= 2 && n.length <= 60);
 
-  // "Why now": signs the site, or the business behind it, is due for new branding (refresh.js).
-  // A site that stays on http is checked once over https before it counts as not secure.
-  let secure = finalUrl.startsWith('https:') ? true : null;
-  if (secure === null && !LOCAL_HOST_RE.test(new URL(finalUrl).hostname) && !sig.aborted) {
-    const probe = await fetchText(`https://${new URL(finalUrl).host}/`, { signal: sig, timeoutMs: 6000, maxBytes: 200_000 });
-    secure = Boolean(probe.ok && String(probe.url || '').startsWith('https:'));
-  }
-  const whyNow = refreshSigns({
-    secure,
-    viewport: homePage.viewport,
-    builder: oldBuilder(homePage),
-    copyrightYear: copyrightYear(`${homePage.footerText} ${homePage.text.slice(-3000)}`),
-    homeText: homePage.text,
-    allText: textAll,
-  });
+  const whyNow = await siteWhyNow(homePage, textAll, finalUrl, sig);
 
   const pagePrices = pages.flatMap((p) => p.prices || []);
   const priceMedian = shopify.priceMedian ?? (pagePrices.length >= 6 ? median(pagePrices) : null);

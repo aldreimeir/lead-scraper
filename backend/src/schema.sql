@@ -501,3 +501,33 @@ ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS find_people BOOLEAN NOT NULL DE
 -- Where a lead's personal line came from: 'drafted' (the suggestion in the lead panel, chosen by the owner,
 -- src/email/first-line.js) or 'written' (typed by hand). The Admin page compares replies by it.
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS personal_line_source TEXT;
+-- Change tracking (src/watch/): each saved lead's own website re-read about once a month. snapshot is what the last
+-- visit saw (watch/snapshot.js); a lead being read has next_check_at pushed an hour ahead, so a server that stops
+-- mid-visit leaves it to be read again then.
+CREATE TABLE IF NOT EXISTS site_watch (
+  lead_id INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
+  snapshot JSONB,
+  checked_at TIMESTAMPTZ, -- the last visit that read the site
+  next_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  attempts INTEGER NOT NULL DEFAULT 0, -- visits in a row that couldn't read the site
+  error TEXT,
+  pages_changed INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_site_watch_due ON site_watch(next_check_at);
+-- Dated news about a lead: a change on its own website (source 'site') or an appointment in the trade press
+-- (source 'press', src/watch/press.js). Names are kept for timing and greetings, never to find an address.
+CREATE TABLE IF NOT EXISTS lead_changes (
+  id SERIAL PRIMARY KEY,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- new_marketing_lead | new_leader | hiring_content | new_collection | new_stockist | new_website | a business sign
+  dedupe TEXT NOT NULL, -- the same change is recorded once
+  title TEXT NOT NULL,
+  detail JSONB,
+  evidence TEXT,
+  url TEXT, -- the page it was read on: their own site, or the article
+  source TEXT NOT NULL DEFAULT 'site', -- site | press
+  seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_changes ON lead_changes(lead_id, kind, dedupe);
+CREATE INDEX IF NOT EXISTS idx_lead_changes_seen ON lead_changes(seen_at DESC);

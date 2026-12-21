@@ -52,8 +52,15 @@ export function cleanFirstLines(value, { strict = false } = {}) {
 
 const PLACE_RE = /\b(new|second|another)\s+(store|showroom|boutique|gallery|flagship|venue|cellar door|studio)\b/i;
 
+// The person and title in a "new marketing lead" change: "New Head of Marketing on their team: Jane Smith".
+function newPerson(sign) {
+  const m = /^New (.+?)(?: on their team)?: (.+)$/.exec(String(sign.label || ''));
+  return m ? { title: m[1], name: m[2] } : null;
+}
+const lowerTitle = (t) => String(t || '').replace(/\b(Head|Director|Manager|Lead|Officer|Of|And|Global|Senior|Brand|Marketing|Content|Social|Media|Digital|Creative|Communications|Partnerships|General|Managing)\b/g, (w) => w.toLowerCase());
+
 /** The opening for one sign, about the brand (never about its website), or null when the sign has none. */
-function openingFor(sign, company, now) {
+function openingFor(sign, company, now, lead = {}) {
   const evidence = String(sign.evidence || '');
   const label = String(sign.label || '');
   const name = plainLine(company, 80) || 'the business';
@@ -69,6 +76,24 @@ function openingFor(sign, company, now) {
       return /formerly|previously|now known|new name|renamed|trading as/i.test(evidence) ? 'I saw the news about the new name.' : 'I saw the news about the new look.';
     case 'holding_page':
       return /launch|opening soon|wait ?list|be the first/i.test(evidence) ? `I saw ${name} is launching soon.` : null;
+    case 'new_marketing_lead':
+    case 'new_leader': {
+      const p = newPerson(sign);
+      if (!p) return null;
+      // Written to the new person themselves when the address is theirs; otherwise about the brand, unnamed.
+      const first = String(lead.first_name || '').trim().toLowerCase();
+      if (first && p.name.toLowerCase().split(' ')[0] === first) return `Congratulations on the new role at ${name}.`;
+      const title = /^[A-Z]{2,4}$/.test(p.title) ? p.title : lowerTitle(p.title);
+      return `I saw ${name} has a new ${title}.`;
+    }
+    case 'hiring_content': {
+      const role = /^Hiring an? (.+)$/.exec(label)?.[1];
+      return role ? `I saw ${name} is hiring a ${lowerTitle(role).replace(/^(.)/, (c) => c.toLowerCase())}.` : null;
+    }
+    case 'new_collection': {
+      const c = (/: (.+)$/.exec(label)?.[1] || '').replace(/^the\s+/i, '').replace(/\s+collection$/i, '').trim();
+      return c && c.length <= 40 ? `I saw the new ${c} collection.` : null;
+    }
     case 'anniversary': {
       const years = /(\d{1,3}) years/.exec(label)?.[1];
       if (!years) return null;
@@ -89,7 +114,7 @@ export function draftFirstLine(lead, lines = DEFAULT_FIRST_LINES, now = new Date
   const signs = (Array.isArray(lead?.why_now) ? lead.why_now : []).filter((s) => s && TIMING_POINTS[s.key]);
   signs.sort((a, b) => TIMING_POINTS[b.key] - TIMING_POINTS[a.key]);
   for (const sign of signs) {
-    const opening = openingFor(sign, lead.company, now);
+    const opening = openingFor(sign, lead.company, now, lead);
     if (!opening) continue;
     const own = lines?.projects?.[lead.vertical];
     const project = own || lines?.general || DEFAULT_FIRST_LINES.general;

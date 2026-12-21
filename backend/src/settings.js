@@ -88,6 +88,12 @@ export const DEFAULT_SETTINGS = {
     start: '01:30',
     end: '07:00',
   },
+  // Change tracking (src/watch/): each saved lead's own website read again every `every_days` days, to date what
+  // makes now a good time to write (a new marketing lead, job ads, a new collection, store or website).
+  watch: {
+    enabled: true,
+    every_days: 30,
+  },
   // Alert emails to the owner (src/alerts.js) when a search fails, sending pauses itself, careful mode
   // starts or the booking page loses the calendar. `email` empty: they go to the connected mailbox (hello@).
   alerts: {
@@ -173,6 +179,7 @@ const LIMITS = {
   'scraper.brave_monthly_limit': [0, 100000],
   'scraper.hunter_search_monthly_limit': [0, 100000],
   'scraper.hunter_verify_monthly_limit': [0, 100000],
+  'watch.every_days': [7, 90],
 };
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -357,6 +364,11 @@ function clampPatch(section, patch) {
       if (!Array.isArray(out.windows)) throw badRequest('Send the seasons as a list.');
       out.windows = cleanSeasons({ windows: out.windows }, { strict: true }).windows;
     }
+  }
+  if (section === 'watch') {
+    for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.watch)) delete out[k];
+    if ('enabled' in out) out.enabled = Boolean(out.enabled);
+    if ('every_days' in out) out.every_days = Math.round(out.every_days);
   }
   if (section === 'alerts') {
     for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.alerts)) delete out[k];

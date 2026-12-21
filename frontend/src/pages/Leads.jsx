@@ -312,7 +312,8 @@ export default function Leads() {
             </FilterSelect>
             <FilterSelect label="Why now" value={filters.why_now} onChange={(v) => setFilter({ why_now: v })}>
               <option value="">Any</option>
-              <option value="true">Due for a refresh</option>
+              <option value="true">Any sign</option>
+              <option value="changed">Changed in the last 90 days</option>
             </FilterSelect>
             <FilterSelect label="Tag" value={filters.tag} onChange={(v) => setFilter({ tag: v })}>
               <option value="">Any tag</option>

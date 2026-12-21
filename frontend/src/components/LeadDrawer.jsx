@@ -88,6 +88,28 @@ function SendEmailModal({ lead, open, onClose, onSent }) {
   );
 }
 
+// When their own website was last read for changes, and "Check now" (src/watch/ on the server).
+function WatchLine({ watch, website, onCheck, busy }) {
+  if (!website) return null;
+  if (!watch?.enabled) return <p className="sub mt-3">Change tracking is off (Settings → Data sources).</p>;
+  const due = watch.watched && watch.next_check_at && new Date(watch.next_check_at) <= new Date();
+  let text;
+  if (due) text = 'Their website will be read again in the next few minutes, unless a search is running.';
+  else if (watch.checked_at) {
+    text = `Their website was last read ${fmtDate(watch.checked_at, { time: false })}${watch.next_check_at ? `, and is read again about ${fmtDate(watch.next_check_at, { time: false })}` : ''}.`;
+    if (watch.attempts > 0) text += ' It couldn’t be read on the last try.';
+  } else if (watch.next_check_at) text = `Their website is first read for changes about ${fmtDate(watch.next_check_at, { time: false })}.`;
+  else text = 'Their website is read about once a month, and what changes shows here.';
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+      <p className="sub">{text}</p>
+      {!due && <Button size="sm" onClick={onCheck} loading={busy}>Check now</Button>}
+    </div>
+  );
+}
+
+const SIGN_SOURCE = { site: 'New on their website', press: 'In the trade press' };
+
 function Section({ title, sub, children, className }) {
   return (
     <section className={className}>
@@ -199,6 +221,13 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
   // While people are being found, the panel keeps itself up to date.
   const finding = ['queued', 'working'].includes(data?.enrichment?.state);
   usePoll(() => reload({ quiet: true }), 5000, Boolean(leadId && finding));
+  // After "Check now", until their website has been read.
+  const checking = Boolean(data?.watch?.watched && data.watch.next_check_at && new Date(data.watch.next_check_at) <= new Date());
+  usePoll(() => reload({ quiet: true }), 10000, Boolean(leadId && checking));
+  const checkNow = () => run('watch', async () => {
+    await post(`/leads/${leadId}/watch`, {});
+    await reload({ quiet: true });
+  });
   const findPeople = () => run('find', async () => {
     await post(`/leads/${leadId}/enrich`, {});
     await reload({ quiet: true });
@@ -270,16 +299,25 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
           </div>
           {lead.description && <p className="sub -mt-2">{lead.description}</p>}
 
-          {(lead.why_now || []).length > 0 && (
-            <Section title="Why now" sub="Signs on their website that it may be time for new branding.">
-              <ul className="well">
-                {lead.why_now.map((s) => (
-                  <li key={s.key} className="jrow !block !py-3 text-[13px]">
-                    <div className="font-semibold text-cream-100">{s.label}</div>
-                    {s.evidence && <div className="mt-0.5 text-xs text-cream-500">“{s.evidence}”</div>}
-                  </li>
-                ))}
-              </ul>
+          {((lead.why_now || []).length > 0 || lead.website_url) && (
+            <Section title="Why now" sub="Signs on their website, and news about them, that now may be a good time to write.">
+              {(lead.why_now || []).length > 0 ? (
+                <ul className="well">
+                  {lead.why_now.map((s) => (
+                    <li key={s.key} className="jrow !block !py-3 text-[13px]">
+                      <div className="font-semibold text-cream-100">{s.label}</div>
+                      {s.evidence && <div className="mt-0.5 text-xs text-cream-500">“{s.evidence}”</div>}
+                      {s.seen_at && (
+                        <div className="mt-0.5 text-xs text-cream-500">
+                          {SIGN_SOURCE[s.source] || SIGN_SOURCE.site} · {fmtDate(s.seen_at, { time: false })}
+                          {s.url && <> · <a href={s.url} target="_blank" rel="noreferrer noopener" className="link">{s.source === 'press' ? 'Read it' : 'See the page'}</a></>}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="sub">Nothing yet.</p>}
+              <WatchLine watch={data.watch} website={lead.website_url || lead.domain} onCheck={checkNow} busy={busy === 'watch'} />
             </Section>
           )}
 

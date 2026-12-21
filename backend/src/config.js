@@ -86,6 +86,11 @@ export const config = {
     tickMs: num(process.env.ENRICH_TICK_MS, 15000),
   },
 
+  // Change tracking (src/watch/): each saved lead's own website read again about once a month, a few at a time.
+  watch: {
+    tickMs: num(process.env.WATCH_TICK_MS, 60000),
+  },
+
   scraper: {
     // Websites checked at once. Each one is a different site, so this is gentle on every host.
     concurrency: Math.min(48, num(process.env.SCRAPER_CONCURRENCY, 24)),

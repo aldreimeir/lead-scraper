@@ -18,6 +18,7 @@ import reputationRoutes from './routes/reputation.js';
 import bookingRoutes, { bookingPublic } from './routes/booking.js';
 import adminRoutes from './routes/admin.js';
 import alertRoutes from './routes/alerts.js';
+import watchRoutes from './routes/watch.js';
 import { bookingPage } from './booking/page.js';
 import { startBookingSync, stopBookingSync } from './booking/bookings.js';
 import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage, loadLinkKey } from './email/unsubscribe.js';
@@ -28,6 +29,7 @@ import { warmDirectory } from './scraper/directory.js';
 import { startSender, stopSender } from './email/sender.js';
 import { startInboxSync, stopInboxSync } from './email/inbox.js';
 import { startEnricher, stopEnricher } from './enrich/runner.js';
+import { startWatcher, stopWatcher } from './watch/runner.js';
 import { backfillContacts } from './enrich/contacts.js';
 import { startPostmasterSync, stopPostmasterSync } from './email/postmaster.js';
 import { googleSpamGuard } from './email/reputation.js';
@@ -129,6 +131,7 @@ export function createApp() {
   app.use('/api', bookingRoutes);
   app.use('/api', adminRoutes);
   app.use('/api', alertRoutes);
+  app.use('/api', watchRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
 
   // ---- Frontend (built React app) with SPA fallback
@@ -213,6 +216,8 @@ if (isMain) {
       // "Find people": one lead at a time, while no search runs. The people already on leads are listed once.
       backfillContacts().catch((err) => console.error('[contacts] listing the people already on leads failed:', err.message));
       startEnricher();
+      // Change tracking: each saved lead's own website read again about once a month, while no search runs.
+      startWatcher();
       // Google's spam rate for the domain, a few times a day; a high number pauses sending straight away.
       startPostmasterSync({ afterSync: () => googleSpamGuard() });
       // Calls moved, deleted or declined in Google Calendar, every 10 minutes.
@@ -236,6 +241,7 @@ if (isMain) {
       stopJobRunner({ reason: why === 'crash' ? 'crash' : 'shutdown', waitMs: 15000 }),
       stopSender({ waitMs: 15000 }),
       stopEnricher({ waitMs: 10000 }),
+      stopWatcher({ waitMs: 10000 }),
     ]);
     await pool.end().catch(() => {});
     process.exit(code);

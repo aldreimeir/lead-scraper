@@ -168,7 +168,7 @@ async function addToEmails(leadId, entries) {
 }
 
 /** A site that asks not to be contacted is marked so on the lead, with the words it used. Never undone here. */
-async function markNoSolicit(lead, found) {
+export async function markNoSolicit(lead, found) {
   if (!found || lead.no_solicit) return;
   await query(
     'UPDATE leads SET no_solicit = TRUE, no_solicit_evidence = $2, updated_at = NOW() WHERE id = $1',

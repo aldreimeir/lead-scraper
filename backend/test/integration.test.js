@@ -3744,3 +3744,161 @@ test('finding people: the brand’s own site, then Hunter; an address is emailed
     for (const s of servers) { s.closeAllConnections?.(); s.close(); }
   }
 });
+
+test('change tracking: each lead’s own website is read again, and what changed becomes a dated "why now" sign', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const http = await import('node:http');
+  const { allowTestOrigin } = await import('../src/scraper/crawl/fetcher.js');
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const watch = await import('../src/watch/runner.js');
+  const { db } = mods;
+  const year = new Date().getFullYear();
+
+  // A stand-in brand website on this machine (made up), changed between visits.
+  const v = { platform: '<link rel="stylesheet" href="/wp-content/themes/x.css">', team: '', careers: '<p>There are no open positions right now.</p>',
+    stockists: '', collections: '', about: '', journal: '<p>Our new journal is here.</p>', down: false };
+  const pages = () => ({
+    '/': `<html><head><title>Watchtest Atelier</title><meta name="viewport" content="width=device-width, initial-scale=1">${v.platform}</head><body><h1>Watchtest Atelier</h1>
+      <p>Silk scarves made in Paddington, Sydney.</p>
+      <nav><a href="/pages/our-team">Our Team</a> <a href="/about">About</a> <a href="/stockists">Stockists</a>
+      <a href="/careers">Careers</a> <a href="/journal">Journal</a>
+      <a href="/collections/new-arrivals">New Arrivals</a> <a href="/collections/sale">Sale</a>${v.collections}</nav></body></html>`,
+    '/pages/our-team': `<html><body><h2>Our Team</h2>
+      <div class="card"><p>Jane Smith</p><p>Founder &amp; Creative Director</p></div>${v.team}</body></html>`,
+    '/about': `<html><body><h1>About</h1><p>Watchtest Atelier makes silk scarves in Paddington.</p>${v.about}</body></html>`,
+    '/stockists': `<html><body><h1>Stockists</h1><p>Watchtest Atelier, 12 Oxford St, Paddington NSW 2021</p>
+      <p>Harbour Store, 5 Bay St, Double Bay NSW 2028</p>${v.stockists}</body></html>`,
+    '/careers': `<html><body><h1>Careers</h1><p>Join our small team in Paddington.</p>${v.careers}</body></html>`,
+    '/journal': `<html><body><h1>Journal</h1>${v.journal}</body></html>`,
+  });
+  const server = http.createServer((req, res) => {
+    if (v.down) return res.writeHead(503, { 'content-type': 'text/html' }).end('<html><body>Down</body></html>');
+    const body = pages()[new URL(req.url, 'http://x').pathname];
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }).end(body || '<html><body>Not found</body></html>');
+  });
+  const url = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}/`)));
+  allowTestOrigin(url);
+
+  const id = await insertLead(db, {
+    company: 'Watchtest Atelier', domain: 'watchtest-atelier.com.au', website_url: url, vertical: 'fashion', source: 'overture',
+    email: 'hello@watchtest-atelier.com.au', email_role: 'general', email_status: 'mx_ok', quality_score: 60, tier: 'luxury',
+    signals: ['luxury prices'], why_now: [],
+  });
+  const lead = async () => (await db.one('SELECT why_now, quality_score, signals, no_solicit FROM leads WHERE id = $1', [id]));
+  const changes = async () => (await db.query('SELECT kind, title, source FROM lead_changes WHERE lead_id = $1 ORDER BY kind, title', [id])).rows;
+  const visit = async () => {
+    assert.equal((await api('POST', `/api/leads/${id}/watch`)).status, 200);
+    return watch.runWatchNow({ fill: false });
+  };
+
+  try {
+    // Settings: on by default, once every 7 to 90 days.
+    assert.equal((await api('GET', '/api/watch')).data.enabled, true);
+    assert.equal((await api('PUT', '/api/settings', { watch: { every_days: 3 } })).status, 200);
+    assert.equal((await api('GET', '/api/watch')).data.every_days, 7);
+    await api('PUT', '/api/settings', { watch: { every_days: 30 } });
+
+    // A lead joins the list with its first visit within a week; one with no website can't be checked.
+    await watch.fillWatchList(await mods.settings.getSettings({ fresh: true }));
+    const first = await db.one('SELECT next_check_at FROM site_watch WHERE lead_id = $1', [id]);
+    assert.ok(new Date(first.next_check_at) <= new Date(Date.now() + 7 * 86400000 + 60000));
+    const bare = await insertLead(db, { company: 'Watchtest Bare', domain: null, website_url: null, vertical: 'fashion', source: 'import' });
+    assert.equal((await api('POST', `/api/leads/${bare}/watch`)).status, 400);
+    await db.query('DELETE FROM leads WHERE id = $1', [bare]);
+
+    // The first visit only notes what's there: nothing is new yet.
+    assert.equal(await visit(), 'checked 1');
+    let row = await db.one('SELECT snapshot, checked_at, next_check_at, attempts FROM site_watch WHERE lead_id = $1', [id]);
+    assert.ok(row.checked_at);
+    assert.ok(new Date(row.next_check_at) > new Date(Date.now() + 26 * 86400000), 'next visit about a month later');
+    assert.equal(row.snapshot.platform, 'wordpress');
+    assert.deepEqual(row.snapshot.read, { home: 'ok', team: 'ok', about: 'ok', stockists: 'ok', careers: 'ok', news: 'ok' });
+    assert.deepEqual(row.snapshot.places.map((p) => p.label), ['Paddington NSW 2021', 'Double Bay NSW 2028']);
+    assert.deepEqual(await changes(), []);
+    assert.deepEqual((await lead()).why_now, []);
+    assert.equal((await lead()).quality_score, 60);
+
+    // A month later: a new head of marketing, a job ad, a new stockist, a new collection, a new boutique, an
+    // appointment on their journal, and a new website.
+    Object.assign(v, {
+      platform: '<script src="https://cdn.shopify.com/s/files/theme.js"></script>',
+      team: '<div class="card"><p>Olivia Chen</p><p>Head of Marketing</p></div>',
+      careers: '<h3>Social Media Manager</h3><p>Full time, Paddington. Apply with your portfolio.</p>',
+      stockists: '<p>Shop 3, 1 Bondi Rd, Bondi Junction NSW 2022</p>',
+      collections: ' <a href="/collections/autumn-winter-2027">Autumn Winter 2027</a>',
+      about: '<p>Our second boutique opens in Mosman this March.</p>',
+      journal: '<p>Our new journal is here.</p><p>Please welcome Grace Kim, our new Head of Content.</p>',
+    });
+    assert.equal(await visit(), 'checked 1');
+    assert.deepEqual((await changes()).map((c) => [c.kind, c.title]), [
+      ['hiring_content', 'Hiring a Social Media Manager'],
+      ['new_collection', 'New collection on their site: Autumn Winter 2027'],
+      ['new_location', 'Opening a new location'],
+      ['new_marketing_lead', 'New Head of Content: Grace Kim'],
+      ['new_marketing_lead', 'New Head of Marketing on their team: Olivia Chen'],
+      ['new_stockist', 'New store or stockist listed: Bondi Junction NSW 2022'],
+      ['new_website', 'New website'],
+    ]);
+    let l = await lead();
+    const keys = l.why_now.map((s) => s.key).sort();
+    assert.deepEqual(keys, ['hiring_content', 'new_collection', 'new_location', 'new_marketing_lead', 'new_stockist', 'new_website']);
+    assert.ok(l.why_now.every((s) => s.seen_at), 'each change is dated');
+    // At most 10 points for timing, as for a search's signs.
+    assert.equal(l.quality_score, 70);
+    assert.ok(l.signals.includes('luxury prices'));
+    assert.equal(l.signals.filter((s) => /why now:/.test(s)).length, 2);
+    // The new people are kept with the others the finder knows, from their own site.
+    const people = (await db.query(`SELECT full_name, title, source FROM contacts WHERE lead_id = $1 ORDER BY full_name`, [id])).rows;
+    assert.deepEqual(people.map((p) => [p.full_name, p.source]), [['Jane Smith', 'website'], ['Olivia Chen', 'website']]);
+    // The lead panel shows the dates, and suggests a line from the strongest sign.
+    const panel = (await api('GET', `/api/leads/${id}`)).data;
+    assert.equal(panel.watch.watched, true);
+    assert.equal(panel.watch.changes.length, 7);
+    assert.ok(panel.watch.checked_at);
+    assert.match(panel.draft.text, /^(I saw Watchtest Atelier has a new head of (marketing|content)\.|I saw the news about your second boutique\.) /);
+    // The Leads page finds it as "changed recently", and Settings lists the newest changes.
+    const list = (await api('GET', '/api/leads?why_now=changed&page_size=500')).data.rows.map((x) => x.id);
+    assert.ok(list.includes(id));
+    const status = (await api('GET', '/api/watch')).data;
+    assert.ok(status.status.watched >= 1 && status.status.changes_30d >= 7);
+    assert.ok(status.recent.some((c) => c.lead_id === id && c.company === 'Watchtest Atelier'));
+
+    // Nothing changed since: nothing new is recorded, and the score stays.
+    assert.equal(await visit(), 'checked 1');
+    assert.equal((await changes()).length, 7);
+    assert.equal((await lead()).quality_score, 70);
+
+    // A rebuilt team page with a whole new list of names records nothing: they weren't all hired this month.
+    v.team = ['Amy Lee', 'Ben Hart', 'Cleo Park', 'Dan Moss', 'Eve Hunt'].map((n) => `<div class="card"><p>${n}</p><p>Marketing Manager</p></div>`).join('');
+    assert.equal(await visit(), 'checked 1');
+    assert.equal((await changes()).length, 7);
+
+    // A site that can't be read keeps its last snapshot and is tried again a week later.
+    v.down = true;
+    assert.equal(await visit(), 'checked 1');
+    row = await db.one('SELECT snapshot, attempts, error, next_check_at FROM site_watch WHERE lead_id = $1', [id]);
+    assert.equal(row.attempts, 1);
+    assert.ok(row.error);
+    assert.equal(row.snapshot.platform, 'shopify');
+    const days = (new Date(row.next_check_at) - Date.now()) / 86400000;
+    assert.ok(days > 6 && days < 8, `retried in about a week (${days})`);
+    v.down = false;
+
+    // A site that now asks not to be contacted is marked so, and is no longer watched.
+    v.about = '<p>We do not accept unsolicited emails from agencies or vendors.</p>';
+    assert.equal(await visit(), 'checked 1');
+    l = await lead();
+    assert.equal(l.no_solicit, true);
+    await watch.fillWatchList(await mods.settings.getSettings({ fresh: true }));
+    assert.equal(await db.one('SELECT lead_id FROM site_watch WHERE lead_id = $1', [id]), null);
+
+    // Switched off, nothing is read.
+    await api('PUT', '/api/settings', { watch: { enabled: false } });
+    assert.equal(await watch.runWatchNow({ fill: false }), 'off');
+  } finally {
+    await api('PUT', '/api/settings', { watch: { enabled: true, every_days: 30 } });
+    await db.query('DELETE FROM leads WHERE id = $1', [id]);
+    server.closeAllConnections?.();
+    server.close();
+  }
+});

@@ -9,13 +9,19 @@ import { VERTICALS } from './taxonomy.js';
 // dated website only a little. At most TIMING_MAX in all, so timing lifts a good lead but never makes one.
 export const TIMING_POINTS = {
   new_location: 8,
+  new_marketing_lead: 8, // a new marketing, brand or content lead (their own site, or the trade press): src/watch/
   new_owner: 7,
   new_name: 7,
   holding_page: 7,
   anniversary: 6,
+  hiring_content: 6, // job ads for marketing or content roles on their own careers page
+  new_leader: 5, // a new CEO, managing director or general manager
+  new_collection: 4,
+  new_stockist: 3,
   old_builder: 2,
   not_mobile: 2,
   not_secure: 2,
+  new_website: 2,
   old_copyright: 1,
 };
 export const TIMING_MAX = 10;
