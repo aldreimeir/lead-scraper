@@ -63,6 +63,40 @@ Following up on this in case it slipped past. Happy to drop in whenever suits.`,
     ],
   },
   {
+    key: 'partners',
+    name: 'Agencies & distributors',
+    description: 'PR, talent and creative agencies, and Australian distributors of luxury brands: a production partner for their clients and creators.',
+    steps: [
+      {
+        delay_days: 0,
+        subject: 'Production partner for {{company}}',
+        body_text: `Hi {{first_name|there}},
+
+I'm with Human Studios, a film and photography studio here in Sydney. We make campaign stills, social content and short films for fashion, beauty and fragrance brands.
+
+{{personal_line|I've seen the brands you work with and thought we could be useful when one of them needs content made in Sydney.}}
+
+We'd like to be a production partner for your team: when a client or one of your creators needs a shoot, we can plan and produce it from start to finish. Would you be open to a coffee to see if there's a fit?
+
+Best,`,
+      },
+      {
+        delay_days: 4,
+        subject: '',
+        body_text: `Hi {{first_name|there}},
+
+Just bringing this back up. If it's useful, I can send a few recent projects first, like the stills and social video we made for Valentino's Vendetta fragrance influencer campaign.`,
+      },
+      {
+        delay_days: 6,
+        subject: '',
+        body_text: `Hi {{first_name|there}},
+
+Last note from me. If a client or creator needs a shoot in Sydney this season, we'd be glad to quote. If the timing's off, no worries at all.`,
+      },
+    ],
+  },
+  {
     key: 'civic',
     name: 'Government & cultural institutions',
     description: 'Councils, NSW agencies, museums, galleries and festivals.',

@@ -44,6 +44,7 @@ const SOURCE_GROUPS = {
 const SOURCE_LABELS = {
   google_places: 'Google Maps', serpapi_maps: 'Google Maps', osm: 'OpenStreetMap', serpapi: 'Google Search', editorial: 'Editorial (Broadsheet, Urban List)',
   starter: 'Human Studios starter list', manual: 'Added by hand', import: 'CSV import',
+  distributor_line: 'Named on a brand’s site as its distributor',
 };
 const srcGroup = (source) => Object.entries(SOURCE_GROUPS).find(([, g]) => g.sources.includes(source))?.[0] || 'google_search';
 
@@ -190,19 +191,31 @@ function readTemplate(b = {}) {
   return { values: { name, subject, body: String(b.body || '').slice(0, 20000), builder } };
 }
 
-// Three plain-text starters written for Human Studios' leads, added once on first open.
+// The plain-text starters written for Human Studios' leads (their first emails), each added once: all of them on
+// first open into an empty list, and a starter added later (agencies and distributors) once into an existing list.
+// The state lists the starters already added ('true' from before it did: the first three).
+const FIRST_STARTERS = ['brands', 'stockists', 'civic'];
 async function seedTemplates() {
-  if (await getState('outreach_templates_seeded')) return;
-  const n = await one('SELECT COUNT(*)::int AS n FROM outreach_templates');
-  if (!n.n) {
-    for (const t of TEMPLATES) {
-      const first = t.steps?.[0];
-      if (!first) continue;
+  const state = await getState('outreach_templates_seeded');
+  const done = new Set(Array.isArray(state) ? state : (state ? FIRST_STARTERS : []));
+  if (TEMPLATES.every((t) => done.has(t.key))) return;
+  await tx(async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock(72406)'); // one request seeds; the others wait, then find it done
+    const now = (await db.query(`SELECT value FROM settings WHERE key = 'state:outreach_templates_seeded'`)).rows[0]?.value;
+    const already = new Set(Array.isArray(now) ? now : (now ? FIRST_STARTERS : []));
+    let todo = TEMPLATES.filter((t) => !already.has(t.key) && t.steps?.[0]);
+    // First open: only into an empty list, never among templates you made yourself.
+    if (!now && (await db.query('SELECT COUNT(*)::int AS n FROM outreach_templates')).rows[0].n) todo = [];
+    for (const t of todo) {
       // eslint-disable-next-line no-await-in-loop
-      await query('INSERT INTO outreach_templates (name, subject, body) VALUES ($1, $2, $3)', [t.name, first.subject, first.body_text]);
+      await db.query('INSERT INTO outreach_templates (name, subject, body) VALUES ($1, $2, $3)', [t.name, t.steps[0].subject, t.steps[0].body_text]);
     }
-  }
-  await setState('outreach_templates_seeded', true);
+    await db.query(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('state:outreach_templates_seeded', $1::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify(TEMPLATES.map((t) => t.key))],
+    );
+  });
 }
 
 r.get('/outreach/templates', async (_req, res) => {

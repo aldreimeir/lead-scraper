@@ -304,6 +304,9 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
             </div>
           </div>
           {lead.description && <p className="sub -mt-2">{lead.description}</p>}
+          {['agency', 'distributor'].includes(lead.lead_type) && (lead.vendors || []).length > 0 && (
+            <p className="sub -mt-2">Luxury brands named on their site: {lead.vendors.join(', ')}</p>
+          )}
 
           {((lead.why_now || []).length > 0 || lead.website_url) && (
             <Section title="Why now" sub="Signs on their website, and news about them, that now may be a good time to write.">
@@ -416,7 +419,9 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
                     <div className="cap mb-1.5">Suggested line</div>
                     <p className="text-[13.5px] leading-relaxed text-cream-100">{data.draft.text}</p>
                     <p className="mt-1.5 text-xs leading-relaxed text-cream-500">
-                      From “{data.draft.sign.label}” (Why now, above) and {data.draft.project_from === 'sector' && data.draft.sector
+                      {data.draft.sign.key === 'clients'
+                        ? `From the brands named on their site (${data.draft.sign.evidence})`
+                        : `From “${data.draft.sign.label}” (Why now, above)`} and {data.draft.project_from === 'sector' && data.draft.sector
                         ? `your line for ${labelFor(options, 'verticals', data.draft.sector)}`
                         : 'your line for every other sector'} in Settings → Sender &amp; signature. Check it’s right before you use it.
                     </p>

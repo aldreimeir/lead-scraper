@@ -211,6 +211,9 @@ export function scoreLead(l) {
     if (luxHits) add(Math.min(9, luxHits * 3), `luxury language (${l.lux.luxury.slice(0, 3).join(', ')})`);
     else if (premHits) add(Math.min(5, premHits * 2), `premium language (${l.lux.premium.slice(0, 3).join(', ')})`);
     if (l.luxuryHouse) add(10, 'established luxury house');
+    // An agency's luxury clients, or the luxury brands a distributor carries (partners.js).
+    const clients = l.luxuryClients || [];
+    if (clients.length) add(Math.min(18, clients.length * 6), `works with ${clients.slice(0, 3).join(', ')}`);
     if (l.lux?.mass?.length) add(-10, `discount language (${l.lux.mass.slice(0, 2).join(', ')})`);
   }
 
@@ -234,9 +237,10 @@ export function scoreLead(l) {
 
   let tier = 'mid';
   const thresholds = VERTICALS[l.vertical]?.price;
-  if (l.luxuryHouse || l.priceLevel === 'PRICE_LEVEL_VERY_EXPENSIVE'
+  const clientCount = (l.luxuryClients || []).length;
+  if (l.luxuryHouse || l.priceLevel === 'PRICE_LEVEL_VERY_EXPENSIVE' || clientCount >= 3
     || (thresholds && l.priceMedian >= thresholds.luxury) || (l.lux?.luxury?.length || 0) >= 3) tier = 'luxury';
-  else if ((thresholds && l.priceMedian >= thresholds.premium) || l.priceLevel === 'PRICE_LEVEL_EXPENSIVE'
+  else if ((thresholds && l.priceMedian >= thresholds.premium) || l.priceLevel === 'PRICE_LEVEL_EXPENSIVE' || clientCount >= 2
     || (l.lux?.luxury?.length || 0) >= 1 || (l.lux?.premium?.length || 0) >= 2) tier = 'premium';
   if (isCivic) tier = 'civic';
 

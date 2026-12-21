@@ -7,6 +7,7 @@ import { mergePeople, linkPeople, personForEmail } from './people.js';
 import { parseAuAddresses, sydneyStatement, otherCityStatement, isSydneyLandline } from '../sydney.js';
 import { cleanCompanyName } from '../../utils/text.js';
 import { copyrightYear, oldBuilder, refreshSigns } from '../refresh.js';
+import { partnerKind, namedBrands, distributorLines } from '../partners.js';
 
 // Which internal pages are worth fetching, matched against a whole path segment or the
 // whole link text (so "/pages/ovaries-talk-about-them" is not mistaken for an About page).
@@ -46,6 +47,12 @@ const INTENTS = [
     intent: 'faq', weight: 25,
     seg: /^(faqs?|help|support|help-?centre|help-?center)$/,
     text: /^(faqs?|help|support|help centre|help center|frequently asked questions)$/,
+  },
+  {
+    // An agency's clients or roster, a distributor's brands: read in a search only for agencies and distributors.
+    intent: 'clients', weight: 35,
+    seg: /^(clients?|our-?clients|client-?list|selected-?clients|brands|our-?brands|the-?brands|brand-?portfolio|portfolio|our-?portfolio|work|our-?work|selected-?work|case-?studies|talent|our-?talent|roster|our-?roster|creators|our-?creators)$/,
+    text: /^(clients?|our clients|client list|selected clients|brands|our brands|the brands|brand portfolio|portfolio|our portfolio|work|our work|selected work|case studies|talent|our talent|roster|our roster|creators|our creators)$/,
   },
   {
     intent: 'policy', weight: 12,
@@ -331,6 +338,10 @@ export async function crawlSite(websiteUrl, {
   budgetMs = 25000,
   maxPages = config.scraper.maxPagesPerSite,
   respectRobots = false,
+  // 'agency' or 'distributor' when the search expects one (partners.js), and the partner types the search asks for:
+  // a site that reads as one of those has its clients or brands page read too.
+  partnerHint = null,
+  partnerTypes = [],
 } = {}) {
   const started = Date.now();
   const start = normalizeWebsite(websiteUrl);
@@ -407,6 +418,11 @@ export async function crawlSite(websiteUrl, {
   if (!firstOf('contact')) wave1.push(isShopify ? `${origin}/pages/contact` : `${base}/contact`);
   if (wave1.length < 4 && firstOf('team') && !firstOf('about')) wave1.push(firstOf('team').url);
   if (wave1.length < 3 && firstOf('stockists')) wave1.push(firstOf('stockists').url);
+  // An agency's client list or a distributor's brands decide whether it's kept (partners.js).
+  const homeSelf = [homePage.siteName, homePage.title, homePage.description].filter(Boolean).join(' · ');
+  if (firstOf('clients') && partnerTypes.length && partnerTypes.includes(partnerKind({ hint: partnerHint, self: homeSelf, text: homePage.text }))) {
+    wave1.push(firstOf('clients').url);
+  }
 
   let shopMeta = null;
   let shopProducts = null;
@@ -488,6 +504,7 @@ export async function crawlSite(websiteUrl, {
   ].filter((n) => n && n.length >= 2 && n.length <= 60);
 
   const whyNow = await siteWhyNow(homePage, textAll, finalUrl, sig);
+  const siteName = cleanCompanyName(nameCandidates[0] || domain);
 
   const pagePrices = pages.flatMap((p) => p.prices || []);
   const priceMedian = shopify.priceMedian ?? (pagePrices.length >= 6 ? median(pagePrices) : null);
@@ -497,7 +514,7 @@ export async function crawlSite(websiteUrl, {
     ok: true,
     domain,
     url: `${base}/`,
-    name: cleanCompanyName(nameCandidates[0] || domain),
+    name: siteName,
     description: description.replace(/\s+/g, ' ').trim().slice(0, 400),
     title: homePage.title,
     platform: homePage.platform,
@@ -523,6 +540,11 @@ export async function crawlSite(websiteUrl, {
     noSolicit,
     whyNow,
     classifyText: [homePage.title, description, homePage.text.slice(0, 6000), ...keyPages.map((p) => p.text.slice(0, 3000))].join(' '),
+    // Agencies and distributors (partners.js): whether the business is one, the luxury brands it names, and the
+    // distributors a brand's own pages name.
+    partner: partnerKind({ hint: partnerHint, self: [homePage.siteName, homePage.title, description].filter(Boolean).join(' · '), text: textAll }),
+    namedBrands: namedBrands({ text: textAll, alts: pages.flatMap((p) => p.alts || []), own: siteName }),
+    distributors: distributorLines(pages, domain),
     pagesFetched: pages.length,
     pageUrls: pages.map((p) => p.url),
     ms: Date.now() - started,

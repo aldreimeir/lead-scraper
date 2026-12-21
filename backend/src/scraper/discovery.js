@@ -1,7 +1,8 @@
 // Turns a scrape job into an ordered list of discovery tasks across all available sources.
 import {
-  VERTICALS, CONCEPT_STORE_PLACES, CONCEPT_STORE_WEB, EDITORIAL_SECTIONS, EDITORIAL_WEB_QUERIES,
+  VERTICALS, CONCEPT_STORE_PLACES, CONCEPT_STORE_WEB, EDITORIAL_SECTIONS, EDITORIAL_WEB_QUERIES, PARTNER_SEARCH,
 } from './taxonomy.js';
+import { PARTNER_TYPES } from './partners.js';
 import { AREAS, areaKeys, GREATER_SYDNEY_BBOX } from './sydney.js';
 import { placesConfigured, searchPlaces } from './sources/places.js';
 import {
@@ -115,12 +116,44 @@ export function planDiscovery(job, ctx = {}) {
   const types = job.lead_types || [];
   const wantsConcept = !types.length || types.includes('concept_store');
   const wantsHouses = !types.length || types.includes('luxury_house');
+  // A search for agencies or distributors only doesn't look for brands (partners.js).
+  const partners = PARTNER_TYPES.filter((t) => types.includes(t));
+  const wantsBrands = !types.length || types.some((t) => !PARTNER_TYPES.includes(t));
   const areas = areaKeys(job.areas);
   const keywords = String(job.keywords || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
   const perVertical = [];
   const minedSections = new Set();
+  const webSource = sources.has('brave') ? 'brave' : (sources.has('serpapi') ? 'serpapi' : (sources.has('duckduckgo') ? 'duckduckgo' : null));
+  const webTask = (q, extra) => ({
+    source: webSource,
+    label: `Web search: “${q}”`,
+    priority: 60,
+    run: async (signal) => {
+      const fn = { brave: braveWeb, serpapi: serpWeb, duckduckgo: duckWeb }[webSource];
+      const { results, error, blocked } = await fn(q, { signal });
+      const { brands, articles } = splitWebResults(results);
+      return { candidates: brands.map((b) => ({ ...b, source: webSource, sourceUrl: b.website, ...extra })), articles, error, blocked };
+    },
+  });
 
-  for (const v of verticals) {
+  // Agencies and distributors: a few map and web searches of their own, the same for every sector.
+  for (const type of partners) {
+    const tasks = [];
+    const extra = { vertical: null, leadTypeHint: type };
+    const area = AREAS.all;
+    for (const q of PARTNER_SEARCH[type].places) {
+      const query = `${q} Sydney`;
+      if (sources.has('google_places')) {
+        tasks.push({ source: 'google_places', label: `Google Places: “${query}”`, priority: 80, run: (signal) => searchPlaces(query, area.bbox, { signal, extra, maxPages: 2 }) });
+      } else if (sources.has('serpapi')) {
+        tasks.push({ source: 'serpapi', label: `Google Maps (SerpAPI): “${query}”`, priority: 80, run: (signal) => serpMaps(query, area, { signal, extra }) });
+      }
+    }
+    if (webSource) for (const q of PARTNER_SEARCH[type].web) tasks.push(webTask(q, extra));
+    perVertical.push(tasks);
+  }
+
+  for (const v of wantsBrands ? verticals : []) {
     const def = VERTICALS[v];
     const tasks = [];
     const extra = { vertical: v };
@@ -144,22 +177,7 @@ export function planDiscovery(job, ctx = {}) {
     const webQueries = [...def.web, ...(EDITORIAL_WEB_QUERIES[v] || [])];
     if (wantsConcept && v === 'fashion') webQueries.push(...CONCEPT_STORE_WEB);
     for (const k of keywords) webQueries.push(`Sydney ${k}`);
-    const webSource = sources.has('brave') ? 'brave' : (sources.has('serpapi') ? 'serpapi' : (sources.has('duckduckgo') ? 'duckduckgo' : null));
-    if (webSource) {
-      const fn = { brave: braveWeb, serpapi: serpWeb, duckduckgo: duckWeb }[webSource];
-      for (const q of webQueries) {
-        tasks.push({
-          source: webSource,
-          label: `Web search: “${q}”`,
-          priority: 60,
-          run: async (signal) => {
-            const { results, error, blocked } = await fn(q, { signal });
-            const { brands, articles } = splitWebResults(results);
-            return { candidates: brands.map((b) => ({ ...b, source: webSource, sourceUrl: b.website, ...extra })), articles, error, blocked };
-          },
-        });
-      }
-    }
+    if (webSource) for (const q of webQueries) tasks.push(webTask(q, extra));
 
     if (sources.has('osm') && def.osm?.length) {
       const bbox = unionBbox(areas);
@@ -176,7 +194,7 @@ export function planDiscovery(job, ctx = {}) {
 
   const startTasks = [];
   if (sources.has('overture')) startTasks.push(directoryTask(job, ctx));
-  if (sources.has('starter')) {
+  if (sources.has('starter') && wantsBrands) {
     startTasks.push({ source: 'starter', label: 'Curated Sydney list', priority: 100, run: async () => ({ candidates: starterCandidates(verticals) }) });
   }
   if (job.seed_urls?.length) {

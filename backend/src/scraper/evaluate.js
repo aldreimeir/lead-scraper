@@ -5,6 +5,7 @@ import { assessSydney, canonicalSuburb } from './sydney.js';
 import { classifyVertical, luxurySignals, scoreLead } from './score.js';
 import { isLuxuryHouse, isMassMarket, rootDomain } from './filters.js';
 import { sectorMismatch, VENUE_SECTORS, isWineBar } from './sector-rules.js';
+import { isPartnerType, partnerTypesOf, MIN_PARTNER_BRANDS } from './partners.js';
 import { verifyEmail } from '../email/verify.js';
 import { cleanCompanyName } from '../utils/text.js';
 
@@ -47,20 +48,36 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     (['google_places', 'serpapi_maps', 'osm', 'overture', 'starter'].includes(candidate.source) && candidate.name) || crawl.name || candidate.name || domain,
   );
 
+  // ---- Agencies and distributors (partners.js): they work for brands rather than being one. A search that asks for
+  // them judges a site that reads as one as a partner: its sectors are the ones its site talks about and the ones of
+  // the luxury brands it names. Any other search judges it as a business in its own right, as before.
+  const luxuryHouse = isLuxuryHouse({ domain: crawl.domain, name });
+  const reading = !luxuryHouse && isPartnerType(crawl.partner) ? crawl.partner : null;
+  const partner = reading && partnerTypesOf(job).includes(reading) ? reading : null;
+  // What a rejection depends on: a search that judges the site the other way checks it again (cache-rules.js).
+  const reject = (reason, detail, data) => new Rejection(reason, detail, reading ? { ...(data || {}), partner: reading, as: partner } : data);
+  // An agency is never a brand: a search that doesn't ask for agencies leaves it out. (A distributor can be a business
+  // in its own right, like a wine merchant that imports.)
+  if (reading === 'agency' && !partner) throw reject('off_type', 'classified as agency', { leadType: 'agency' });
+  const clients = partner ? (crawl.namedBrands || []) : [];
+  const clientSectors = {};
+  for (const c of clients) clientSectors[c.sector] = (clientSectors[c.sector] || 0) + 1;
+
   // ---- Vertical: what the site is actually about (the search that found it is only a hint).
   // The site's best match comes first when the search wants it, then the other wanted sectors its
   // words fit; each must also pass that sector's rules (no bottle shops, pubs or mainstream dealers).
+  // A partner isn't the business those rules are about (a wine distributor isn't a bottle shop).
   const { vertical: guessed, scores } = classifyVertical(text, candidate.vertical);
-  const raw = (v) => (scores[v] || 0) - (v === candidate.vertical ? 2 : 0);
+  const raw = (v) => (scores[v] || 0) - (v === candidate.vertical ? 2 : 0) + (clientSectors[v] || 0);
   const allowed = job.verticals?.length ? job.verticals : Object.keys(VERTICALS);
   const lenient = candidate.seededSydney || candidate.source === 'manual';
   let options = allowed.filter((v) => raw(v) >= 1).sort((a, b) => raw(b) - raw(a));
-  if (allowed.includes(guessed)) options = [guessed, ...options.filter((v) => v !== guessed)];
+  if (allowed.includes(guessed) && !partner) options = [guessed, ...options.filter((v) => v !== guessed)];
   let vertical = null;
   let mismatch = null;
   for (const v of options) {
     if (raw(v) < 1 && !lenient) continue;
-    const why = sectorMismatch(v, { name, domain: crawl.domain, text });
+    const why = partner ? null : sectorMismatch(v, { name, domain: crawl.domain, text });
     if (why) { mismatch = mismatch || why; continue; }
     vertical = v;
     break;
@@ -68,13 +85,12 @@ export async function evaluateCrawl(candidate, crawl, opts) {
   if (!vertical) {
     let detail = mismatch;
     if (!detail) detail = allowed.includes(guessed) ? 'no sign of the selected sectors on the site' : `looks like ${VERTICALS[guessed]?.label || 'something else'}`;
-    throw new Rejection('off_vertical', detail, { verticals: allowed });
+    throw reject('off_vertical', detail, { verticals: allowed });
   }
 
   // ---- Luxury / mass-market positioning
   const lux = luxurySignals(text);
-  const luxuryHouse = isLuxuryHouse({ domain: crawl.domain, name });
-  if (lux.mass.length >= 2 && !lux.luxury.length && !luxuryHouse) throw new Rejection('mass_market', `discount language: ${lux.mass.slice(0, 2).join(', ')}`);
+  if (lux.mass.length >= 2 && !lux.luxury.length && !luxuryHouse) throw reject('mass_market', `discount language: ${lux.mass.slice(0, 2).join(', ')}`);
 
   // ---- Sydney: must be somewhere we can meet them.
   const maps = candidate.maps || null;
@@ -94,20 +110,25 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     mapsPostcode: maps?.postcode,
     seededSydney: candidate.seededSydney,
   });
-  if (syd.confidence === 'low') throw new Rejection('not_sydney', syd.evidence.find((e) => /outside|Says/.test(e)) || 'no Sydney address, studio or store found');
-  if (job.strict_hq && syd.confidence !== 'high') throw new Rejection('not_sydney_hq', 'Sydney presence but no head office/studio evidence');
+  if (syd.confidence === 'low') throw reject('not_sydney', syd.evidence.find((e) => /outside|Says/.test(e)) || 'no Sydney address, studio or store found');
+  if (job.strict_hq && syd.confidence !== 'high') throw reject('not_sydney_hq', 'Sydney presence but no head office/studio evidence');
 
   // ---- Lead type
-  const leadType = leadTypeFor({ vertical, domain: crawl.domain, name, crawl, candidate, text });
+  const leadType = partner || leadTypeFor({ vertical, domain: crawl.domain, name, crawl, candidate, text });
   if (job.lead_types?.length && !job.lead_types.includes(leadType)) {
     // Civic organisations come from the Government & civic sector, and venues from the venue sectors
     // the search picked: don't drop them for a type filter meant for brands.
     const exempt = (leadType === 'civic' && allowed.includes('gov_civic')) || leadType === 'venue';
-    if (!exempt) throw new Rejection('off_type', `classified as ${leadType.replace('_', ' ')}`, { leadType });
+    if (!exempt) throw reject('off_type', `classified as ${leadType.replace('_', ' ')}`, { leadType });
+  }
+
+  // ---- An agency or distributor is kept only when its own site names luxury clients, or brands it carries.
+  if (partner && clients.length < MIN_PARTNER_BRANDS) {
+    throw reject('no_luxury_clients', clients.length ? `names only ${clients[0].name}` : 'names no luxury brands', { leadType: partner });
   }
 
   // ---- Spam Act: published "no unsolicited email" notices withdraw inferred consent.
-  if (crawl.noSolicit && opts.skipNoSolicit) throw new Rejection('no_solicit', crawl.noSolicit.slice(0, 120));
+  if (crawl.noSolicit && opts.skipNoSolicit) throw reject('no_solicit', crawl.noSolicit.slice(0, 120));
 
   // ---- Contact email: best-ranked address at the brand that isn't suppressed and accepts mail.
   let primary = null;
@@ -126,7 +147,7 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     break;
   }
   if (!primary && job.require_email !== false) {
-    throw new Rejection(suppressedHit ? 'suppressed' : 'no_email', crawl.contactFormUrl ? 'contact form only' : 'no public email');
+    throw reject(suppressedHit ? 'suppressed' : 'no_email', crawl.contactFormUrl ? 'contact form only' : 'no public email');
   }
 
   const scored = scoreLead({
@@ -149,12 +170,13 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     noSolicit: Boolean(crawl.noSolicit),
     keyPerson: crawl.people?.[0] || null,
     whyNow: crawl.whyNow,
+    luxuryClients: clients.map((c) => c.name),
   });
-  if (scored.score < (job.min_score ?? 0)) throw new Rejection('low_score', `score ${scored.score} < ${job.min_score}`, { score: scored.score });
+  if (scored.score < (job.min_score ?? 0)) throw reject('low_score', `score ${scored.score} < ${job.min_score}`, { score: scored.score });
 
   // ---- "Only brands due for a refresh": keep only sites showing it's time for new branding.
   const whyNow = Array.isArray(crawl.whyNow) ? crawl.whyNow : [];
-  if (job.refresh_only && !whyNow.length) throw new Rejection('no_refresh_sign', 'no sign it is due for a brand refresh');
+  if (job.refresh_only && !whyNow.length) throw reject('no_refresh_sign', 'no sign it is due for a brand refresh');
 
   const phone = maps?.phone || crawl.phones.find((p) => /^\(02\)/.test(p)) || crawl.phones[0] || null;
   const hqAddress = crawl.structuredAddresses?.[0] || crawl.textAddresses?.[0] || null;
@@ -196,7 +218,8 @@ export async function evaluateCrawl(candidate, crawl, opts) {
     facebook: crawl.socials?.facebook || null,
     platform: crawl.platform || null,
     abn: crawl.abn || null,
-    vendors: crawl.topVendors || [],
+    // A concept store's labels, an agency's luxury clients or a distributor's luxury brands.
+    vendors: partner ? clients.map((c) => c.name).slice(0, 8) : (crawl.topVendors || []),
     price_median: crawl.priceMedian ? Math.round(crawl.priceMedian) : null,
     price_level: maps?.priceLevel || null,
     rating: maps?.rating ?? null,

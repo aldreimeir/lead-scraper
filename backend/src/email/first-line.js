@@ -106,26 +106,37 @@ function openingFor(sign, company, now, lead = {}) {
   }
 }
 
+// An agency or a distributor (src/scraper/partners.js): the luxury brands its own site names (leads.vendors).
+function partnerOpening(lead) {
+  if (!['agency', 'distributor'].includes(lead?.lead_type)) return null;
+  const names = (Array.isArray(lead.vendors) ? lead.vendors : []).map((n) => plainLine(n, 40)).filter(Boolean).slice(0, 2);
+  return names.length ? { opening: `I saw you work with ${names.join(' and ')}.`, names } : null;
+}
+
 /**
  * The suggested first line for a lead, or null when nothing on its site gives a reason to write now:
  * { text, opening, project, project_from ('sector' or 'general'), sector, sign: { key, label, evidence } }.
+ * A "why now" sign comes first; an agency or distributor without one gets a line about the brands it works with
+ * (sign key 'clients').
  */
 export function draftFirstLine(lead, lines = DEFAULT_FIRST_LINES, now = new Date()) {
   const signs = (Array.isArray(lead?.why_now) ? lead.why_now : []).filter((s) => s && TIMING_POINTS[s.key]);
   signs.sort((a, b) => TIMING_POINTS[b.key] - TIMING_POINTS[a.key]);
+  const own = lines?.projects?.[lead?.vertical];
+  const project = own || lines?.general || DEFAULT_FIRST_LINES.general;
+  const draft = (opening, sign) => ({
+    text: `${opening} ${project}`,
+    opening,
+    project,
+    project_from: own ? 'sector' : 'general',
+    sector: lead.vertical || null,
+    sign,
+  });
   for (const sign of signs) {
     const opening = openingFor(sign, lead.company, now, lead);
-    if (!opening) continue;
-    const own = lines?.projects?.[lead.vertical];
-    const project = own || lines?.general || DEFAULT_FIRST_LINES.general;
-    return {
-      text: `${opening} ${project}`,
-      opening,
-      project,
-      project_from: own ? 'sector' : 'general',
-      sector: lead.vertical || null,
-      sign: { key: sign.key, label: sign.label || null, evidence: sign.evidence || null },
-    };
+    if (opening) return draft(opening, { key: sign.key, label: sign.label || null, evidence: sign.evidence || null });
   }
+  const partner = partnerOpening(lead);
+  if (partner) return draft(partner.opening, { key: 'clients', label: 'Brands named on their site', evidence: partner.names.join(', ') });
   return null;
 }

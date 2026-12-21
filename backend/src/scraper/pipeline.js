@@ -12,6 +12,7 @@ import { saveWebsitePeople } from '../enrich/contacts.js';
 import { queueEnrichment } from '../enrich/runner.js';
 import { hostOf, rootDomain, normalizeWebsite, isBlockedHost } from './filters.js';
 import { REJECT_CACHE_DAYS, rejectStillApplies } from './cache-rules.js';
+import { partnerTypesOf } from './partners.js';
 import { placesConfigured } from './sources/places.js';
 import { loadSuppressions } from '../email/suppress.js';
 import { sleep } from '../utils/pool.js';
@@ -34,6 +35,7 @@ export const REJECT_LABELS = {
   suppressed: 'Suppressed / unsubscribed',
   low_score: 'Below minimum score',
   no_refresh_sign: 'No sign it’s due for a refresh',
+  no_luxury_clients: 'Names no luxury clients or brands',
   seen_recently: 'Checked recently',
   blocked: 'On your blocked list',
 };
@@ -312,6 +314,10 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
   const queue = new PriorityQueue();
   const claimed = new Set(); // root domains seen in this job
   const namedSeen = new Set();
+  // Agencies and distributors are judged as such only by a search that picks them (partners.js); distributors named
+  // on brands' own pages are followed only by a search that asks for distributors.
+  const partnerTypes = partnerTypesOf(job);
+  const wantsDistributors = partnerTypes.includes('distributor');
   const directorySkipped = {};
 
   // Why a website would be skipped before crawling, or null.
@@ -436,7 +442,9 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
       candidate = { ...candidate, website: res.website, maps: candidate.maps || res.maps || null };
     }
 
-    const crawl = await crawlSite(candidate.website, { signal: sig, respectRobots: settings.scraper?.respect_robots });
+    const crawl = await crawlSite(candidate.website, {
+      signal: sig, respectRobots: settings.scraper?.respect_robots, partnerHint: candidate.leadTypeHint || null, partnerTypes,
+    });
     if (sig.aborted && !crawl.ok) return;
     stats.crawled += 1;
     bumpSource(candidate.source, 'checked');
@@ -463,6 +471,12 @@ export async function runScrapeJob(job, { signal, resumed = null } = {}) {
       claimed.add(root);
     }
     if (crawl.emails.length) stats.emails_found += 1;
+    // "Distributed in Australia by …" on a brand's own pages: a distributor to check, when the search asks for them.
+    if (wantsDistributors) {
+      for (const d of crawl.distributors || []) {
+        enqueue({ name: d.name, website: d.website, source: 'distributor_line', sourceUrl: d.source_url, vertical: null, leadTypeHint: 'distributor' }, 66);
+      }
+    }
 
     let lead;
     try {

@@ -1109,8 +1109,10 @@ test('Outreach: starter templates, recipients marked ready or blocked with the r
 
   let t = await api('GET', '/api/outreach/templates');
   assert.equal(t.status, 200);
-  assert.equal(t.data.length, 3);
+  // One starter each for brands, stockists, agencies and distributors, and institutions.
+  assert.equal(t.data.length, 4);
   assert.ok(t.data.some((x) => x.name === 'Luxury & lifestyle brands' && /Human Studios/.test(x.body) && x.builder_json === null));
+  assert.ok(t.data.some((x) => x.name === 'Agencies & distributors' && /production partner/i.test(x.body)));
   const design = JSON.stringify({ subject: 'For {{business}}', blocks: [{ type: 'text', content: 'Hi {{name}}' }] });
   const created = await api('POST', '/api/outreach/templates', { name: 'Designed', subject: 'For {{business}}', body: '', builder_json: design });
   assert.equal(created.status, 201, JSON.stringify(created.data));
@@ -1120,7 +1122,7 @@ test('Outreach: starter templates, recipients marked ready or blocked with the r
   assert.equal(upd.data.name, 'Designed 2');
   assert.equal((await api('DELETE', `/api/outreach/templates/${created.data.id}`)).status, 200);
   t = await api('GET', '/api/outreach/templates');
-  assert.equal(t.data.length, 3, 'starters are added once, not again');
+  assert.equal(t.data.length, 4, 'starters are added once, not again');
 
   for (const [key, body] of Object.entries({
     e: { company: 'Label Nine', email: 'sarah@labelnine.com.au', first_name: 'Sarah', website: 'https://labelnine.com.au', suburb: 'Surry Hills', vertical: 'fashion', instagram: 'https://www.instagram.com/labelnine/' },
@@ -4003,5 +4005,149 @@ test('trade press: a job move at a saved lead becomes a dated sign; the name is 
     await api('PUT', '/api/settings', { press: mods.settings.DEFAULT_SETTINGS.press });
     await mods.settings.setState('press_last_run', null);
     await new Promise((r) => server.close(r));
+  }
+});
+
+test('agencies and distributors: found only by a search that picks them, kept only when their own site names luxury brands', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const http = await import('node:http');
+  const { allowTestOrigin } = await import('../src/scraper/crawl/fetcher.js');
+  const { runScrapeJob } = await import('../src/scraper/pipeline.js');
+  const dir = await import('../src/scraper/directory.js');
+  const { db } = mods;
+
+  // Stand-in websites on this machine (made up): two agencies, a fashion label and the distributor it names.
+  const sites = {};
+  const listen = (name, pages) => new Promise((resolve) => {
+    const s = http.createServer((req, res) => {
+      const body = pages(sites)[new URL(req.url, 'http://x').pathname];
+      res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }).end(body || '<html><body>Not found</body></html>');
+    });
+    s.listen(0, '127.0.0.1', () => {
+      sites[name] = { server: s, url: `http://127.0.0.1:${s.address().port}/` };
+      allowTestOrigin(sites[name].url);
+      resolve();
+    });
+  });
+  await listen('agency', () => ({
+    '/': `<html><head><title>Testline Talent | Talent management and PR agency</title></head><body><h1>Testline Talent</h1>
+      <p>A talent management and PR agency in Surry Hills, Sydney. We represent creators and talent for fashion and fragrance campaigns.</p>
+      <nav><a href="/clients">Clients</a> <a href="/contact">Contact</a></nav>
+      <footer>Studio 4, 12 Testline Lane, Surry Hills NSW 2010</footer></body></html>`,
+    '/clients': `<html><body><h1>Our clients</h1><p>Influencer campaigns for Chanel and Le Labo.</p>
+      <img src="/a.png" alt="gucci logo"><img src="/b.png" alt="Local Test Cafe"></body></html>`,
+    '/contact': '<html><body><h1>Contact</h1><p>Studio 4, 12 Testline Lane, Surry Hills NSW 2010</p></body></html>',
+  }));
+  await listen('thin', () => ({
+    '/': `<html><head><title>Testbrook Communications | PR agency</title></head><body><h1>Testbrook Communications</h1>
+      <p>A PR agency for neighbourhood cafés. Our clients include the best local bakeries.</p>
+      <footer>3 Testbrook St, Newtown NSW 2042</footer></body></html>`,
+  }));
+  await listen('distributor', () => ({
+    '/': `<html><head><title>Luxe Test Brands | Exclusive Australian distributor of niche fragrance</title></head><body><h1>Luxe Test Brands</h1>
+      <p>The brands we distribute in Australia: Byredo and Diptyque.</p>
+      <footer>Level 2, 8 Testwell St, Alexandria NSW 2015</footer></body></html>`,
+  }));
+  await listen('label', (all) => ({
+    '/': `<html><head><title>Maison Testé</title></head><body><h1>Maison Testé</h1>
+      <p>Fine fragrance from Paris. Distributed in Australia and New Zealand by <a href="${all.distributor.url}">Luxe Test Brands</a> Pty Ltd.</p>
+      <footer>Boutique: 1 Testé Arcade, Paddington NSW 2021</footer></body></html>`,
+  }));
+  const close = () => Promise.all(Object.values(sites).map((x) => new Promise((r) => { x.server.closeAllConnections?.(); x.server.close(() => r()); })));
+  const newJob = (types, seeds) => db.one(
+    `INSERT INTO scrape_jobs (verticals, lead_types, sources, seed_urls, target_count, min_score, require_email, status)
+     VALUES ('{}', $1, '{manual}', $2, 5, 0, FALSE, 'running') RETURNING *`,
+    [types, seeds],
+  );
+  // Runs a search to the end and returns its row.
+  const run = async (types, seeds) => {
+    const row = await newJob(types, seeds);
+    const res = await runScrapeJob(row);
+    return { res, job: await db.one('SELECT * FROM scrape_jobs WHERE id = $1', [row.id]) };
+  };
+  const leadAt = (url) => db.one('SELECT * FROM leads WHERE website_url LIKE $1 ORDER BY id DESC LIMIT 1', [`${url.replace(/\/$/, '')}%`]).catch(() => null);
+  const made = [];
+
+  try {
+    await db.query(`UPDATE scrape_jobs SET status = 'cancelled' WHERE status IN ('queued', 'running')`);
+    await db.query('DELETE FROM domain_cache');
+
+    // 1. The directory offers agencies and distributors only to a search that picks them, and brands only to others.
+    await db.query(
+      `INSERT INTO place_index (domain, place_id, name, website, category, label, verticals, weight, chain, locations, lat, lng, suburb, postcode)
+       VALUES ('testlinepr.invalid', 'tp1', 'Testline Fashion PR', 'http://testlinepr.invalid/', 'public_relations', 'PR agency', '{agency}', 40, FALSE, 1, -33.886, 151.21, 'Surry Hills', '2010'),
+              ('testwellimports.invalid', 'tp2', 'Testwell Wine Imports', 'http://testwellimports.invalid/', 'wine_wholesaler', 'Wine merchant and importer', '{wine,distributor}', 30, FALSE, 1, -33.9, 151.19, 'Alexandria', '2015')`,
+    );
+    const names = async (job) => (await dir.directoryCandidates(job)).candidates.map((c) => c.name);
+    assert.ok(!(await names({ verticals: ['fashion'], lead_types: [] })).includes('Testline Fashion PR'));
+    const agencies = (await dir.directoryCandidates({ verticals: [], lead_types: ['agency'] })).candidates;
+    assert.deepEqual(agencies.map((c) => [c.name, c.vertical, c.leadTypeHint]), [['Testline Fashion PR', null, 'agency']]);
+    assert.deepEqual(await names({ verticals: ['wine'], lead_types: ['distributor'] }), ['Testwell Wine Imports'], 'a search for distributors alone gets no brands');
+    assert.ok((await names({ verticals: ['wine'], lead_types: [] })).includes('Testwell Wine Imports'), 'a wine merchant that imports is still a wine merchant');
+    await db.query(`DELETE FROM place_index WHERE place_id IN ('tp1', 'tp2')`);
+
+    // 2. A search for agencies keeps the one whose own site names luxury clients, with them, and leaves out the other.
+    const { res: j1, job: job1 } = await run(['agency'], [sites.agency.url, sites.thin.url]);
+    assert.equal(j1.status, 'done', job1.error || job1.stage);
+    assert.equal(job1.qualified, 1, JSON.stringify(job1.log.map((l) => l.msg)));
+    assert.equal(job1.reject_stats.no_luxury_clients, 1, JSON.stringify(job1.reject_stats));
+    const agency = await leadAt(sites.agency.url);
+    made.push(agency.id);
+    assert.equal(agency.lead_type, 'agency');
+    assert.deepEqual(agency.vendors.slice().sort(), ['Chanel', 'Gucci', 'Le Labo']);
+    assert.ok(['fashion', 'fragrance'].includes(agency.vertical), agency.vertical);
+    assert.ok(agency.signals.some((s) => /works with/.test(s)), JSON.stringify(agency.signals));
+    assert.ok(job1.log.some((l) => /Names no luxury clients or brands/.test(l.msg)), JSON.stringify(job1.log.map((l) => l.msg)));
+
+    // The lead panel suggests a line from the brands it names; it's only used when chosen.
+    const panel = await api('GET', `/api/leads/${agency.id}`);
+    assert.equal(panel.data.draft.sign.key, 'clients');
+    assert.match(panel.data.draft.text, /^I saw you work with /);
+    assert.equal(panel.data.lead.personal_line || null, null);
+
+    // 3. A brand search leaves the agency out.
+    await db.query('DELETE FROM leads WHERE id = $1', [agency.id]);
+    made.length = 0;
+    await db.query('DELETE FROM domain_cache');
+    const { job: job2 } = await run([], [sites.agency.url]);
+    assert.equal(job2.qualified, 0);
+    assert.equal(job2.reject_stats.off_type, 1, JSON.stringify(job2.reject_stats));
+    // Remembered: a brand search skips it for a while (websites added by hand are always checked), a search for agencies doesn't.
+    const cached = await db.one(`SELECT reason, data, crawled_at FROM domain_cache WHERE outcome = 'rejected'`);
+    assert.equal(cached.reason, 'off_type');
+    assert.deepEqual([cached.data.partner, cached.data.as, cached.data.leadType], ['agency', null, 'agency']);
+    const { rejectStillApplies } = await import('../src/scraper/cache-rules.js');
+    assert.equal(rejectStillApplies(cached, { lead_types: [] }), true);
+    assert.equal(rejectStillApplies(cached, { lead_types: ['agency'] }), false);
+
+    // 4. A search for distributors follows "distributed in Australia by" on a brand's own pages to the distributor.
+    const { res: j4, job: job4 } = await run(['distributor', 'indie_brand', 'luxury_house'], [sites.label.url]);
+    assert.equal(j4.status, 'done', job4.error || job4.stage);
+    const distributor = await leadAt(sites.distributor.url);
+    assert.ok(distributor, JSON.stringify(job4.log.map((l) => l.msg)));
+    made.push(distributor.id);
+    assert.equal(distributor.lead_type, 'distributor');
+    assert.equal(distributor.source, 'distributor_line');
+    assert.deepEqual(distributor.vendors.slice().sort(), ['Byredo', 'Diptyque']);
+    assert.equal(distributor.vertical, 'fragrance');
+    const label = await leadAt(sites.label.url);
+    if (label) made.push(label.id);
+
+    // 5. Their own starter sequence: offered as a starter cadence, and added once to an existing list of templates.
+    const starters = (await api('GET', '/api/cadences')).data.templates;
+    assert.ok(starters.some((t) => t.key === 'partners' && t.name === 'Agencies & distributors' && t.steps === 3), JSON.stringify(starters));
+    await db.query(`DELETE FROM outreach_templates WHERE name = 'Agencies & distributors'`);
+    const had = (await db.one('SELECT COUNT(*)::int AS n FROM outreach_templates')).n;
+    await mods.settings.setState('outreach_templates_seeded', true); // seeded before the fourth starter existed
+    const before = (await api('GET', '/api/outreach/templates')).data;
+    assert.equal(before.filter((x) => x.name === 'Agencies & distributors').length, 1, 'added once');
+    assert.equal(before.length, had + 1, 'the others are not added again');
+    const again = (await api('GET', '/api/outreach/templates')).data;
+    assert.equal(again.length, before.length);
+  } finally {
+    if (made.length) await db.query('DELETE FROM leads WHERE id = ANY($1)', [made]);
+    await db.query(`DELETE FROM place_index WHERE place_id IN ('tp1', 'tp2')`);
+    await db.query('DELETE FROM domain_cache');
+    await close();
   }
 });

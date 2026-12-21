@@ -114,7 +114,7 @@ function SearchForm({ options, onStarted }) {
         </div>
 
         <div className="filter-section">
-          <div className="flabel">Type of lead <span className="normal-case tracking-normal text-faint">· leave empty for all</span></div>
+          <div className="flabel">Type of lead <span className="normal-case tracking-normal text-faint">· leave empty for all but agencies and distributors</span></div>
           <div className="pill-group">
             {options.leadTypes.map((t) => (
               <Chip key={t.key} active={form.lead_types.includes(t.key)} title={t.hint} onClick={() => set({ lead_types: toggleIn(form.lead_types, t.key) })}>{t.label}</Chip>

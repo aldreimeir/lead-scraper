@@ -87,6 +87,7 @@ export const ROLE_LABEL = {
 export const SOURCE_LABEL = {
   overture: 'Sydney business directory', google_places: 'Google Places', serpapi: 'Google (SerpAPI)', serpapi_maps: 'Google Maps (SerpAPI)', brave: 'Brave Search',
   osm: 'OpenStreetMap', editorial: 'Sydney editorial', starter: 'Curated list', duckduckgo: 'DuckDuckGo', manual: 'Added by you', import: 'Imported list',
+  distributor_line: 'Named on a brand’s site as its distributor',
 };
 
 export function shortUrl(url) {

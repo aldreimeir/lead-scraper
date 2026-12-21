@@ -3250,3 +3250,174 @@ describe('trade press: job moves in news feeds', async () => {
     assert.equal(domainKey('ab.com'), null);
   });
 });
+
+describe('agencies and distributors: partners that name luxury clients', async () => {
+  const partners = await import('../src/scraper/partners.js');
+  const fl = await import('../src/email/first-line.js');
+
+  it('tells an agency or a distributor from a brand by what it says about itself', () => {
+    const { partnerKind } = partners;
+    assert.equal(partnerKind({ self: 'Testline Talent · A talent management agency', text: 'We represent creators and talent. Influencer campaigns for our clients.' }), 'agency');
+    assert.equal(partnerKind({ self: 'Testwell Imports · Exclusive Australian distributor of fine fragrance', text: 'The brands we distribute in Australia.' }), 'distributor');
+    // A brand that names its own Australian distributor, or its PR agency, is still a brand.
+    assert.equal(partnerKind({ self: 'Maison Testé · Fine fragrance from Paris', text: 'Distributed in Australia and New Zealand by Luxe Test Brands.' }), null);
+    assert.equal(partnerKind({ self: 'Testlabel · Silk scarves', text: 'For press, contact our PR agency.' }), null);
+    // A search for agencies needs less: the map category or the search already says it's one.
+    assert.equal(partnerKind({ hint: 'agency', self: 'Testline Communications', text: 'Hello.' }), 'agency');
+    // Other production studios aren't clients.
+    assert.equal(partnerKind({ self: 'Testframe Films · A film production company', text: 'Our clients include brands. A creative agency for influencer campaigns.' }), null);
+  });
+
+  it('finds the luxury brands a site names, written as names', () => {
+    const names = (o) => partners.namedBrands(o).map((b) => b.name);
+    assert.deepEqual(names({ text: 'Selected clients: Chanel, Dior, The Row and Camilla & Marc.' }), ['Chanel', 'Dior', 'The Row', 'Camilla and Marc']);
+    // Words that only look like a name don't count.
+    assert.deepEqual(names({ text: 'Our creed is simple. See the row below. Contact Chloe Smith. Rich in omega-3, like Omega-3 oils.' }), []);
+    // A wall of client logos counts in any case, and a brand never counts for itself.
+    assert.deepEqual(names({ text: 'Our work', alts: ['gucci logo', 'Tiffany and Co. logo'] }), ['Gucci', 'Tiffany & Co']);
+    assert.deepEqual(names({ text: 'Zimmermann. Our partners: Dior.', own: 'Zimmermann' }), ['Dior']);
+    assert.deepEqual(partners.namedBrands({ text: 'Le Labo and Krug' }), [{ name: 'Le Labo', sector: 'fragrance' }, { name: 'Krug', sector: 'wine' }]);
+  });
+
+  it('reads “distributed in Australia by” lines on a brand’s pages, with the website linked beside them', () => {
+    const page = (text, links = []) => ({ url: 'https://maisonteste.example/pages/stockists', text, links });
+    assert.deepEqual(partners.distributorLines([page('Distributed in Australia and New Zealand by Luxe Test Brands Pty Ltd. Phone 02 9999 9999.', [
+      { href: 'https://maisonteste.example/contact', text: 'Contact' },
+      { href: 'https://www.luxetestbrands.com.au/', text: 'Luxe Test Brands' },
+    ])], 'maisonteste.example'), [{ name: 'Luxe Test Brands', website: 'https://www.luxetestbrands.com.au/', source_url: 'https://maisonteste.example/pages/stockists' }]);
+    assert.deepEqual(partners.distributorLines([page('Australian distributor: Scent Test Co. Visit us in Paddington.')], 'maisonteste.example'),
+      [{ name: 'Scent Test Co', website: null, source_url: 'https://maisonteste.example/pages/stockists' }]);
+    assert.deepEqual(partners.distributorLines([page('Distributed in Australia by us.')], 'maisonteste.example'), []);
+    // A link back to the brand's own site is never the distributor's.
+    assert.equal(partners.distributorLines([page('Distributed in Australia by Testhouse.', [{ href: 'https://testhouse.maisonteste.example/', text: 'Testhouse' }])], 'maisonteste.example')[0].website, null);
+  });
+
+  it('files agencies and distributors in the directory under their lead type, never under a sector', () => {
+    const place = (primary, name, alternates = []) => placesMap.placeToRecord({
+      id: 'p9', names: { primary: name }, websites: ['https://www.testlinepartners.com.au/'], basic_category: primary,
+      taxonomy: { primary, hierarchy: [primary], alternates },
+      addresses: [{ freeform: '1 Test St', locality: 'Surry Hills', postcode: '2010', region: 'NSW', country: 'AU' }],
+      bbox: { xmin: 151.21, xmax: 151.21, ymin: -33.886, ymax: -33.886 }, operating_status: 'open', confidence: 0.9, brand: null,
+    });
+    // Its name doesn't make a PR agency a fashion brand.
+    assert.deepEqual(place('public_relations', 'Testline Fashion PR').verticals, ['agency']);
+    assert.deepEqual(place('importer', 'Testwell Wine Imports').verticals, ['distributor']);
+    assert.deepEqual(place('wine_wholesaler', 'Testwell Wine Merchants').verticals, ['wine', 'distributor']);
+    // A PR category among a label's alternates doesn't make it more promising as a brand.
+    const label = placesMap.mapCategory({ primary: 'designer_clothing', alternates: ['public_relations'] });
+    assert.deepEqual(label.partners, ['agency']);
+    assert.equal(label.weight, placesMap.mapCategory({ primary: 'designer_clothing' }).weight);
+    assert.equal(placesMap.mapCategory({ primary: 'designer_clothing' }).partners, undefined);
+  });
+
+  it('scores a partner by the luxury brands it names', () => {
+    const base = {
+      primaryEmail: { email: 'hello@testline.com.au', role: 'general', status: 'mx_ok' }, sydney: 'high', vertical: 'fashion',
+      domain: 'testline.com.au', name: 'Testline', lux: { luxury: [], premium: [], mass: [] },
+    };
+    const none = score.scoreLead(base);
+    const two = score.scoreLead({ ...base, luxuryClients: ['Chanel', 'Dior'] });
+    const four = score.scoreLead({ ...base, luxuryClients: ['Chanel', 'Dior', 'Gucci', 'Prada'] });
+    assert.equal(two.score - none.score, 12);
+    assert.equal(four.score - none.score, 18, 'at most 18 points');
+    assert.equal(two.tier, 'premium');
+    assert.equal(four.tier, 'luxury');
+    assert.ok(four.signals.some((s) => /works with Chanel, Dior, Gucci/.test(s)), JSON.stringify(four.signals));
+  });
+
+  it('names the people agencies put forward', () => {
+    const names = (t) => people.findPeople(t).map((p) => `${p.name}, ${p.title}`);
+    assert.deepEqual(names('Our Team Jane Smith Talent Manager Tom Lee Account Director Ana Ng Senior Publicist'),
+      ['Jane Smith, Talent Manager', 'Tom Lee, Account Director', 'Ana Ng, Senior Publicist']);
+    assert.deepEqual(names('Meet the team: Ruth Ellingham, Head of Talent. Sam Wu, Group Account Director.'),
+      ['Ruth Ellingham, Head of Talent', 'Sam Wu, Group Account Director']);
+  });
+
+  it('suggests a first line from the brands an agency names, after any sign that now is the time', () => {
+    const agency = { company: 'Testline Talent', lead_type: 'agency', vertical: 'fashion', vendors: ['Chanel', 'Dior', 'Gucci'], why_now: [] };
+    const d = fl.draftFirstLine(agency);
+    assert.equal(d.opening, 'I saw you work with Chanel and Dior.');
+    assert.equal(d.text, `I saw you work with Chanel and Dior. ${d.project}`);
+    assert.deepEqual(d.sign, { key: 'clients', label: 'Brands named on their site', evidence: 'Chanel, Dior' });
+    // A stockist's brands, or a partner with none, give nothing to say.
+    assert.equal(fl.draftFirstLine({ ...agency, lead_type: 'concept_store' }), null);
+    assert.equal(fl.draftFirstLine({ ...agency, vendors: [] }), null);
+    // News comes first.
+    const news = fl.draftFirstLine({ ...agency, why_now: [{ key: 'new_location', label: 'Opening a new location', evidence: 'our new studio in Surry Hills' }] });
+    assert.equal(news.sign.key, 'new_location');
+  });
+
+  it('remembers a verdict only for searches that judge the site the same way', () => {
+    const row = (reason, data) => ({ reason, data, crawled_at: new Date().toISOString() });
+    const thinAgency = row('no_luxury_clients', { partner: 'agency', as: 'agency', leadType: 'agency' });
+    assert.equal(cacheRules.rejectStillApplies(thinAgency, { lead_types: ['agency'] }), true);
+    assert.equal(cacheRules.rejectStillApplies(thinAgency, { lead_types: [] }), false, 'a brand search judges it as a business of its own');
+    const merchant = row('off_vertical', { partner: 'distributor', as: null, verticals: ['wine'] });
+    assert.equal(cacheRules.rejectStillApplies(merchant, { verticals: ['wine'], lead_types: [] }), true);
+    assert.equal(cacheRules.rejectStillApplies(merchant, { verticals: ['wine'], lead_types: ['distributor'] }), false, 'a search for distributors looks again');
+    // Verdicts with no partner reading work as before.
+    assert.equal(cacheRules.rejectStillApplies(row('off_vertical', { verticals: ['wine'] }), { verticals: ['wine'], lead_types: ['agency'] }), true);
+    assert.equal(cacheRules.rejectStillApplies(row('off_type', { leadType: 'indie_brand' }), { lead_types: ['agency'] }), true);
+  });
+
+  // A crawled agency, as crawlSite returns it, with only what evaluateCrawl reads.
+  const agencyCrawl = (over = {}) => ({
+    ok: true, domain: 'testlinetalent.com.au', url: 'https://testlinetalent.com.au/', name: 'Testline Talent',
+    description: 'A talent management and PR agency in Surry Hills', title: 'Testline Talent', platform: null,
+    emails: [{ email: 'hello@testlinetalent.com.au', role: 'general', score: 70, sameDomain: true, source_url: 'https://testlinetalent.com.au/contact' }],
+    phones: [], socials: {}, people: [], contactUrl: null, contactFormUrl: null, shopify: {}, priceMedian: null, productsCount: null,
+    multiBrand: false, topVendors: [], structuredAddresses: [], textAddresses: [], storeAddresses: [], statement: null, otherCity: null,
+    sydneyPhone: false, sydneyMentions: 3, noSolicit: null, whyNow: [],
+    classifyText: 'Testline Talent. A talent management and PR agency in Surry Hills, Sydney. Campaigns for fashion and fragrance houses.',
+    partner: 'agency',
+    namedBrands: [{ name: 'Chanel', sector: 'fashion' }, { name: 'Le Labo', sector: 'fragrance' }],
+    ...over,
+  });
+  const cand = {
+    name: 'Testline Talent', website: 'https://testlinetalent.com.au/', source: 'overture', vertical: null, leadTypeHint: 'agency',
+    maps: { inSydney: true, suburb: 'Surry Hills', postcode: '2010', address: '1 Test St, Surry Hills, NSW, 2010' },
+  };
+  const job = (over = {}) => ({ verticals: [], lead_types: ['agency'], min_score: 0, require_email: true, ...over });
+  const evaluate = (c, j) => evaluateCrawl(cand, c, { job: j, checkMx: false });
+
+  it('keeps an agency in a search for agencies when it names two luxury brands, filed under their sectors', async () => {
+    const lead = await evaluate(agencyCrawl(), job());
+    assert.equal(lead.lead_type, 'agency');
+    assert.deepEqual(lead.vendors, ['Chanel', 'Le Labo']);
+    assert.ok(['fashion', 'fragrance'].includes(lead.vertical), lead.vertical);
+    assert.equal((await evaluate(agencyCrawl(), job({ verticals: ['fragrance'] }))).vertical, 'fragrance');
+    await assert.rejects(evaluate(agencyCrawl({ namedBrands: [{ name: 'Chanel', sector: 'fashion' }] }), job()),
+      (e) => e instanceof Rejection && e.reason === 'no_luxury_clients' && e.detail === 'names only Chanel' && e.data.as === 'agency');
+    await assert.rejects(evaluate(agencyCrawl({ namedBrands: [] }), job()), (e) => e instanceof Rejection && e.reason === 'no_luxury_clients');
+  });
+
+  it('leaves an agency out of every search that doesn’t ask for agencies, and remembers that only for those', async () => {
+    for (const types of [[], ['indie_brand'], ['distributor']]) {
+      // eslint-disable-next-line no-await-in-loop
+      await assert.rejects(evaluate(agencyCrawl(), job({ lead_types: types })),
+        (e) => e instanceof Rejection && e.reason === 'off_type' && e.detail === 'classified as agency' && e.data.partner === 'agency' && e.data.as === null,
+        JSON.stringify(types));
+    }
+    const verdict = { reason: 'off_type', data: { leadType: 'agency', partner: 'agency', as: null }, crawled_at: new Date().toISOString() };
+    assert.equal(cacheRules.rejectStillApplies(verdict, { lead_types: [] }), true);
+    assert.equal(cacheRules.rejectStillApplies(verdict, { lead_types: ['indie_brand'] }), true);
+    assert.equal(cacheRules.rejectStillApplies(verdict, { lead_types: ['agency'] }), false);
+  });
+
+  it('judges a distributor as a business of its own, as before, in a search that doesn’t ask for distributors', async () => {
+    const importer = agencyCrawl({
+      domain: 'testwellcellars.com.au', name: 'Testwell Cellars', title: 'Testwell Cellars', description: 'Wine merchants and importers',
+      emails: [{ email: 'hello@testwellcellars.com.au', role: 'general', score: 70, sameDomain: true, source_url: 'https://testwellcellars.com.au/contact' }],
+      classifyText: 'Testwell Cellars. Wine merchants and importers of fine wine and Champagne. Visit our cellar in Paddington, Sydney.',
+      partner: 'distributor', namedBrands: [{ name: 'Krug', sector: 'wine' }, { name: 'Bollinger', sector: 'wine' }],
+    });
+    const wine = { ...cand, name: 'Testwell Cellars', website: 'https://testwellcellars.com.au/', vertical: 'wine', leadTypeHint: undefined };
+    const asMerchant = await evaluateCrawl(wine, importer, { job: job({ verticals: ['wine'], lead_types: [] }), checkMx: false });
+    assert.equal(asMerchant.vertical, 'wine');
+    assert.notEqual(asMerchant.lead_type, 'distributor');
+    assert.deepEqual(asMerchant.vendors, []);
+    const asDistributor = await evaluateCrawl(wine, importer, { job: job({ verticals: ['wine'], lead_types: ['distributor'] }), checkMx: false });
+    assert.equal(asDistributor.lead_type, 'distributor');
+    assert.deepEqual(asDistributor.vendors, ['Krug', 'Bollinger']);
+  });
+});

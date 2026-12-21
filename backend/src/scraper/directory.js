@@ -11,6 +11,7 @@ import { AREAS, areaKeys, inBbox, GREATER_SYDNEY_BBOX } from './sydney.js';
 import { VERTICALS } from './taxonomy.js';
 import { isLuxuryHouse } from './filters.js';
 import { MAP_VERSION } from './places-map.js';
+import { PARTNER_TYPES } from './partners.js';
 
 const STATE_KEY = 'place_index';
 // After a failed download: retry a missing directory on the next search two minutes later (a
@@ -251,10 +252,15 @@ function keywordList(job) {
  * to leave out. Returns { candidates, skipped: { reason: n }, total }.
  */
 export async function directoryCandidates(job, { exclude = () => null, limit = 12000 } = {}) {
-  const verticals = (job.verticals?.length ? job.verticals : Object.keys(VERTICALS)).filter((v) => VERTICALS[v]);
+  const sectors = (job.verticals?.length ? job.verticals : Object.keys(VERTICALS)).filter((v) => VERTICALS[v]);
   const areas = areaKeys(job.areas);
   const boxes = areas.includes('all') ? null : areas.map((a) => AREAS[a].bbox);
   const types = job.lead_types || [];
+  // Agencies and distributors are filed under their lead type rather than a sector: only a search that picks them
+  // gets them, and one that picks only them gets no brands.
+  const partners = PARTNER_TYPES.filter((t) => types.includes(t));
+  const wantsBrands = !types.length || types.some((t) => !PARTNER_TYPES.includes(t));
+  const verticals = [...(wantsBrands ? sectors : []), ...partners];
   const onlyHouses = types.length > 0 && types.every((t) => t === 'luxury_house' || t === 'civic');
   const wantsConcept = !types.length || types.includes('concept_store');
   const keywords = keywordList(job);
@@ -300,7 +306,8 @@ export async function directoryCandidates(job, { exclude = () => null, limit = 1
     website: r.website,
     source: 'overture',
     sourceUrl: null,
-    vertical: v,
+    vertical: VERTICALS[v] ? v : null,
+    ...(PARTNER_TYPES.includes(v) ? { leadTypeHint: v } : {}),
     category: r.label,
     chain: r.chain,
     bulk: true,

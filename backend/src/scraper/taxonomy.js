@@ -164,6 +164,72 @@ export const LEAD_TYPES = {
   concept_store: { label: 'Concept stores & stockists', hint: 'Curated multi-brand boutiques' },
   venue: { label: 'Venues & showrooms', hint: 'Hotels, clubs, galleries, marinas, car showrooms and wine bars' },
   civic: { label: 'Government & cultural institutions', hint: 'Used with the Government & civic vertical' },
+  // Partners: they hire a production studio for someone else. A search looks for them only when it picks them.
+  agency: { label: 'Agencies', hint: 'PR, talent, influencer and creative agencies that name luxury clients' },
+  distributor: { label: 'Distributors', hint: 'Australian distributors of luxury brands' },
+};
+
+// Map and web searches for agencies and distributors (only run when a search picks those lead types).
+export const PARTNER_SEARCH = {
+  agency: {
+    places: ['fashion PR agency', 'luxury PR agency', 'beauty PR agency', 'talent management agency', 'influencer talent agency'],
+    web: ['Sydney fashion PR agency', 'Sydney luxury PR agency', 'Sydney beauty and fragrance PR agency', 'Sydney influencer talent management agency', 'Sydney creative agency luxury brands'],
+  },
+  distributor: {
+    places: ['luxury brand distributor', 'fragrance distributor', 'designer furniture distributor', 'fashion brand distributor'],
+    web: ['exclusive Australian distributor luxury brands Sydney', 'Australian distributor niche fragrance', 'Australian distributor luxury skincare', 'Australian distributor designer furniture Sydney showroom'],
+  },
+};
+
+// Luxury and high-end brands an agency names as clients, or a distributor as the brands it carries, by sector.
+// A partner is kept only when its own site names at least two (src/scraper/partners.js). Names that are also
+// common words or first names (Celine, Kilian, Mulberry, Baxter...) are left out, or kept only in a longer form.
+export const PARTNER_BRANDS = {
+  fashion: [
+    'Louis Vuitton', 'Chanel', 'Hermès', 'Dior', 'Gucci', 'Prada', 'Saint Laurent', 'Bottega Veneta', 'Balenciaga',
+    'Burberry', 'Fendi', 'Loewe', 'Valentino', 'Givenchy', 'Versace', 'Miu Miu', 'Zegna', 'Brunello Cucinelli', 'Max Mara',
+    'Moncler', 'Loro Piana', 'Ralph Lauren', 'Alexander McQueen', 'Stella McCartney', 'Acne Studios', 'Jacquemus',
+    'Isabel Marant', 'Maison Margiela', 'The Row', 'Khaite', 'Toteme', 'Jil Sander', 'Marni', 'Lanvin',
+    'Dolce & Gabbana', 'Giorgio Armani', 'Tom Ford',
+    'Zimmermann', 'Camilla and Marc', 'Bassike', 'Dion Lee', 'Aje', 'Christopher Esber', 'Romance Was Born',
+    'Ginger & Smart', 'Manning Cartell', 'Venroy', 'Ksubi', 'Bec + Bridge', 'Shona Joy', 'Rebecca Vallance', 'Albus Lumen',
+    'Bianca Spender', 'Carla Zampatti', 'Scanlan Theodore', 'Alex Perry', 'Lee Mathews', 'Toni Maticevski', 'Alémais',
+    'Nagnata', 'Anna Quan', 'Jac + Jack', 'Viktoria & Woods', 'Hansen & Gretel', 'St. Agni', 'Matteau',
+  ],
+  leather: [
+    'Jimmy Choo', 'Ferragamo', "Tod's", 'Goyard', 'Delvaux', 'Manolo Blahnik', 'Christian Louboutin', 'Aquazzura',
+    'Valextra', 'Oroton',
+  ],
+  beauty: [
+    'La Mer', 'La Prairie', 'Sisley Paris', 'Guerlain', 'Lancôme', 'Augustinus Bader', 'Dr Barbara Sturm', 'Natura Bissé',
+    'Valmont', 'Clé de Peau', 'Chantecaille', 'Tatcha', 'Charlotte Tilbury', 'Aesop', 'Sodashi', 'Grown Alchemist',
+  ],
+  fragrance: [
+    'Jo Malone', 'Le Labo', 'Byredo', 'Diptyque', 'Creed', 'Maison Francis Kurkdjian', 'Frédéric Malle', "Penhaligon's",
+    'Acqua di Parma', 'Xerjoff', 'Amouage', 'Serge Lutens', 'Clive Christian', 'Roja Parfums', 'Ormonde Jayne',
+    'Parfums de Marly', 'Initio', 'Maison Crivelli', 'Memo Paris', 'Jean Paul Gaultier', 'Carolina Herrera',
+    'Viktor & Rolf', 'Narciso Rodriguez', 'Goldfield & Banks', 'Ministry of Scent',
+  ],
+  luxury: [
+    'Cartier', 'Tiffany & Co', 'Bulgari', 'Bvlgari', 'Van Cleef & Arpels', 'Rolex', 'Omega Watches', 'Patek Philippe',
+    'Audemars Piguet', 'Vacheron Constantin', 'Jaeger-LeCoultre', 'IWC Schaffhausen', 'Breitling', 'Hublot', 'Panerai',
+    'Grand Seiko', 'TAG Heuer', 'Chopard', 'Boucheron', 'Graff', 'Chaumet', 'Pomellato', 'Messika', 'Piaget', 'De Beers',
+    'Harry Winston', 'Montblanc', 'Paspaley', 'Autore', 'Hardy Brothers',
+  ],
+  furniture: [
+    'B&B Italia', 'Cassina', 'Minotti', 'Poltrona Frau', 'Molteni&C', 'Flos', 'Vitra', 'Fritz Hansen', 'Knoll', 'Artemide',
+    'Louis Poulsen', 'Tom Dixon', 'Gubi', 'Carl Hansen & Søn', 'Moroso', 'Ligne Roset', 'Edra',
+    'Living Divani', 'Kettal', 'Tribù', 'Glas Italia', 'Bocci', 'Lasvit', 'Vipp',
+  ],
+  wine: [
+    'Krug', 'Dom Pérignon', 'Louis Roederer', 'Bollinger', 'Ruinart', 'Veuve Clicquot', 'Moët & Chandon', 'Taittinger',
+    'Perrier-Jouët', 'Billecart-Salmon', 'Pol Roger', 'Laurent-Perrier', 'Henschke', 'The Macallan', 'Rémy Martin',
+    'Château Margaux', 'Sassicaia', 'Opus One',
+  ],
+  auto: ['Ferrari', 'Lamborghini', 'Rolls-Royce', 'Aston Martin', 'Maserati', 'Porsche', 'Bugatti', 'Bentley Motors', 'McLaren Automotive'],
+  yachting: ['Sunseeker', 'Azimut', 'Princess Yachts', 'Ferretti', 'Benetti', 'Feadship', 'Pershing', 'Riva Yachts'],
+  consumer_tech: ['Bang & Olufsen', 'Bowers & Wilkins', 'Devialet', 'Leica', 'Hasselblad'],
+  hotels: ['Park Hyatt', 'Ritz-Carlton', 'Mandarin Oriental', 'Six Senses', 'Belmond', 'Raffles', 'Capella', 'Rosewood Hotels', 'Aman Resorts', 'Four Seasons Hotel'],
 };
 
 export const CONCEPT_STORE_PLACES = ['concept store', 'multi-brand designer boutique', 'curated lifestyle store', 'designer fashion stockist'];

@@ -336,6 +336,13 @@ export function extractPage(html, pageUrl) {
       || (/contact/i.test(`${action} ${cls}`) && $(f).find('input[type="email" i], input[name*="email" i]').length > 0);
   }) || /hsforms|typeform\.com\/to|jotform|formstack|gorgias.*contact|klaviyo.*form.*contact/i.test(String(html || "").slice(0, 400000)) && /contact/i.test(pageUrl);
 
+  // What the pictures show, in their own words: a wall of client logos is often only images (partners.js).
+  const alts = [];
+  $('img[alt]').each((_, el) => {
+    const a = String($(el).attr('alt') || '').replace(/\s+/g, ' ').trim();
+    if (a.length >= 2 && a.length <= 80 && alts.length < 300 && !alts.includes(a)) alts.push(a);
+  });
+
   // Visible text only (scripts/styles removed) for emails, addresses and keywords.
   $('script, style, noscript, svg, template, iframe').remove();
   // Keep words in neighbouring blocks apart ("details below.</p><p>media@..." must not become "below.media@...").
@@ -377,5 +384,6 @@ export function extractPage(html, pageUrl) {
     abn: (text.match(/\bA\.?B\.?N\.?[:\s]*((?:\d\s?){11})\b/i)?.[1] || '').replace(/\s/g, '') || null,
     people: findPeople(text, jsonLd.people),
     personLinks,
+    alts,
   };
 }

@@ -49,6 +49,21 @@ const ROLES = [
   ['head of comms', 'Head of Communications', 86],
   ['comms manager', 'Communications Manager', 82],
   ['communications lead', 'Communications Lead', 80],
+  // At agencies: the people who look after clients and creators, and commission the shoots.
+  ['head of talent', 'Head of Talent', 86],
+  ['talent director', 'Talent Director', 86],
+  ['talent manager', 'Talent Manager', 82],
+  ['talent agent', 'Talent Agent', 80],
+  ['group account director', 'Group Account Director', 86],
+  ['account director', 'Account Director', 84],
+  ['client director', 'Client Director', 84],
+  ['client services director', 'Client Services Director', 84],
+  ['account manager', 'Account Manager', 76],
+  ['senior publicist', 'Senior Publicist', 78],
+  ['publicist', 'Publicist', 74],
+  ['agency director', 'Agency Director', 86],
+  ['executive producer', 'Executive Producer', 80, { credit: true }],
+  ['head of production', 'Head of Production', 80],
   ['head of events', 'Head of Events', 78],
   ['events manager', 'Events Manager', 72],
   ['event manager', 'Events Manager', 72],
@@ -115,7 +130,7 @@ const NOT_THEIR_ROLE = new Set(['web', 'website', 'site', 'graphic', 'interior',
 const DEPARTMENTS = new Map([['marketing', 'Marketing'], ['brand', 'Brand'], ['content', 'Content'], ['digital', 'Digital'],
   ['social', 'Social'], ['media', 'Media'], ['communications', 'Communications'], ['comms', 'Comms'], ['pr', 'PR'],
   ['events', 'Events'], ['event', 'Event'], ['partnerships', 'Partnerships'], ['creative', 'Creative'], ['design', 'Design'],
-  ['ecommerce', 'E-commerce'], ['e-commerce', 'E-commerce'], ['influencer', 'Influencer'], ['sales', 'Sales']]);
+  ['ecommerce', 'E-commerce'], ['e-commerce', 'E-commerce'], ['influencer', 'Influencer'], ['sales', 'Sales'], ['talent', 'Talent']]);
 const JOINERS = new Set(['&', 'and', '/']);
 
 // Words around a shoot's credits ("Photographer Tom Lee, Stylist Ana Ng, Creative Producer Sam Wu").

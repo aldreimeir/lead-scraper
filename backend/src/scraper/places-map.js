@@ -6,12 +6,14 @@ import { placeAllowed, sectorsFromName, categoryFromName } from './sector-rules.
 
 // Bump when the category map or the name rules change: the server then rebuilds the directory once
 // (directory.js), so places in new sectors are added without waiting for Overture's next release.
-export const MAP_VERSION = 2;
+export const MAP_VERSION = 3;
 
-// category key -> [sectors, weight (how promising the category is), label].
+// category key -> [sectors, weight (how promising the category is), label, partners]. Partners are the lead types
+// 'agency' and 'distributor' (partners.js), not sectors: directory.js offers those places only to a search that picks them.
 // Each label names the category with a word the sector classifier knows (see score.js), so the
 // directory's category counts as evidence for the sector alongside what the website says.
-const C = (verticals, weight, label) => ({ verticals, weight, label });
+const C = (verticals, weight, label, partners = []) => ({ verticals, weight, label, partners });
+const P = (partners, weight, label) => C([], weight, label, partners);
 export const CATEGORY_MAP = {
   // Fashion
   designer_clothing: C(['fashion'], 30, 'Designer clothing label'),
@@ -28,7 +30,7 @@ export const CATEGORY_MAP = {
   clothing_store: C(['fashion'], 14, 'Clothing store'),
   shoe_store: C(['fashion', 'outdoor'], 14, 'Shoes and fashion footwear'),
   fashion_and_apparel_store: C(['fashion'], 12, 'Fashion and apparel store'),
-  footwear_wholesaler: C(['fashion', 'outdoor'], 12, 'Footwear label'),
+  footwear_wholesaler: C(['fashion', 'outdoor'], 12, 'Footwear label', ['distributor']),
   tailor: C(['fashion'], 12, 'Tailoring'),
   custom_clothing_store: C(['fashion'], 12, 'Custom clothing and tailoring'),
   plus_size_clothing_store: C(['fashion'], 10, 'Clothing store'),
@@ -84,7 +86,7 @@ export const CATEGORY_MAP = {
   furniture_store: C(['furniture'], 16, 'Furniture store'),
   lighting_fixture_manufacturer: C(['furniture'], 16, 'Lighting design and manufacture'),
   rug_store: C(['furniture'], 14, 'Designer rugs'),
-  furniture_wholesaler: C(['furniture'], 10, 'Furniture importer and wholesaler'),
+  furniture_wholesaler: C(['furniture'], 10, 'Furniture importer and wholesaler', ['distributor']),
   furniture_accessory_store: C(['furniture'], 10, 'Furniture and decor'),
   outdoor_furniture_store: C(['furniture'], 10, 'Outdoor furniture'),
   lighting_fixtures_and_equipment: C(['furniture'], 8, 'Lighting'),
@@ -102,7 +104,7 @@ export const CATEGORY_MAP = {
   winery: C(['wine'], 24, 'Winery and wines'),
   distillery: C(['wine'], 24, 'Distillery and spirits'),
   wine_bar: C(['wine'], 22, 'Wine bar'),
-  wine_wholesaler: C(['wine'], 14, 'Wine merchant and importer'),
+  wine_wholesaler: C(['wine'], 14, 'Wine merchant and importer', ['distributor']),
   beer_wine_spirits_store: C(['wine'], 10, 'Wine and spirits merchant'),
   liquor_store: C(['wine'], 8, 'Wine and spirits merchant'),
 
@@ -196,6 +198,20 @@ export const CATEGORY_MAP = {
   historic_site: C(['gov_civic'], 6, 'Heritage site'),
   civic_organization: C(['gov_civic'], 6, 'Civic and community organisation'),
 
+  // Agencies and Australian distributors: a search reads them only when it asks for agencies or distributors.
+  // Their own websites decide which sectors they work in (the luxury brands they name, partners.js).
+  public_relations: P(['agency'], 26, 'PR agency'),
+  talent_agency: P(['agency'], 24, 'Talent agency'),
+  social_media_agency: P(['agency'], 16, 'Social media agency'),
+  marketing_agency: P(['agency'], 12, 'Marketing agency'),
+  advertising_agency: P(['agency'], 10, 'Advertising agency'),
+  media_agency: P(['agency'], 6, 'Media agency'),
+  importer: P(['distributor'], 14, 'Importer and distributor'),
+  import_export_service: P(['distributor'], 10, 'Importer and distributor'),
+  distribution_service: P(['distributor'], 8, 'Distributor'),
+  supplier_or_distributor: P(['distributor'], 8, 'Supplier and distributor'),
+  wholesaler: P(['distributor'], 6, 'Wholesaler and distributor'),
+
   // Shops with no finer category: only the website can say what they sell.
   shopping: C(['fashion', 'leather', 'beauty', 'fragrance', 'luxury', 'furniture', 'outdoor', 'consumer_tech'], 3, 'Shop'),
 };
@@ -216,19 +232,24 @@ export function mapCategory({ primary, hierarchy = [], alternates = [], basic = 
     const parent = [...parents, basic].find((k) => CATEGORY_MAP[k]?.weight >= 10);
     if (parent) {
       const p = CATEGORY_MAP[parent];
-      hit = { verticals: p.verticals, weight: p.weight - 4, label: `${humanize(primary || parent)} (${p.label.toLowerCase()})`, category: primary || parent };
+      hit = { verticals: p.verticals, partners: p.partners, weight: p.weight - 4, label: `${humanize(primary || parent)} (${p.label.toLowerCase()})`, category: primary || parent };
     }
   }
   if (!hit) return null;
   const verticals = new Set(hit.verticals);
+  const partners = new Set(hit.partners || []);
   let { weight } = hit;
   for (const alt of alternates || []) {
     const a = CATEGORY_MAP[alt];
     if (!a || a.weight < 12) continue;
     a.verticals.forEach((v) => verticals.add(v));
-    weight = Math.max(weight, a.weight - 4);
+    a.partners.forEach((p) => partners.add(p));
+    // A partner category as an alternate doesn't make a brand's place more promising as a brand.
+    if (a.verticals.length || !hit.verticals.length) weight = Math.max(weight, a.weight - 4);
   }
-  return { category: hit.category, label: hit.label, verticals: [...verticals], weight };
+  const out = { category: hit.category, label: hit.label, verticals: [...verticals], weight };
+  if (partners.size) out.partners = [...partners];
+  return out;
 }
 
 // Hosts that aren't a business's own site: page builders' free subdomains, malls, booking pages.
@@ -277,7 +298,10 @@ export function placeToRecord(o) {
   if (!mapped) return null;
   // Broad categories (liquor stores, car dealers, hotels, clubs) keep only the high-end names.
   const verticals = mapped.verticals.filter((v) => placeAllowed(v, { name, category: mapped.category }));
-  verticals.push(...sectorsFromName(name, verticals));
+  // An agency's or a distributor's name doesn't make it a brand: only brand categories read sectors from the name.
+  if (mapped.verticals.length) verticals.push(...sectorsFromName(name, verticals));
+  // Agencies and distributors keep their lead type here; directory.js offers them only to searches that pick it.
+  verticals.push(...(mapped.partners || []));
   if (!verticals.length) return null;
 
   let website = null;
