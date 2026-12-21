@@ -13,7 +13,8 @@ import {
   Badge, Button, Callout, Card, Chip, ConfirmButton, Empty, ErrorNote, Input, Loading, Progress, Segmented, Stat, StatusBadge, Tabs, useAction,
 } from '../components/ui.jsx';
 import { IconCalendar, IconExternal, IconRefresh, IconSearch, IconUsers } from '../components/Icons.jsx';
-import { fmtDate, fmtWhen, n, plural, timeAgo } from '../format.js';
+import { fmtDate, fmtWhen, n, plural, ROLE_LABEL, SOURCE_LABEL, timeAgo } from '../format.js';
+import { labelFor, useOptions } from '../options.js';
 
 const STAGES = [
   { key: 'all', label: 'Everyone' },
@@ -35,7 +36,107 @@ const STAGE_TONE = {
   found: 'neutral', queued: 'neutral', emailed: 'info', replied: 'good', booked: 'good', not_interested: 'warn', opted_out: 'warn', bounced: 'bad',
 };
 
+// What works (src/routes/admin.js /admin/segments): replies and booked calls per 100 leads emailed, by kind of lead.
+const SEGMENT_TABS = [
+  { key: 'vertical', label: 'Sector' },
+  { key: 'email', label: 'Email' },
+  { key: 'source', label: 'Source' },
+  { key: 'lead_type', label: 'Lead type' },
+  { key: 'why_now', label: 'Why now' },
+  { key: 'first_line', label: 'First line' },
+];
+const SIGN_LABEL = {
+  new_location: 'New or moved location', new_owner: 'New owners or management', new_name: 'New name or look', holding_page: 'Holding page',
+  anniversary: 'Anniversary', old_builder: 'Outdated website builder', not_mobile: 'Not built for phones', not_secure: 'Not secure (no https)',
+  old_copyright: 'Old copyright line', none: 'No sign',
+};
+const FIRST_LINE_LABEL = { drafted: 'Suggested line, chosen', written: 'Written by hand', none: 'No personal line' };
+const SEGMENT_NOTE = {
+  why_now: 'A lead with two signs counts under both.',
+  first_line: 'Where each lead’s personal line came from, as it is now. A suggested line counts once you choose it in the lead panel.',
+};
+
 const share = (part, whole) => (whole ? `${Math.round((part / whole) * 1000) / 10}%` : '–');
+
+function segmentLabel(options, segment, key) {
+  if (segment === 'vertical') return key ? labelFor(options, 'verticals', key) : 'No sector';
+  if (segment === 'lead_type') return key ? labelFor(options, 'leadTypes', key) : 'No lead type';
+  if (segment === 'email') return ROLE_LABEL[key] || (key ? key.replace(/_/g, ' ') : 'Not known');
+  if (segment === 'source') return SOURCE_LABEL[key] || (key ? key.replace(/_/g, ' ') : 'Not known');
+  if (segment === 'why_now') return SIGN_LABEL[key] || key.replace(/_/g, ' ');
+  return FIRST_LINE_LABEL[key] || key;
+}
+
+/** A rate per 100 emailed, with the count beside it. */
+function RateCell({ rate, count }) {
+  return (
+    <td className="num whitespace-nowrap text-right">
+      {rate == null ? '–' : `${rate}%`}<span className="ml-2 text-cream-500">{n(count)}</span>
+    </td>
+  );
+}
+
+/** Which kinds of lead reply and book calls: per 100 emailed, with small groups greyed. */
+function WhatWorks() {
+  const options = useOptions();
+  const [segment, setSegment] = useState('vertical');
+  const [days, setDays] = useState('0');
+  const { data, error, reload } = useApi(`/admin/segments${qs({ days })}`);
+  const rows = data?.segments?.[segment] || [];
+  return (
+    <Card
+      eyebrow="What works"
+      title="Replies and calls by kind of lead"
+      subtitle={`Of the leads you’ve emailed, how many replied (including “not interested”) and how many booked a call, per 100. Groups with fewer than ${data?.min ?? 20} emailed are greyed: too few to compare yet.`}
+      actions={<Segmented options={[['0', 'All time'], ['90', 'Last 90 days']]} value={days} onChange={setDays} />}
+      bodyClassName="!px-0 !pb-2 !pt-0"
+    >
+      <div className="px-[22px] pb-1 pt-2"><Tabs tabs={SEGMENT_TABS} value={segment} onChange={setSegment} /></div>
+      <ErrorNote error={error} onRetry={reload} />
+      {!data ? !error && <Loading /> : data.all.emailed ? (
+        <>
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <caption className="sr-only">Leads emailed, replies and booked calls by {SEGMENT_TABS.find((t) => t.key === segment)?.label.toLowerCase()}</caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="text-left">{SEGMENT_TABS.find((t) => t.key === segment)?.label}</th>
+                  <th scope="col" className="text-right">Emailed</th>
+                  <th scope="col" className="text-right">Replied</th>
+                  <th scope="col" className="text-right">Booked a call</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="font-semibold">
+                  <th scope="row" className="text-left font-semibold">All leads emailed</th>
+                  <td className="num text-right">{n(data.all.emailed)}</td>
+                  <RateCell rate={data.all.reply_rate} count={data.all.replied} />
+                  <RateCell rate={data.all.booked_rate} count={data.all.booked} />
+                </tr>
+                {rows.map((x) => (
+                  <tr key={x.key} className={x.few ? 'text-cream-500' : undefined}>
+                    <th scope="row" className="text-left font-normal">
+                      {segmentLabel(options, segment, x.key)}
+                      {x.few && <span className="sr-only"> (too few to compare yet)</span>}
+                    </th>
+                    <td className="num text-right">{n(x.emailed)}</td>
+                    <RateCell rate={x.reply_rate} count={x.replied} />
+                    <RateCell rate={x.booked_rate} count={x.booked} />
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {SEGMENT_NOTE[segment] && <p className="px-[22px] pb-2 pt-3 text-[12px] text-cream-500">{SEGMENT_NOTE[segment]}</p>}
+        </>
+      ) : (
+        <Empty icon={<IconUsers size={22} />} title="Nothing to compare yet">
+          {days === '0' ? 'Once emails go out, this shows which kinds of lead reply and book calls.' : 'No leads were first emailed in the last 90 days.'}
+        </Empty>
+      )}
+    </Card>
+  );
+}
 
 /** A call's time, in Sydney: "Thu 17 Dec, 9:30am – 10:00am". */
 function callTime(b) {
@@ -333,6 +434,7 @@ export default function Admin() {
           >
             <WeeklyCharts weeks={data.weekly} view={chartView} />
           </Card>
+          <WhatWorks />
           <Calls onLead={setLead} onChanged={() => reload({ quiet: true })} />
         </div>
         <div className="min-w-0 space-y-6">

@@ -2020,6 +2020,88 @@ test('suggested first lines: offered from a lead’s signs, used only when chose
   }
 });
 
+test('admin: replies and booked calls per lead emailed, by sector, kind of email, source, sign and first line', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const { db } = mods;
+  // Other tests leave leads and emails behind, so this compares the numbers before and after its own.
+  const segments = async (days) => (await api('GET', `/api/admin/segments${days === undefined ? '' : `?days=${days}`}`)).data;
+  const pick = (data, seg, key) => {
+    const row = seg === 'all' ? data.all : data.segments[seg].find((x) => x.key === key);
+    return row ? [row.emailed, row.replied, row.booked] : [0, 0, 0];
+  };
+  const before = await segments();
+  const before90 = await segments(90);
+  const base = { lead_type: 'indie_brand', quality_score: 70 };
+  const lead = (name, extra) => insertLead(db, {
+    ...base, company: `Segment ${name}`, domain: `segment${name}.com.au`, website_url: `https://segment${name}.com.au/`, email: `hello@segment${name}.com.au`, ...extra,
+  });
+  const a = await lead('a', { vertical: 'fragrance', source: 'overture', why_now: [{ key: 'new_location', label: 'Opening a new location' }, { key: 'old_copyright', label: 'Copyright line last updated 2019' }] });
+  const b = await lead('b', { vertical: 'fragrance', source: 'editorial', why_now: [] });
+  const c = await lead('c', { vertical: 'art', source: 'overture', why_now: [{ key: 'new_location', label: 'Opening a new location' }] });
+  const d = await lead('d', { vertical: 'art', source: 'overture', why_now: [] });
+  const e = await lead('e', { vertical: 'fashion', source: 'overture', why_now: [] });
+  const ids = [a, b, c, d, e];
+  await db.query(`UPDATE leads SET email_role = CASE WHEN id = $1 THEN 'personal' ELSE 'general' END,
+                  personal_line_source = CASE id WHEN $1 THEN 'drafted' WHEN $2 THEN 'written' ELSE NULL END WHERE id = ANY($3)`, [a, c, ids]);
+  const sent = (id, to, ago = 0) => db.query(`INSERT INTO messages (direction, kind, lead_id, to_email, from_email, subject, created_at)
+    VALUES ('out', 'campaign', $1, $2, 'hello@humanstudios.co', 'Films', NOW() - make_interval(days => $3::int))`, [id, to, ago]);
+  try {
+    await sent(a, 'hello@segmenta.com.au');
+    await sent(a, 'hello@segmenta.com.au');
+    await sent(b, 'hello@segmentb.com.au');
+    await sent(c, 'Hello@SegmentC.com.au');
+    await sent(e, 'hello@segmente.com.au', 200);
+    // A replies; C answers "not interested" from the address the app wrote to, not matched to the lead (still a reply);
+    // B books a call from that address; A's cancelled call doesn't count; D was never emailed.
+    await db.query(`INSERT INTO messages (direction, kind, lead_id, from_email, to_email, subject) VALUES
+      ('in', 'reply', $1, 'hello@segmenta.com.au', 'hello@humanstudios.co', 'Re: Films'),
+      ('in', 'negative', NULL, 'hello@segmentc.com.au', 'hello@humanstudios.co', 'Re: Films'),
+      ('in', 'auto_reply', $2, 'hello@segmente.com.au', 'hello@humanstudios.co', 'Out of office'),
+      ('in', 'reply', $3, 'hello@segmentd.com.au', 'hello@humanstudios.co', 'Hello')`, [a, e, d]);
+    await db.query(`INSERT INTO bookings (token_hash, status, start_at, end_at, name, email, lead_id) VALUES
+      ('segment-test-1', 'confirmed', NOW() + INTERVAL '2 days', NOW() + INTERVAL '2 days 30 minutes', 'B', 'HELLO@segmentb.com.au', NULL),
+      ('segment-test-2', 'cancelled', NOW() + INTERVAL '3 days', NOW() + INTERVAL '3 days 30 minutes', 'A', 'hello@segmenta.com.au', $1)`, [a]);
+
+    const after = await segments();
+    const delta = (seg, key) => pick(after, seg, key).map((v, i) => v - pick(before, seg, key)[i]);
+    assert.equal(after.days, 0);
+    assert.deepEqual(delta('all'), [4, 2, 1], 'A, B, C and E emailed; A and C replied; B booked');
+    assert.deepEqual(delta('vertical', 'fragrance'), [2, 1, 1]);
+    assert.deepEqual(delta('vertical', 'art'), [1, 1, 0], 'D was never emailed');
+    assert.deepEqual(delta('vertical', 'fashion'), [1, 0, 0], 'an auto-reply isn’t a reply');
+    assert.deepEqual(delta('email', 'personal'), [1, 1, 0]);
+    assert.deepEqual(delta('email', 'general'), [3, 1, 1]);
+    assert.deepEqual(delta('source', 'editorial'), [1, 0, 1]);
+    assert.deepEqual(delta('source', 'overture'), [3, 2, 0]);
+    assert.deepEqual(delta('why_now', 'new_location'), [2, 2, 0]);
+    assert.deepEqual(delta('why_now', 'old_copyright'), [1, 1, 0]);
+    assert.deepEqual(delta('why_now', 'none'), [2, 0, 1]);
+    assert.deepEqual(delta('first_line', 'drafted'), [1, 1, 0]);
+    assert.deepEqual(delta('first_line', 'written'), [1, 1, 0]);
+    assert.deepEqual(delta('first_line', 'none'), [2, 0, 1]);
+    // Rates are per 100 leads emailed; a group under 20 is marked as too few to compare, and listed after the rest.
+    const all = after.all;
+    assert.equal(all.reply_rate, Math.round((all.replied / all.emailed) * 1000) / 10);
+    assert.equal(after.min, 20);
+    for (const rows of Object.values(after.segments)) {
+      for (const x of rows) assert.equal(x.few, x.emailed < 20, JSON.stringify(x));
+      const firstFew = rows.findIndex((x) => x.few);
+      if (firstFew >= 0) assert.ok(rows.slice(firstFew).every((x) => x.few), 'small groups come last');
+    }
+    // The last 90 days leave out E, first emailed 200 days ago. Bad numbers mean all time.
+    const recent = await segments(90);
+    assert.equal(recent.days, 90);
+    assert.deepEqual(pick(recent, 'all').map((v, i) => v - pick(before90, 'all')[i]), [3, 2, 1]);
+    assert.equal((await segments('abc')).days, 0);
+    assert.equal((await segments(-5)).days, 0);
+  } finally {
+    await db.query("DELETE FROM bookings WHERE token_hash LIKE 'segment-test-%'");
+    await db.query('DELETE FROM messages WHERE lead_id = ANY($1) OR from_email = ANY($2)', [ids, ['hello@segmentc.com.au']]);
+    await db.query('DELETE FROM leads WHERE id = ANY($1)', [ids]);
+  }
+});
+
 test('the leads list filters by the kind of email', { skip }, async () => {
   await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
   const { insertLead } = await import('../src/scraper/evaluate.js');

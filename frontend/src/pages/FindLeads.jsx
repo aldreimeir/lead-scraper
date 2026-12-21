@@ -11,7 +11,7 @@ import {
   Status, Textarea, Toggle, cx, useAction, useScrollRegion,
 } from '../components/ui.jsx';
 import { IconChevron, IconRefresh, IconSearch, IconStop, IconUsers } from '../components/Icons.jsx';
-import { ROLE_LABEL, fmtClock, fmtDate, n, timeAgo } from '../format.js';
+import { ROLE_LABEL, fmtClock, fmtDate, n, timeAgo, SOURCE_LABEL } from '../format.js';
 
 const QUALITY = [
   ['0', 'Any'],
@@ -242,10 +242,7 @@ function SearchForm({ options, onStarted }) {
   );
 }
 
-const SOURCE_NAME = {
-  overture: 'Sydney business directory', google_places: 'Google Places', serpapi: 'Google (SerpAPI)', serpapi_maps: 'Google Maps (SerpAPI)', brave: 'Brave Search',
-  osm: 'OpenStreetMap', editorial: 'Sydney editorial', starter: 'Curated list', duckduckgo: 'DuckDuckGo', manual: 'Added by you',
-};
+const SOURCE_NAME = SOURCE_LABEL;
 
 const HOW = [
   ['Discover', 'The Sydney business directory (about 18,000 Sydney shops, studios, venues and institutions with a website, from Overture Maps’ open data), Google Maps and web search (with a key), OpenStreetMap, Sydney editorial like Broadsheet, and a curated list of Sydney labels. Each search starts with the places you haven’t tried yet, best first.'],

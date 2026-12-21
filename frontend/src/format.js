@@ -83,6 +83,12 @@ export const ROLE_LABEL = {
   other: 'Other', third_party: 'Other domain',
 };
 
+// Where a lead came from (leads.source).
+export const SOURCE_LABEL = {
+  overture: 'Sydney business directory', google_places: 'Google Places', serpapi: 'Google (SerpAPI)', serpapi_maps: 'Google Maps (SerpAPI)', brave: 'Brave Search',
+  osm: 'OpenStreetMap', editorial: 'Sydney editorial', starter: 'Curated list', duckduckgo: 'DuckDuckGo', manual: 'Added by you', import: 'Imported list',
+};
+
 export function shortUrl(url) {
   try {
     const u = new URL(url);
