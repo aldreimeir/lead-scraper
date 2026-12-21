@@ -21,6 +21,7 @@ const TABS = [
   { key: 'booking', label: 'Booking' },
   { key: 'sources', label: 'Data sources' },
   { key: 'suppressions', label: 'Do not contact' },
+  { key: 'alerts', label: 'Alerts' },
   { key: 'display', label: 'Display & sign-in' },
 ];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -650,6 +651,74 @@ function Suppressions() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Alerts: emails to the owner when something needs them (src/alerts.js on the server)
+// ---------------------------------------------------------------------------
+const ALERT_STATUS = {
+  sent: { tone: 'good', label: 'Emailed' },
+  sending: { tone: 'neutral', label: 'Sending' },
+  held: { tone: 'neutral', label: 'Held back' },
+  not_sent: { tone: 'warn', label: 'Not emailed' },
+  failed: { tone: 'bad', label: 'Couldn’t email' },
+};
+
+function AlertsSettings({ settings, onSaved }) {
+  const { form, set, dirty, save, saving, reset } = useSection(settings, 'alerts', onSaved);
+  const { data, error, reload } = useApi('/alerts');
+  const [busy, run] = useAction();
+  const sendTest = () => run('test', async () => {
+    const r = await post('/alerts/test');
+    reload({ quiet: true });
+    if (r.status !== 'sent') throw new Error(r.note || 'The test alert didn’t go.');
+    return r;
+  }, { success: (r) => `Test alert sent to ${r.to}.` });
+  const recent = data?.recent || [];
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <Card
+        title="Alert emails"
+        subtitle={`An email when something needs you: a search failed, sending paused itself, careful mode started, or the booking page can’t reach the calendar. At most one about each every ${data?.repeatHours ?? 12} hours, and ${data?.dailyMax ?? 6} a day.`}
+        footer={<SaveBar dirty={dirty} saving={saving} onSave={save} onReset={reset} />}
+      >
+        <div className="space-y-5">
+          <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })} label="Email me about problems" hint="Plain text, from hello@humanstudios.co. They go to you, never to a lead, and don’t count towards the day’s emails." />
+          <Field label="Send them to" hint="Leave empty to send them to hello@ itself.">
+            <Input type="email" value={form.email} maxLength={254} placeholder={data?.connected ? 'hello@humanstudios.co' : 'you@example.com'} onChange={(e) => set({ email: e.target.value })} />
+          </Field>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={sendTest} loading={busy === 'test'} disabled={dirty || (data && !data.connected)}>Send a test alert</Button>
+            {dirty && <span className="sub">Save first, then send a test.</span>}
+            {data && !data.connected && <span className="sub">Connect hello@ in Outreach → Settings first.</span>}
+          </div>
+        </div>
+      </Card>
+      <Card title="Recent alerts" subtitle="The last 25, newest first, including any held back.">
+        <ErrorNote error={error} onRetry={reload} />
+        {!data ? !error && <Loading /> : recent.length ? (
+          <ul>
+            {recent.map((x) => (
+              <li key={x.id} className="hairline flex items-start justify-between gap-3 py-2.5 first:border-t-0 first:shadow-none">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] text-cream-100">{x.title}</div>
+                  <div className="mt-0.5 text-[12.5px] text-cream-500">{timeAgo(x.at)}{x.to ? ` · to ${x.to}` : ''}{x.note ? ` · ${x.note}` : ''}</div>
+                </div>
+                <Badge tone={ALERT_STATUS[x.status]?.tone || 'neutral'}>{ALERT_STATUS[x.status]?.label || x.status}</Badge>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="sub">No alerts yet.</p>}
+      </Card>
+      <Card title="If the app itself stops" subtitle="A stopped app can’t email you, so GitHub checks it from outside.">
+        <p className="sub">
+          Every 15 minutes GitHub asks the app’s health check (/healthz). If it doesn’t answer three times in a row, GitHub opens an
+          issue called “The app is down” in the repository, and emails whoever watches it. When the app answers again, the issue closes
+          by itself. Railway’s dashboard shows why it stopped.
+        </p>
+      </Card>
+    </div>
+  );
+}
+
 function DisplaySettings() {
   const [theme, setTheme] = useTheme();
   const [reduce, setReduce] = useReducedMotion();
@@ -891,6 +960,7 @@ export default function Settings() {
           {current === 'compliance' && <ComplianceSettings settings={data.settings} meta={data.meta} onSaved={onSaved} />}
           {current === 'booking' && <BookingSettings settings={data.settings} onSaved={onSaved} />}
           {current === 'sources' && <SourceSettings settings={data.settings} meta={data.meta} onSaved={onSaved} />}
+          {current === 'alerts' && <AlertsSettings settings={data.settings} onSaved={onSaved} />}
         </>
       ))}
     </>

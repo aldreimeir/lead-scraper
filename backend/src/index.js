@@ -17,6 +17,7 @@ import cadenceRoutes from './routes/cadences.js';
 import reputationRoutes from './routes/reputation.js';
 import bookingRoutes, { bookingPublic } from './routes/booking.js';
 import adminRoutes from './routes/admin.js';
+import alertRoutes from './routes/alerts.js';
 import { bookingPage } from './booking/page.js';
 import { startBookingSync, stopBookingSync } from './booking/bookings.js';
 import { readUnsubscribeToken, unsubscribeEmail, unsubscribePage, loadLinkKey } from './email/unsubscribe.js';
@@ -127,6 +128,7 @@ export function createApp() {
   app.use('/api', reputationRoutes);
   app.use('/api', bookingRoutes);
   app.use('/api', adminRoutes);
+  app.use('/api', alertRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Not found' }));
 
   // ---- Frontend (built React app) with SPA fallback

@@ -3023,3 +3023,57 @@ describe('the dashboard', async () => {
     assert.match(hooks, /await get\(path, timeout \? \{ timeout \} : undefined\)/);
   });
 });
+
+describe('alerts: one email per kind of problem every 12 hours, at most 6 a day, only to the owner', async () => {
+  const alerts = await import('../src/alerts.js');
+  const now = new Date('2031-03-04T03:00:00Z');
+  const ago = (hours) => new Date(now.getTime() - hours * 3600 * 1000).toISOString();
+
+  it('holds back a second alert about the same thing within 12 hours, and lets other kinds through', () => {
+    const log = [{ kind: 'search_failed', status: 'sent', at: ago(11) }];
+    const held = alerts.alertDecision(log, 'search_failed', { now });
+    assert.equal(held.status, 'held');
+    assert.match(held.note, /in the last 12 hours/);
+    assert.equal(alerts.alertDecision(log, 'sending_paused', { now }).status, 'sending');
+    assert.equal(alerts.alertDecision([{ ...log[0], at: ago(13) }], 'search_failed', { now }).status, 'sending');
+    // One that couldn't be emailed, or was held back, doesn't count; one being handed over when the server
+    // stopped does (an email is never repeated blind).
+    for (const status of ['failed', 'held', 'not_sent']) {
+      assert.equal(alerts.alertDecision([{ kind: 'search_failed', status, at: ago(1) }], 'search_failed', { now }).status, 'sending', status);
+    }
+    assert.equal(alerts.alertDecision([{ kind: 'search_failed', status: 'sending', at: ago(1) }], 'search_failed', { now }).status, 'held');
+  });
+
+  it('sends at most 6 a day in all; a test goes whatever the day’s count, once a minute', () => {
+    const log = [1, 2, 3, 4, 5, 6].map((h) => ({ kind: `kind${h}`, status: 'sent', at: ago(h) }));
+    const held = alerts.alertDecision(log, 'calendar', { now });
+    assert.equal(held.status, 'held');
+    assert.match(held.note, /^6 alerts went in the last 24 hours/);
+    assert.equal(alerts.alertDecision(log.map((x) => ({ ...x, at: ago(25) })), 'calendar', { now }).status, 'sending');
+    assert.equal(alerts.alertDecision(log, 'test', { now, test: true }).status, 'sending');
+    const justNow = [{ kind: 'test', status: 'sent', at: new Date(now.getTime() - 30 * 1000).toISOString() }];
+    assert.equal(alerts.alertDecision(justNow, 'test', { now, test: true }).status, 'held');
+    assert.equal(alerts.alertDecision(justNow, 'test', { now: new Date(now.getTime() + 61 * 1000), test: true }).status, 'sending');
+  });
+
+  it('records an alert it can’t email while the mailbox isn’t connected', () => {
+    const d = alerts.alertDecision([], 'sending_paused', { now, connected: false });
+    assert.equal(d.status, 'not_sent');
+    assert.match(d.note, /isn’t connected/);
+  });
+
+  it('goes to the address in Settings → Alerts, else to the connected mailbox', () => {
+    assert.equal(alerts.alertAddress({ alerts: { email: '' } }, { email: 'hello@humanstudios.co' }), 'hello@humanstudios.co');
+    assert.equal(alerts.alertAddress({ alerts: { email: 'owner@example.com' } }, { email: 'hello@humanstudios.co' }), 'owner@example.com');
+    assert.equal(alerts.alertAddress({}, null), 'hello@humanstudios.co');
+  });
+
+  it('is plain text: what happened, what to do and why they get it, with blank lines kept', () => {
+    const t = alerts.alertText({ title: 'Search #4 failed', lines: ['It stopped.', '', 'Press Run again.', null], path: '/find' });
+    assert.match(t, /^Search #4 failed\n\nIt stopped\.\n\nPress Run again\.\n\nYou get these because alerts are on in Settings → Alerts\./);
+    assert.doesNotMatch(t, /null|undefined/);
+    // The app's address isn't set in the tests (PUBLIC_BASE_URL), so there's no link to it.
+    assert.doesNotMatch(t, /Open the app/);
+    assert.doesNotMatch(t, /<[a-z]/i, 'no HTML');
+  });
+});

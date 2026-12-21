@@ -16,8 +16,9 @@ import {
   windowInfo, effectiveDailyCap, nextGapSeconds, followUpTime, zonedParts, zonedTimeToUtc, sendingHistory, rampLimit, DAILY_CEILING,
 } from './policy.js';
 import {
-  bounceGuard, complaintGuard, domainAuth, blocklistGuard,
+  bounceGuard, complaintGuard, domainAuth, blocklistGuard, alertPaused,
 } from './guards.js';
+import { noteCareful } from '../alerts.js';
 import { carefulMode, googleSpamGuard, complaintReplyGuard } from './reputation.js';
 import { unsubscribeUrl, loadLinkKey } from './unsubscribe.js';
 import { isSuppressed, addSuppression } from './suppress.js';
@@ -322,6 +323,7 @@ async function handleSendError(item, err, settings, mailbox) {
       ? 'Paused automatically: Gmail access stopped working. Reconnect hello@humanstudios.co in Outreach → Settings, then resume.'
       : 'Paused automatically: Google stopped accepting hello@’s app password. Save a new one in Outreach → Settings, then resume.';
     await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
+    await alertPaused(reason); // recorded in Settings → Alerts; it can't be emailed while the mailbox is out
     // Nothing went out: this lead goes first once the mailbox is reconnected and sending resumes.
     await setItem(item.id, { next_send_at: new Date(), error: null });
     return;
@@ -536,6 +538,7 @@ export async function senderTick({ now = new Date() } = {}) {
     const nextAfter = await getState('sender:next_send_after');
     if (nextAfter && new Date(nextAfter) > now) return 'spacing';
     const stats = await sendStats(settings, now);
+    await noteCareful(stats.careful, { now }); // emails the owner when careful mode switches on
     const cap = effectiveDailyCap(settings.sending, stats);
     if (stats.sentToday >= cap) return 'daily_cap';
     if (stats.sentLastHour >= settings.sending.hourly_cap) return 'hourly_cap';

@@ -1,0 +1,69 @@
+# Uptime: every 15 minutes, asks the live app's health check (/healthz). A stopped app can't send its own
+# alert emails (backend/src/alerts.js), so this checks it from outside. After three failed tries, a minute
+# apart, it opens an issue called "The app is down" (GitHub emails whoever watches the repository), and it
+# closes the issue once the app answers again. Scheduled workflows run from the default branch only, and
+# GitHub pauses them in a public repository after 60 days without a commit.
+name: Uptime
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The app's address, already public in humanstudios.co's booking page. A repository variable named
+      # APP_URL (Settings → Secrets and variables → Actions → Variables) takes its place.
+      APP_URL: ${{ vars.APP_URL || 'https://lead-scraper-production-446c4051.up.railway.app' }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TITLE: The app is down
+    steps:
+      - name: Ask the health check, up to three times
+        id: health
+        run: |
+          code=000
+          for try in 1 2 3; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$APP_URL/healthz" || true)
+            if [ "$code" = "200" ]; then break; fi
+            if [ "$try" -lt 3 ]; then sleep 60; fi
+          done
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "The health check answered: $code"
+
+      - name: Open or close the "The app is down" issue
+        env:
+          CODE: ${{ steps.health.outputs.code }}
+        run: |
+          open=$(gh api "repos/$REPO/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.title == \"$TITLE\" and .pull_request == null)][0].number // empty")
+          now=$(date -u '+%Y-%m-%d %H:%M UTC')
+          if [ "$CODE" = "200" ]; then
+            if [ -n "$open" ]; then
+              gh api "repos/$REPO/issues/$open/comments" -f body="The app answered its health check again at $now." > /dev/null
+              gh api -X PATCH "repos/$REPO/issues/$open" -f state=closed -f state_reason=completed > /dev/null
+              echo "Back up: closed #$open."
+            else
+              echo "Up."
+            fi
+            exit 0
+          fi
+          if [ "$CODE" = "000" ]; then answer="no answer"; else answer="HTTP $CODE"; fi
+          if [ -n "$open" ]; then
+            echo "Still down ($answer): #$open is open."
+            exit 0
+          fi
+          gh api "repos/$REPO/issues" -f title="$TITLE" -f body="The app didn't answer its health check three times in a row, a minute apart ($answer, at $now). Searches, sending, reply checks and the booking page are probably down too. Railway's dashboard shows why. This issue closes by itself when the app answers again." > /dev/null
+          echo "Down ($answer): opened an issue."
+          exit 1

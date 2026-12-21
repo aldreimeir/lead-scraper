@@ -8,6 +8,8 @@ import { sleep } from '../utils/pool.js';
 import { memoryLimitMb } from '../utils/memory.js';
 import { WORKER_ID, LEASE_STALE_SECONDS, MAX_CRASHES, describeInterruption } from './lease.js';
 import { DEFAULT_TZ, nightlyWindow, nightlyFields, clockLabel, whenLabel } from './nightly.js';
+import { raiseAlert } from '../alerts.js';
+import { VERTICALS } from '../scraper/taxonomy.js';
 
 const SCHEDULE_MS = { daily: 86400000, weekly: 7 * 86400000 };
 const CLAIM_LOCK = 72_402; // pg advisory lock: two servers never claim at the same moment
@@ -113,11 +115,13 @@ export async function pump() {
         [job.id, error, JSON.stringify([{ t: new Date().toISOString(), level: 'error', msg: error }]), WORKER_ID],
       );
       console.error(`[jobs] scrape #${job.id} stopped: ${error}`);
+      await alertSearchFailed(job.id);
       return;
     }
     console.log(resumed ? `[jobs] scrape #${job.id} carried on: ${resumed.message}` : `[jobs] scrape #${job.id} started`);
     const res = await runScrapeJob(job, { signal: controller.signal, resumed });
     console.log(`[jobs] scrape #${job.id} ${res.status}: ${res.qualified} leads`);
+    if (res.status === 'failed') await alertSearchFailed(job.id);
   } catch (err) {
     console.error(`[jobs] scrape #${job.id} failed:`, err);
     await query(
@@ -125,6 +129,7 @@ export async function pump() {
        WHERE id = $1 AND worker_id = $3`,
       [job.id, err.message, WORKER_ID],
     ).catch(() => {});
+    await alertSearchFailed(job.id);
   } finally {
     running = null;
     finish();
@@ -177,6 +182,31 @@ export async function cancelJob(id) {
 }
 
 const timeZoneOf = (settings) => settings.sending?.timezone || DEFAULT_TZ;
+
+const SEARCH_KIND = { nightly: 'The nightly search', schedule: 'A scheduled re-run' };
+
+/** Emails the owner that a search failed (src/alerts.js): which one, the error, and the leads it kept. */
+export async function alertSearchFailed(jobId) {
+  try {
+    const j = await one(`SELECT id, origin, verticals, error, qualified, finished_at FROM scrape_jobs WHERE id = $1 AND status = 'failed'`, [jobId]);
+    if (!j) return null; // handed back or taken over by another server: it hasn't failed
+    const timeZone = timeZoneOf(await getSettings());
+    const sectors = (j.verticals || []).map((v) => VERTICALS[v]?.label || v).join(', ') || 'every sector';
+    const error = String(j.error || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    return raiseAlert('search_failed', {
+      title: `Search #${j.id} failed`,
+      lines: [
+        `${SEARCH_KIND[j.origin] || 'A search'} (#${j.id}, ${sectors}) stopped at ${clockLabel(j.finished_at || new Date(), timeZone)}${error ? ` with this error: ${error}` : '.'}`,
+        `It found ${j.qualified} new lead${j.qualified === 1 ? '' : 's'} before it stopped, and they’re kept.`,
+        'Press Run again on the Find page to try it again.',
+      ],
+      path: '/find',
+    });
+  } catch (err) {
+    console.error(`[jobs] couldn’t send the alert for search #${jobId}:`, err.message);
+    return null;
+  }
+}
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /**

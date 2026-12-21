@@ -12,6 +12,7 @@ import { domainAcceptsMail } from '../email/verify.js';
 import { rootDomain } from '../scraper/filters.js';
 import { bookingRange, candidateSlots, freeSlots, withoutInterval } from './slots.js';
 import { zonedParts } from '../email/policy.js';
+import { raiseAlert } from '../alerts.js';
 import {
   calendarConnection, calendarGeneration, freeBusy, insertEvent, patchEvent, deleteEvent, getEvent, meetUrlOf, noteCalendarResult,
 } from './calendar.js';
@@ -723,6 +724,20 @@ async function doSync() {
 // ---------------------------------------------------------------------------
 const READY_EVERY_MS = 60 * 1000;
 let readySkips = 0;
+let calendarFailures = 0; // in a row: the second (ten minutes after the first) emails the owner
+
+function noteCalendar(failed) {
+  calendarFailures = failed ? calendarFailures + 1 : 0;
+  if (calendarFailures !== 2) return null;
+  return raiseAlert('calendar', {
+    title: 'The booking page can’t show free times',
+    lines: [
+      'Google Calendar didn’t answer twice in a row, ten minutes apart, so the booking page on humanstudios.co shows no times to book.',
+      'Settings → Booking says what Google answered. If it asks, connect the calendar again there.',
+    ],
+    path: '/settings/booking',
+  });
+}
 
 export async function keepTimesReady() {
   if (readySkips > 0) {
@@ -732,10 +747,12 @@ export async function keepTimesReady() {
   try {
     const { body: times } = await buildShared({ refresh: true });
     if (times.reason === 'calendar_error') readySkips = 9;
+    await noteCalendar(times.reason === 'calendar_error');
     return times;
   } catch (err) {
     readySkips = 9;
     console.error('[booking] getting the free times ready failed:', err.message);
+    await noteCalendar(true);
     return null;
   }
 }

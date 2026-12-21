@@ -83,6 +83,9 @@ before(async () => {
   // The nightly search is on by default, and starts whenever the job runner starts between 1:30am and 7am
   // Sydney time. It's off for these tests, so they don't depend on the time they run; its own test turns it on.
   await mods.settings.updateSettings({ nightly: { enabled: false } });
+  // Alert emails to the owner (src/alerts.js) go out through the same stand-in mailbox. They're off here, so
+  // the tests that count emails count the ones to leads; the alerts test turns them on.
+  await mods.settings.updateSettings({ alerts: { enabled: false } });
   const app = createApp();
   server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   base = `http://127.0.0.1:${server.address().port}`;
@@ -2121,6 +2124,99 @@ test('admin: replies, booked calls and bounces per lead emailed, by sector, kind
     await db.query("DELETE FROM bookings WHERE token_hash LIKE 'segment-test-%'");
     await db.query('DELETE FROM messages WHERE lead_id = ANY($1) OR from_email = ANY($2)', [ids, ['hello@segmentc.com.au']]);
     await db.query('DELETE FROM leads WHERE id = ANY($1)', [ids]);
+  }
+});
+
+test('alerts: a failed search, an automatic pause and careful mode email the owner, once each, in plain text', { skip }, async () => {
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  const { db, settings: S } = mods;
+  const { alertSearchFailed } = await import('../src/jobs/runner.js');
+  const alerts = await import('../src/alerts.js');
+  const { getMailbox } = await import('../src/email/mailbox.js');
+  assert.equal((await getMailbox()).kind, 'smtp', 'sent through the stand-in mailbox');
+  const was = { sending: (await S.getSettings({ fresh: true })).sending, resetAt: await S.getState('sender:guard_reset_at') };
+  const jobs = [];
+  try {
+    // On, with an address of the owner's; a bad address is refused, and unknown fields are dropped.
+    let r = await api('PUT', '/api/settings', { alerts: { enabled: true, email: 'not an address' } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /full email address for alerts/);
+    r = await api('PUT', '/api/settings', { alerts: { enabled: true, email: 'owner@studio-alerts.test', extra: 'x' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.settings.alerts, { enabled: true, email: 'owner@studio-alerts.test' });
+    const info = (await api('GET', '/api/alerts')).data;
+    assert.equal(info.enabled, true);
+    assert.equal(info.to, 'owner@studio-alerts.test');
+    assert.equal(info.connected, true);
+    const seen = new Set(info.recent.map((x) => x.id));
+    const emails = () => smtp.state.sent.filter((m) => /^Outreach alert:/.test(m.parsed.subject || ''));
+    const before = emails().length;
+
+    // A nightly search fails.
+    const { rows: [job] } = await db.query(`INSERT INTO scrape_jobs (verticals, status, error, qualified, origin, finished_at)
+      VALUES ('{fashion}', 'failed', 'The directory couldn’t be read', 3, 'nightly', NOW()) RETURNING id`);
+    jobs.push(job.id);
+    const first = await alertSearchFailed(job.id);
+    assert.equal(first.status, 'sent', JSON.stringify(first));
+    assert.equal(emails().length, before + 1);
+    const m = emails().at(-1);
+    assert.deepEqual(m.envelope.to, ['owner@studio-alerts.test']);
+    assert.equal(m.envelope.from, 'hello@humanstudios.co');
+    assert.equal(m.parsed.subject, `Outreach alert: Search #${job.id} failed`);
+    assert.match(m.parsed.text, new RegExp(`The nightly search \\(#${job.id}, Fashion\\) stopped at \\S+ with this error: The directory couldn’t be read`));
+    assert.match(m.parsed.text, /It found 3 new leads before it stopped, and they’re kept\./);
+    assert.equal(m.header('content-type').value, 'text/plain', 'a single plain-text part');
+    assert.equal(m.parsed.html, false);
+    assert.equal(m.header('list-unsubscribe'), undefined, 'to the owner, not a lead');
+    // A second failure within 12 hours is held back (and recorded); a search that hasn't failed sends nothing.
+    const { rows: [job2] } = await db.query(`INSERT INTO scrape_jobs (status, error, origin, finished_at) VALUES ('failed', 'Boom', 'manual', NOW()) RETURNING id`);
+    const { rows: [running] } = await db.query(`INSERT INTO scrape_jobs (status, origin) VALUES ('running', 'manual') RETURNING id`);
+    jobs.push(job2.id, running.id);
+    assert.equal((await alertSearchFailed(job2.id)).status, 'held');
+    assert.equal(await alertSearchFailed(running.id), null);
+    assert.equal(emails().length, before + 1);
+
+    // Sending pauses itself (here: too many bounces).
+    await mods.guards.autoPause('Paused automatically: 4 of the last 100 emails bounced (4%; the limit is 3%).');
+    assert.equal((await S.getSettings({ fresh: true })).sending.paused, true);
+    const paused = emails().at(-1);
+    assert.equal(paused.parsed.subject, 'Outreach alert: Sending paused itself');
+    assert.match(paused.parsed.text, /^Sending paused itself\n\n4 of the last 100 emails bounced/);
+    assert.match(paused.parsed.text, /Nothing more goes out until you resume sending in Outreach\./);
+
+    // Careful mode: emailed when it switches on, not while it stays on, and not again within 12 hours.
+    await S.setState('alerts:careful_on', false);
+    const careful = { on: true, reasons: [{ key: 'google', text: 'Google’s spam rate was 0.06% on 3 March.' }] };
+    assert.equal((await alerts.noteCareful(careful)).status, 'sent');
+    assert.match(emails().at(-1).parsed.text, /^Careful mode started\n\nGoogle’s spam rate was 0\.06% on 3 March\./);
+    assert.equal(await alerts.noteCareful(careful), null, 'still on: nothing new');
+    assert.equal(await alerts.noteCareful({ on: false }), null);
+    assert.equal((await alerts.noteCareful(careful)).status, 'held');
+    assert.equal(emails().length, before + 3);
+
+    // Settings → Alerts lists them, newest first, with what happened to each.
+    const listed = (await api('GET', '/api/alerts')).data.recent.filter((x) => !seen.has(x.id));
+    assert.deepEqual(listed.map((x) => [x.kind, x.status]), [
+      ['careful_mode', 'held'], ['careful_mode', 'sent'], ['sending_paused', 'sent'], ['search_failed', 'held'], ['search_failed', 'sent'],
+    ]);
+    assert.ok(listed.every((x) => x.to === 'owner@studio-alerts.test'));
+
+    // A test alert goes even with alerts off, once a minute; with alerts off, nothing else is recorded or sent.
+    r = await api('PUT', '/api/settings', { alerts: { enabled: false } });
+    assert.deepEqual(r.data.settings.alerts, { enabled: false, email: 'owner@studio-alerts.test' });
+    r = await api('POST', '/api/alerts/test');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.status, 'sent');
+    assert.equal(emails().at(-1).parsed.subject, 'Outreach alert: Test alert');
+    assert.equal((await api('POST', '/api/alerts/test')).data.status, 'held');
+    assert.equal(await alerts.raiseAlert('calendar', { title: 'Calendar', lines: [] }), null);
+    assert.equal(emails().length, before + 4);
+  } finally {
+    await db.query('DELETE FROM scrape_jobs WHERE id = ANY($1)', [jobs]);
+    await S.updateSettings({ alerts: { enabled: false, email: '' }, sending: { paused: was.sending.paused, auto_paused_reason: was.sending.auto_paused_reason } });
+    await S.setState('sender:guard_reset_at', was.resetAt);
+    await S.setState('alerts:careful_on', false);
+    await S.setState('alerts:log', []);
   }
 });
 

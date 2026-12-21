@@ -88,6 +88,12 @@ export const DEFAULT_SETTINGS = {
     start: '01:30',
     end: '07:00',
   },
+  // Alert emails to the owner (src/alerts.js) when a search fails, sending pauses itself, careful mode
+  // starts or the booking page loses the calendar. `email` empty: they go to the connected mailbox (hello@).
+  alerts: {
+    enabled: true,
+    email: '',
+  },
   // How a suggested first line ends, by sector (src/email/first-line.js): a published project close to theirs.
   // Only what humanstudios.co's credits say. A suggestion is used only when the owner chooses it in the lead panel.
   first_lines: DEFAULT_FIRST_LINES,
@@ -350,6 +356,15 @@ function clampPatch(section, patch) {
     if ('windows' in out) {
       if (!Array.isArray(out.windows)) throw badRequest('Send the seasons as a list.');
       out.windows = cleanSeasons({ windows: out.windows }, { strict: true }).windows;
+    }
+  }
+  if (section === 'alerts') {
+    for (const k of Object.keys(out)) if (!(k in DEFAULT_SETTINGS.alerts)) delete out[k];
+    if ('enabled' in out) out.enabled = Boolean(out.enabled);
+    if ('email' in out) {
+      const v = String(out.email || '').trim();
+      if (v && (v.length > 254 || !EMAIL_RE.test(v))) throw badRequest('Enter a full email address for alerts, or leave it empty to use hello@.');
+      out.email = v;
     }
   }
   if (section === 'nightly') {

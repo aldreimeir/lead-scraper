@@ -11,6 +11,7 @@ import { one } from '../db.js';
 import { getSettings, updateSettings, getState, setState } from '../settings.js';
 import { checkSenderDomain, checkBlocklist } from './dns.js';
 import { dnsWorks } from './verify.js';
+import { raiseAlert } from '../alerts.js';
 
 const OUT_KINDS = "('campaign', 'direct')";
 const WEEK_MS = 7 * 86400000;
@@ -36,6 +37,16 @@ export async function autoPause(reason) {
   await updateSettings({ sending: { paused: true, auto_paused_reason: reason } });
   await setState('sender:guard_reset_at', new Date().toISOString());
   console.warn(`[sender] ${reason}`);
+  await alertPaused(reason);
+}
+
+/** Emails the owner that sending paused itself, and why (src/alerts.js). */
+export function alertPaused(reason) {
+  return raiseAlert('sending_paused', {
+    title: 'Sending paused itself',
+    lines: [String(reason).replace(/^Paused automatically:\s*/, ''), '', 'Nothing more goes out until you resume sending in Outreach.'],
+    path: '/outreach',
+  });
 }
 
 export async function bounceGuard(settings, now = new Date()) {
