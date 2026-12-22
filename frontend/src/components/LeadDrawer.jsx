@@ -8,6 +8,7 @@ import {
 } from './ui.jsx';
 import { IconExternal, IconGlobe, IconInstagram, IconMail, IconPhone, IconUsers } from './Icons.jsx';
 import { fmtDate, hostname, label, ROLE_LABEL, shortUrl, TIER_LABEL } from '../format.js';
+import { AttachmentPicker, SentFiles, attachmentIds } from '../pages/outreach/attachments.jsx';
 
 const SYD_TONE = { high: 'good', medium: 'info', low: 'warn' };
 const SYD_LABEL = { high: 'Sydney verified', medium: 'Sydney likely', low: 'Sydney unclear' };
@@ -53,20 +54,22 @@ export function TagInput({ value, onChange, suggestions = [] }) {
   );
 }
 
-function SendEmailModal({ lead, open, onClose, onSent }) {
+function SendEmailModal({ lead, open, onClose, onSent, firstEmail }) {
   const { data: meta } = useApi(open ? '/outreach/meta' : null);
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [files, setFiles] = useState([]);
   const [busy, run] = useAction();
   useEffect(() => {
     if (open) {
       setSubject('');
       setBody(`Hi ${lead.first_name || 'there'},\n\n\n\nBest,\n`);
+      setFiles([]);
     }
   }, [open, lead.first_name]);
   // Outside sending hours or over a limit it waits in the queue and goes first, and the answer says why.
   const send = () => run('send', async () => {
-    const out = await post(`/leads/${lead.id}/send`, { subject, body_text: body }, SLOW);
+    const out = await post(`/leads/${lead.id}/send`, { subject, body_text: body, attachment_ids: attachmentIds(files) }, SLOW);
     onSent();
     onClose();
     return out;
@@ -83,6 +86,10 @@ function SendEmailModal({ lead, open, onClose, onSent }) {
       <div className="space-y-4">
         <Field label="Subject"><Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="A short, specific subject" autoFocus /></Field>
         <Field label="Message" hint="Plain text, like a normal Gmail message. It keeps to the sending hours and limits: if it can’t go now, it waits in the queue and goes first."><Textarea rows={11} value={body} onChange={(e) => setBody(e.target.value)} /></Field>
+        <div>
+          <div className="flabel">Files</div>
+          <AttachmentPicker boxed={false} files={files} onChange={setFiles} firstEmail={firstEmail} />
+        </div>
       </div>
     </Modal>
   );
@@ -500,6 +507,7 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
                       <span className="j-date shrink-0">{fmtDate(m.created_at)}</span>
                     </div>
                     {m.snippet && <p className="mt-1 line-clamp-2 text-xs text-cream-500">{m.snippet}</p>}
+                    <SentFiles files={m.attachments} />
                   </div>
                 ))}
               </div>
@@ -511,7 +519,7 @@ export default function LeadDrawer({ leadId, onClose, onChanged, startWith }) {
               Delete lead
             </ConfirmButton>
           </div>
-          <SendEmailModal lead={lead} open={emailOpen} onClose={() => setEmailOpen(false)} onSent={() => { reload({ quiet: true }); onChanged?.(); }} />
+          <SendEmailModal lead={lead} open={emailOpen} firstEmail={!data.messages.length} onClose={() => setEmailOpen(false)} onSent={() => { reload({ quiet: true }); onChanged?.(); }} />
         </div>
       )}
     </Drawer>

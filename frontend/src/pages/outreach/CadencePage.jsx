@@ -10,6 +10,7 @@ import PersonProgress from '../../components/PersonProgress.jsx';
 import TasksDue from './TasksDue.jsx';
 import { MERGE_TAGS, insertAtCaret } from './builder.jsx';
 import { InboxCheck, MergeTag, PlainEmailBody, ReadingPane, fmtWhen, panelLabel } from './parts.jsx';
+import { AttachmentPicker, AttachmentStrip, FileMark, attachmentIds } from './attachments.jsx';
 import { CadenceStatus, KIND_LABEL, KindIcon, StateBadge, fmtDay, pct } from './cadenceParts.jsx';
 
 const KINDS = ['email', 'call', 'linkedin', 'instagram', 'task'];
@@ -27,12 +28,16 @@ const TASK_HINT = {
 // ---------------------------------------------------------------------------
 // The steps as the editor holds them, and as the server takes them
 // ---------------------------------------------------------------------------
-const newVersion = (from) => ({ key: uid(), id: null, label: null, subject: from?.subject || '', body_text: from?.body_text || '', active: true, sent: 0 });
+const newVersion = (from) => ({
+  key: uid(), id: null, label: null, subject: from?.subject || '', body_text: from?.body_text || '', attachments: from?.attachments || [], active: true, sent: 0,
+});
 
 function toDraft(steps) {
   return steps.map((s) => ({
     key: `s${s.id}`, id: s.id, kind: s.kind, delay_days: s.delay_days, new_thread: Boolean(s.new_thread), notes: s.notes || '',
-    variants: (s.variants || []).map((v) => ({ key: `v${v.id}`, id: v.id, label: v.label, subject: v.subject || '', body_text: v.body_text || '', active: v.active, sent: v.sent || 0 })),
+    variants: (s.variants || []).map((v) => ({
+      key: `v${v.id}`, id: v.id, label: v.label, subject: v.subject || '', body_text: v.body_text || '', attachments: v.attachments || [], active: v.active, sent: v.sent || 0,
+    })),
     // Letters this step has used, removed versions included: a new version gets the next one (as the server does).
     used: [...(s.variants || []), ...(s.removed_versions || [])].map((v) => v.label),
     removed: s.removed_versions || [],
@@ -53,7 +58,10 @@ function toPayload(draft) {
       id: s.id || undefined, kind: s.kind, delay_days: clampDelay(s, i), new_thread: i > 0 && s.kind === 'email' && s.new_thread,
       notes: s.notes.trim(),
       variants: s.kind === 'email'
-        ? s.variants.map((v) => ({ id: v.id || undefined, subject: ownSubject ? v.subject.replace(/[\r\n]+/g, ' ').trim() : '', body_text: v.body_text.trim(), active: v.active }))
+        ? s.variants.map((v) => ({
+          id: v.id || undefined, subject: ownSubject ? v.subject.replace(/[\r\n]+/g, ' ').trim() : '', body_text: v.body_text.trim(),
+          attachment_ids: attachmentIds(v.attachments), active: v.active,
+        }))
         : [],
     };
   });
@@ -213,6 +221,13 @@ function EmailEditor({ step, index, selected, onSelect, onChange, onThread, read
           </div>
         )}
       </div>
+      {(!readOnly || v.attachments?.length > 0) && (
+        <div>
+          <div className="flabel">Files{step.variants.length > 1 ? ` (version ${labels[selected]})` : ''}</div>
+          <AttachmentPicker key={v.key} boxed={false} files={v.attachments || []} disabled={readOnly} firstEmail={index === 0 || step.new_thread}
+            onChange={(files) => setVersion({ attachments: files })} />
+        </div>
+      )}
       {step.variants.length > 1 && !readOnly && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12 }}>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text)', cursor: 'pointer' }}>
@@ -253,6 +268,10 @@ function StepCard({ step, index, day, name, count, selected, version, onSelect, 
           )}
           {step.kind === 'email' && index > 0 && !step.new_thread && <span style={{ flexShrink: 0 }}>Reply ·</span>}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: step.kind === 'email' ? 'var(--text)' : 'var(--muted)' }}>{summary}</span>
+          {step.kind === 'email' && (() => {
+            const names = [...new Set(step.variants.filter((x) => x.active).flatMap((x) => (x.attachments || []).map((f) => f.filename)))];
+            return <FileMark count={names.length} names={names} />;
+          })()}
         </div>
       )}
       {selected && step.kind === 'email' && (
@@ -353,7 +372,9 @@ function PreviewPane({ draft, index, version, readOnly }) {
         </span>
       </div>
       <ReadingPane subject={preview?.subject} fromName={m?.[1]} fromEmail={m?.[2]} to={preview?.to} compact>
-        <PlainEmailBody text={preview?.text} placeholder={loading ? 'Loading…' : 'Write the email to see it here.'} />
+        <PlainEmailBody text={preview?.text} placeholder={loading ? 'Loading…' : 'Write the email to see it here.'}>
+          <AttachmentStrip files={preview?.attachments} />
+        </PlainEmailBody>
       </ReadingPane>
       <InboxCheck lint={preview?.lint} loading={loading} error={err} />
       {!readOnly && (

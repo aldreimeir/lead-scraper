@@ -2,7 +2,7 @@
 // OAuth 2.0 (offline access) → encrypted refresh token in Postgres → users.messages.send.
 import { config } from '../config.js';
 import { query, one } from '../db.js';
-import { encrypt, decrypt } from '../crypto.js';
+import { encrypt, decrypt, randomId } from '../crypto.js';
 import { getState, setState } from '../settings.js';
 import { sleep } from '../utils/pool.js';
 
@@ -152,18 +152,24 @@ export async function getAccessToken({ force = false } = {}) {
 /**
  * One Gmail API call. Network failures, rate limits and Google's own errors are retried a few times,
  * except with `retry: false`: sending an email is never repeated here, because a send whose answer got
- * lost may already have gone (the sender looks in Sent before trying again).
+ * lost may already have gone (the sender looks in Sent before trying again). `upload` ({ body: Buffer,
+ * contentType }) sends to Gmail's upload address instead, for an email too big to go as JSON.
  */
-export async function gmailApi(path, { method = 'GET', body, params, accessToken, attempt = 0, retry = true } = {}) {
+export async function gmailApi(path, { method = 'GET', body, params, accessToken, attempt = 0, retry = true, upload } = {}) {
   const token = accessToken || await getAccessToken();
-  const url = `${config.google.gmailApiBase}/gmail/v1/users/me/${path}${params ? `?${new URLSearchParams(params)}` : ''}`;
+  const base = `${config.google.gmailApiBase}/${upload ? 'upload/' : ''}gmail/v1/users/me/`;
+  const url = `${base}${path}${params ? `?${new URLSearchParams(params)}` : ''}`;
   let resp;
   try {
     resp = await fetch(url, {
       method,
-      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(upload ? { 'Content-Type': upload.contentType } : (body ? { 'Content-Type': 'application/json' } : {})),
+      },
+      body: upload ? upload.body : (body ? JSON.stringify(body) : undefined),
+      // An email with files can take a while to hand over.
+      signal: AbortSignal.timeout(upload ? 120000 : 30000),
     });
   } catch (err) {
     if (!retry) {
@@ -171,7 +177,7 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
     }
     if (attempt < 3) {
       await sleep(1000 * 2 ** attempt);
-      return gmailApi(path, { method, body, params, accessToken, attempt: attempt + 1 });
+      return gmailApi(path, { method, body, params, accessToken, attempt: attempt + 1, upload });
     }
     throw new GmailError(`Could not reach Gmail: ${err.message}`, { retryable: true });
   }
@@ -179,7 +185,7 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
     // Gmail turned the request away before doing anything, so repeating it with a fresh token is safe.
     memToken = null;
     await getAccessToken({ force: true });
-    return gmailApi(path, { method, body, params, attempt: attempt + 1, retry });
+    return gmailApi(path, { method, body, params, attempt: attempt + 1, retry, upload });
   }
   const json = await resp.json().catch(() => ({}));
   if (resp.ok) return json;
@@ -189,7 +195,7 @@ export async function gmailApi(path, { method = 'GET', body, params, accessToken
   const rateLimited = resp.status === 429 || /rateLimitExceeded|userRateLimitExceeded/.test(reason);
   if (retry && (rateLimited || resp.status >= 500) && attempt < 3) {
     await sleep(2000 * 2 ** attempt + Math.random() * 1000);
-    return gmailApi(path, { method, body, params, accessToken, attempt: attempt + 1 });
+    return gmailApi(path, { method, body, params, accessToken, attempt: attempt + 1, upload });
   }
   throw new GmailError(message, {
     status: resp.status,
@@ -278,13 +284,35 @@ export async function connectionStatus() {
 // Messages
 // ---------------------------------------------------------------------------
 
+// Gmail takes a request of up to 5 MB as JSON, where the email grows by a third (base64): anything bigger,
+// an email with files, goes to the upload address as the email itself (up to 35 MB).
+export const JSON_SEND_MAX = 3 * 1024 * 1024;
+
+/** The body of a multipart upload of an email: its metadata (the thread), then the email as message/rfc822. */
+export function uploadBody(raw, { threadId } = {}) {
+  const email = Buffer.from(raw);
+  let boundary;
+  do boundary = `hs_upload_${randomId(12)}`; while (email.includes(boundary));
+  const meta = JSON.stringify(threadId ? { threadId } : {});
+  return {
+    contentType: `multipart/related; boundary=${boundary}`,
+    body: Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`),
+      email,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  };
+}
+
 /** Sends an RFC 2822 message (Buffer). Returns { id, threadId, messageId } with Gmail's real Message-ID. */
 export async function sendRaw(raw, { threadId } = {}) {
-  const sent = await gmailApi('messages/send', {
-    method: 'POST',
-    body: { raw: Buffer.from(raw).toString('base64url'), ...(threadId ? { threadId } : {}) },
-    retry: false,
-  });
+  const sent = raw.length > JSON_SEND_MAX
+    ? await gmailApi('messages/send', { method: 'POST', params: { uploadType: 'multipart' }, upload: uploadBody(raw, { threadId }), retry: false })
+    : await gmailApi('messages/send', {
+      method: 'POST',
+      body: { raw: Buffer.from(raw).toString('base64url'), ...(threadId ? { threadId } : {}) },
+      retry: false,
+    });
   let messageId = null;
   try {
     const meta = await gmailApi(`messages/${sent.id}`, { params: { format: 'metadata', metadataHeaders: 'Message-ID' } });

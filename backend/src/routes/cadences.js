@@ -28,6 +28,9 @@ import { unsubscribeUrl } from '../email/unsubscribe.js';
 import { followUpTime, zonedParts, zonedTimeToUtc } from '../email/policy.js';
 import { TEMPLATES } from '../email/templates.js';
 import { LEAD_COLS, blockReason, parseIds } from '../email/recipients.js';
+import {
+  readAttachmentIds, filesFor, fileDetails, checkEmailFiles,
+} from '../email/attachments.js';
 
 const r = Router();
 for (const p of ['id', 'clId', 'stepId']) {
@@ -76,8 +79,8 @@ const logEvent = (db, clId, kind, { stepId = null, stepOrder = null, note = null
 
 /**
  * Reads the steps the editor sends: [{ id?, kind, delay_days, new_thread, notes, variants: [{ id?,
- * subject, body_text, active }] }]. Returns { steps } or { error }. The words aren't judged here
- * (lintCadence does that): a draft can be saved half-written.
+ * subject, body_text, active, attachment_ids }] }]. Returns { steps } or { error }. The words aren't judged
+ * here (lintCadence does that): a draft can be saved half-written. Each version carries its own files.
  */
 export function readSteps(input) {
   if (!Array.isArray(input) || !input.length) return { error: 'A cadence needs at least one step.' };
@@ -101,11 +104,14 @@ export function readSteps(input) {
     };
     if (kind === 'email') {
       for (const v of (Array.isArray(raw?.variants) ? raw.variants : [])) {
+        const files = readAttachmentIds(v?.attachment_ids);
+        if (files.error) return { error: `Step ${order}: ${files.error.charAt(0).toLowerCase()}${files.error.slice(1)}` };
         step.variants.push({
           id: positiveInt(v?.id),
           subject: ownSubject ? String(v?.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200) : '',
           body_text: String(v?.body_text || '').replace(/\r\n/g, '\n').trim().slice(0, 10000),
           active: v?.active !== false,
+          attachment_ids: files.ids,
         });
       }
       if (!step.variants.length) return { error: `Step ${order}: write the email.` };
@@ -117,20 +123,25 @@ export function readSteps(input) {
   return { steps };
 }
 
-/** A cadence's steps in order, each with its versions (A first) and how many emails each has sent. */
+/**
+ * A cadence's steps in order, each with its versions (A first), how many emails each has sent, and the
+ * details of each version's files (files: the ones still in the library).
+ */
 export async function loadSteps(campaignId, db = { query }) {
   const { rows: steps } = await db.query(
-    `SELECT id, step_order, kind, delay_days, new_thread, notes, subject, body_text
+    `SELECT id, step_order, kind, delay_days, new_thread, notes, subject, body_text, attachment_ids
      FROM campaign_steps WHERE campaign_id = $1 ORDER BY step_order`,
     [campaignId],
   );
   if (!steps.length) return [];
   const { rows: variants } = await db.query(
-    `SELECT v.id, v.step_id, v.label, v.subject, v.body_text, v.active, v.started_at, v.removed_at,
+    `SELECT v.id, v.step_id, v.label, v.subject, v.body_text, v.attachment_ids, v.active, v.started_at, v.removed_at,
        (SELECT COUNT(*)::int FROM messages m WHERE m.variant_id = v.id AND m.direction = 'out') AS sent
      FROM step_variants v WHERE v.step_id = ANY($1) ORDER BY v.label, v.id`,
     [steps.map((s) => s.id)],
   );
+  const files = await fileDetails(variants.map((v) => v.attachment_ids || []), db);
+  for (const v of variants) v.files = (v.attachment_ids || []).map((id) => files.get(id)).filter(Boolean);
   return steps.map((s) => ({
     ...s,
     variants: variants.filter((v) => v.step_id === s.id && !v.removed_at),
@@ -157,9 +168,9 @@ async function saveVariants(db, step) {
         // Switched back on: the even split counts from now (see email/variants.js).
         // eslint-disable-next-line no-await-in-loop
         await db.query(
-          `UPDATE step_variants SET subject = $2, body_text = $3, active = $4,
+          `UPDATE step_variants SET subject = $2, body_text = $3, active = $4, attachment_ids = $5,
              started_at = CASE WHEN $4 AND NOT active THEN NOW() ELSE started_at END WHERE id = $1`,
-          [cur.id, v.subject, v.body_text, v.active],
+          [cur.id, v.subject, v.body_text, v.active, v.attachment_ids || []],
         );
         saved.push({ ...v, id: cur.id, label: cur.label });
       } else {
@@ -167,8 +178,8 @@ async function saveVariants(db, step) {
         used.add(label);
         // eslint-disable-next-line no-await-in-loop
         const { rows: [row] } = await db.query(
-          'INSERT INTO step_variants (step_id, label, subject, body_text, active) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-          [step.id, label, v.subject, v.body_text, v.active],
+          'INSERT INTO step_variants (step_id, label, subject, body_text, active, attachment_ids) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+          [step.id, label, v.subject, v.body_text, v.active, v.attachment_ids || []],
         );
         kept.add(row.id);
         saved.push({ ...v, id: row.id, label });
@@ -183,9 +194,26 @@ async function saveVariants(db, step) {
     // eslint-disable-next-line no-await-in-loop
     else await db.query('DELETE FROM step_variants WHERE id = $1', [v.id]);
   }
-  // The step's own words are its first version switched on: what the older screens and checks read.
+  // The step's own words (and files) are its first version switched on: what the older screens and checks read.
   const first = saved.filter((v) => v.active).sort((a, b) => a.label.localeCompare(b.label))[0];
-  await db.query('UPDATE campaign_steps SET subject = $2, body_text = $3 WHERE id = $1', [step.id, first?.subject || '', first?.body_text || '']);
+  await db.query(
+    'UPDATE campaign_steps SET subject = $2, body_text = $3, attachment_ids = $4 WHERE id = $1',
+    [step.id, first?.subject || '', first?.body_text || '', first?.attachment_ids || []],
+  );
+}
+
+/**
+ * Checks every version's files are still in the library and fit in one email, and holds them until the
+ * transaction ends so none can be deleted while the cadence is saved.
+ */
+async function checkStepFiles(db, steps) {
+  for (const s of steps) {
+    if (s.kind !== 'email') continue;
+    for (const v of s.variants) {
+      // eslint-disable-next-line no-await-in-loop
+      await filesFor(v.attachment_ids, db, { lock: true, where: `Step ${s.step_order}` });
+    }
+  }
 }
 
 /** Writes the steps (from readSteps) over a cadence's, keeping the ids of the ones that stay. */
@@ -275,6 +303,7 @@ export function lintCadence(steps, settings) {
         subject: v.subject, text: v.body_text, html: '', format: 'plain',
         isFollowUp: order > 1 && !s.new_thread, templateMode: true, identity,
         booking: bookingFor(settings?.sender, { firstEmail: order === 1 })?.url,
+        attachments: v.files || (v.attachment_ids || []).map((id) => ({ id, size: 0 })),
       });
       const where = `Step ${order}${live.length > 1 && v.label ? `, version ${v.label}` : ''}`;
       for (const x of lint.issues) issues.push({ ...x, step: order, version: v.label || null, message: `${where}: ${x.message}` });
@@ -290,7 +319,10 @@ export function lintCadence(steps, settings) {
   return issues;
 }
 
-const versionOut = (v) => ({ id: v.id, label: v.label, subject: v.subject, body_text: v.body_text, active: v.active, sent: v.sent || 0 });
+const versionOut = (v) => ({
+  id: v.id, label: v.label, subject: v.subject, body_text: v.body_text, active: v.active, sent: v.sent || 0,
+  attachment_ids: (v.files || []).map((f) => f.id), attachments: v.files || [],
+});
 const stepOut = (s) => ({
   id: s.id, step_order: s.step_order, kind: s.kind, delay_days: s.delay_days, new_thread: s.new_thread, notes: s.notes,
   variants: s.kind === 'email' ? s.variants.map(versionOut) : [],
@@ -432,7 +464,9 @@ r.post('/cadences', async (req, res) => {
     if (!src) return res.status(404).json({ message: 'That cadence no longer exists.' });
     steps = (await loadSteps(src.id)).map((s) => ({
       kind: s.kind, delay_days: s.delay_days, new_thread: s.new_thread, notes: s.notes,
-      variants: s.variants.map((v) => ({ subject: v.subject, body_text: v.body_text, active: v.active })),
+      variants: s.variants.map((v) => ({
+        subject: v.subject, body_text: v.body_text, active: v.active, attachment_ids: (v.files || []).map((f) => f.id),
+      })),
     }));
     name = name || `Copy of ${src.name}`.slice(0, 120);
   } else if (b.template === 'blank') {
@@ -446,6 +480,7 @@ r.post('/cadences', async (req, res) => {
   const read = readSteps(steps);
   if (read.error) return res.status(400).json({ message: read.error });
   const id = await tx(async (db) => {
+    await checkStepFiles(db, read.steps);
     const { rows: [c] } = await db.query(
       `INSERT INTO campaigns (name, format, status, origin, stop_on_reply, quote_previous)
        VALUES ($1, 'plain', 'draft', 'cadence', TRUE, TRUE) RETURNING id`,
@@ -483,6 +518,7 @@ r.put('/cadences/:id', async (req, res) => {
       await db.query('UPDATE campaigns SET name = $2, updated_at = NOW() WHERE id = $1', [c.id, name]);
       if (!read) return;
       await lockSender(db);
+      await checkStepFiles(db, read.steps);
       const { rows: old } = await db.query('SELECT id, step_order, delay_days FROM campaign_steps WHERE campaign_id = $1', [c.id]);
       await saveSteps(db, c.id, read.steps);
       await remapPeople(db, c.id, old, settings);
@@ -574,7 +610,7 @@ r.post('/cadences/:id/steps/:stepId/winner', async (req, res) => {
        WHERE step_id = $1 AND removed_at IS NULL`,
       [v.step_id, v.id],
     );
-    await db.query('UPDATE campaign_steps SET subject = $2, body_text = $3 WHERE id = $1', [v.step_id, v.subject, v.body_text]);
+    await db.query('UPDATE campaign_steps SET subject = $2, body_text = $3, attachment_ids = $4 WHERE id = $1', [v.step_id, v.subject, v.body_text, v.attachment_ids || []]);
   });
   res.json(await cadenceDetail(c.id));
 });
@@ -636,7 +672,7 @@ r.post('/cadences/:id/people', async (req, res) => {
   const sameWording = sameWordingWarning(firstWords, take);
   if (sameWording) warnings.push(sameWording);
   if (status.careful?.on && !status.paused) {
-    warnings.unshift('Careful mode is on (see Reputation): for now only first emails with the lead’s own personal line go out, and later emails wait until it lifts. Tasks carry on as usual.');
+    warnings.unshift('Careful mode is on (see Reputation): for now only first emails with the lead’s own personal line and no files attached go out, and later emails wait until it lifts. Tasks carry on as usual.');
   }
   if (status.paused) warnings.unshift('Sending is paused, so no emails go out until you resume it (History).');
   if (c.status === 'draft') warnings.unshift('Nothing happens until you start the cadence.');
@@ -858,8 +894,9 @@ async function pickLead(leadId) {
 /**
  * Renders steps[index] (version variantIndex) for a lead, the way the sender will: a later email
  * replies in the thread ("Re: …", with the last email quoted below) unless it starts a new thread.
+ * filesById holds the details of the files the versions name (fileDetails).
  */
-function renderDraft({ steps, index, variantIndex, lead, settings, sender }) {
+function renderDraft({ steps, index, variantIndex, lead, settings, sender, filesById = new Map() }) {
   const step = steps[index];
   if (!step || step.kind !== 'email') throw httpError(400, 'Pick an email step to preview.');
   const version = step.variants[variantIndex] || step.variants.find((v) => v.active) || step.variants[0];
@@ -887,15 +924,23 @@ function renderDraft({ steps, index, variantIndex, lead, settings, sender }) {
       previous = { text: lastText, sentAt: new Date(Date.now() - last.days * 86400000), subject: starterSubject };
     }
   }
-  const toRender = { ...step, subject: step.step_order === 1 || step.new_thread ? version.subject : '', body_text: version.body_text, body_html: '', builder: null };
+  const files = checkEmailFiles(version.attachment_ids || [], filesById);
+  const toRender = {
+    ...step, subject: step.step_order === 1 || step.new_thread ? version.subject : '', body_text: version.body_text, body_html: '', builder: null,
+    attachment_ids: version.attachment_ids || [],
+  };
   const rendered = renderStep({ step: toRender, lead, campaign, settings, sender, previous, unsubscribeUrl: unsub });
   const lint = lintEmail({
     subject: rendered.subject, text: rendered.text, html: '', format: 'plain',
     isFollowUp: step.step_order > 1 && !step.new_thread, missingTags: rendered.missing,
     identity: { domain: config.sender.domain, signature: settings.sender.signature }, booking: rendered.booking?.url,
+    attachments: files,
   });
-  return { step: toRender, version, previous, rendered, lint };
+  return { step: toRender, version, previous, rendered, lint, files };
 }
+
+/** The details of every file the draft's versions name. */
+const draftFiles = (draft) => fileDetails(draft.steps.flatMap((s) => s.variants.map((v) => v.attachment_ids || [])));
 
 function readDraft(b) {
   const read = readSteps(b?.steps);
@@ -907,12 +952,12 @@ function readDraft(b) {
 r.post('/cadences/preview', async (req, res) => {
   try {
     const draft = readDraft(req.body);
-    const [lead, settings, mailbox] = await Promise.all([pickLead(req.body?.lead_id), getSettings(), getMailbox()]);
+    const [lead, settings, mailbox, filesById] = await Promise.all([pickLead(req.body?.lead_id), getSettings(), getMailbox(), draftFiles(draft)]);
     const sender = senderIdentity(settings, mailbox);
-    const p = renderDraft({ ...draft, lead, settings, sender });
+    const p = renderDraft({ ...draft, lead, settings, sender, filesById });
     res.json({
       from: `${sender.name} <${sender.email}>`, to: lead.email, lead: { id: lead.id, business_name: lead.company, sample: !lead.id },
-      subject: p.rendered.subject, text: p.rendered.text, missing: p.rendered.missing, lint: p.lint,
+      subject: p.rendered.subject, text: p.rendered.text, missing: p.rendered.missing, lint: p.lint, attachments: p.files,
       thread: p.step.step_order > 1 && !p.step.new_thread ? 'reply' : 'new',
     });
   } catch (err) {
@@ -928,16 +973,17 @@ r.post('/cadences/test', async (req, res) => {
   if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first: Outreach → Settings.' });
   try {
     const draft = readDraft(req.body);
-    const [lead, settings] = await Promise.all([pickLead(req.body?.lead_id), getSettings({ fresh: true })]);
+    const [lead, settings, filesById] = await Promise.all([pickLead(req.body?.lead_id), getSettings({ fresh: true }), draftFiles(draft)]);
     const sender = senderIdentity(settings, mailbox);
-    const p = renderDraft({ ...draft, lead, settings, sender });
+    const p = renderDraft({ ...draft, lead, settings, sender, filesById });
     const sent = await composeAndSend({
       step: p.step, lead, campaign: { format: 'plain', quote_previous: true }, settings, mailbox, to, previous: p.previous, kind: 'test', subjectPrefix: '[TEST] ',
     });
     await query(
-      `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
-       VALUES ($1, 'out', 'test', $2, $3, $4, $5, $6, $7, $8)`,
-      [null, to, mailbox.email, `[TEST] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+      `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id, attachments)
+       VALUES ($1, 'out', 'test', $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [null, to, mailbox.email, `[TEST] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId,
+        sent.attachments.length ? JSON.stringify(sent.attachments) : null],
     );
     res.json({ ok: true, to, as: lead.id ? lead.company : `${SAMPLE_LEAD.company} (sample)`, missing: sent.rendered.missing });
   } catch (err) {
@@ -975,7 +1021,7 @@ r.get('/outreach/people/:clId', async (req, res) => {
     one('SELECT * FROM leads WHERE id = $1', [cl.lead_id]),
     loadSteps(cl.campaign_id),
     query(
-      `SELECT id, campaign_lead_id, step_id, step_order, variant_id, direction, kind, subject, snippet, body_text, to_email, from_email, created_at
+      `SELECT id, campaign_lead_id, step_id, step_order, variant_id, direction, kind, subject, snippet, body_text, to_email, from_email, attachments, created_at
        FROM messages WHERE campaign_lead_id = $1 OR (campaign_lead_id IS NULL AND lead_id = $2 AND direction = 'in' AND created_at >= $3)
        ORDER BY created_at, id`,
       [cl.id, cl.lead_id, cl.added_at],
@@ -1024,6 +1070,7 @@ r.get('/outreach/people/:clId', async (req, res) => {
       timeline.push({
         type: 'email_out', kind: m.kind, at: m.created_at, subject: m.subject, body: m.body_text || m.snippet || '', full: Boolean(m.body_text),
         step: s ? stepName(s, steps) : null, version: s && abSteps.has(s.id) ? versionLabel.get(m.variant_id) || null : null, to: m.to_email,
+        attachments: Array.isArray(m.attachments) ? m.attachments : [],
       });
     } else {
       timeline.push({ type: 'email_in', kind: m.kind, at: m.created_at, subject: m.subject, body: m.snippet || '', from: m.from_email });

@@ -223,6 +223,11 @@ The **Outreach** tab is laid out like RawLeads' and has five parts.
   when it should be done.
   - **Follow-up** (optional, off by default): one plain-text reply in the same thread, 1 to 30 days later.
     It's skipped if they reply, opt out or bounce, and it waits until the inbox has been checked.
+  - **Files** (optional): attach PDFs and pictures (JPEG, PNG, GIF or WebP) to the first email, up to 5 files and
+    10 MB in all. Drop them on the email or pick them from the file library; the preview shows them under the email
+    the way Gmail does. The follow-up goes without them. Files from someone new are how most phishing arrives, so
+    Gmail and company filters look hard at a cold email that carries one: the inbox check says so, careful mode holds
+    first emails with files, and a link to the work on humanstudios.co often does better.
 - **Cadences.** Sequences like Salesloft's: emails sent by the paced sender, and tasks you do yourself (a call, a
   LinkedIn or Instagram message, or anything else) on set days. Start from one of the three Human Studios sequences or
   from scratch, add steps, set the days between them, and move or remove them. Later emails reply in the same Gmail
@@ -233,22 +238,28 @@ The **Outreach** tab is laid out like RawLeads' and has five parts.
     interested, unsubscribe or a spam report) and the bounces, each credited to the last email the person got before
     it. Once every version has 30 emails sent, it names the version ahead and how sure that is (a two-proportion test).
     **Pick** keeps one version and switches the others off. Opens and clicks aren't tracked (see
-    [Deliberate differences](#deliberate-differences-from-the-reference)), so replies decide a test.
+    [Deliberate differences](#deliberate-differences-from-the-reference)), so replies decide a test. Each version
+    carries its own files, so a test can try the deck attached against a link to the work.
   - **Tasks due today** lists the calls and messages due, with the lead's phone, Instagram and LinkedIn links from
     their website. **Done** (with a note, if you like) or **Skip** moves the person on to the next step.
   - **People** shows everyone in the cadence, where they're up to and what's next. Add people from the cadence, or
     select leads on the Leads page and press **Add to cadence**. A cadence starts as a draft and does nothing until
     you press **Start**. It can be paused, ended (everyone in it stops) or copied.
   - Emails from a cadence follow every rule below: Sydney hours, warm-up and caps, careful mode (which sends only first
-    emails with the lead's own personal line, from the versions that use it), the opt-out line and the reputation brakes.
-- **Templates.** Save, edit and reuse plain-text or Builder emails. Three plain-text starters are included:
-  luxury & lifestyle brands, concept stores & stockists, and government & cultural institutions.
+    emails with the lead's own personal line, from the versions that use it and carry no files), the opt-out line and
+    the reputation brakes.
+- **Templates.** Save, edit and reuse plain-text or Builder emails, with their files. Three plain-text starters are
+  included: luxury & lifestyle brands, concept stores & stockists, and government & cultural institutions.
+  - **Files** lists the file library: every PDF and picture added, how much of its 100 MB it uses, and where each is
+    attached. Open, download or rename one (the name it goes out under), or delete it. A file can't be deleted while a
+    cadence that hasn't ended, or emails still to send, carry it; a template just loses it, and emails already sent
+    keep a note of the files they went with.
 - **History.** One row per recipient: queued, sent, follow-up due, replied, bounced, opted out, problems
-  or cancelled. A queue strip shows what's waiting, today's count and the expected finish, with
+  or cancelled, with a paperclip on emails that carry files. A queue strip shows what's waiting, today's count and the expected finish, with
   **Pause sending**, **Resume sending** and **Cancel queued** (which leaves cadences alone: pause or end those in
   Cadences). Single sends can be cancelled, and a pending follow-up can be stopped.
 - **Each person's progress.** Click a row in History, a person in a cadence, or a send on a lead's panel to see
-  every email they got (the exact words, and which A/B version), their replies, the tasks done (with your notes) and
+  every email they got (the exact words, which A/B version and the files it carried), their replies, the tasks done (with your notes) and
   what happens next, with **Pause**, **Skip**, **Mark done** and **Remove**.
 - **Settings.** The email setup (see [Connect Gmail](#connect-gmail-hellohumanstudiosco)), with a live
   SPF, DKIM and DMARC check for humanstudios.co.
@@ -261,6 +272,15 @@ How it sends:
   controls). It sends a designed HTML email *with* a plain-text part. Designed email is more likely to
   land in **Promotions**, and the editor says so. Images are links to https files (nothing is uploaded or
   tracked), and every piece of lead data is escaped before it goes into the HTML.
+- **Files are attachments, never part of the email's body.** An email with files is `multipart/mixed`: the same
+  plain-text part (or Builder's parts), then each file as an attachment; an email without them stays a single
+  `text/plain` part. Only PDFs and pictures (JPEG, PNG, GIF, WebP) can go, judged by what's in the file rather than
+  its name. Word, PowerPoint, Keynote and Pages files, zips, programs, SVGs, web pages, TIFFs and iPhone HEIC photos
+  are turned away with what to save them as instead, and so are PDFs with scripts, launch actions, files inside them
+  or a password (filters treat all of these as threats). A file goes out under a clean name that ends in what it
+  really is ("deck.exe.pdf" goes as "deck.pdf"). Files are kept in the database, not on the server's disk (a deploy
+  starts that empty): up to 10 MB each, and 100 MB in all. Through the Gmail API, an email over 3 MB goes to Gmail's
+  upload address as the email itself (Gmail takes up to 35 MB that way); like every send, it's never retried blind.
 - **Sent from hello@humanstudios.co through Google's own servers** (SMTP with an app password, or the
   Gmail API), so emails are signed with your domain's DKIM key, sit in your Sent folder, and replies
   arrive in your normal inbox.
@@ -333,8 +353,8 @@ How it sends:
 for 12 weeks), the path from a lead to a call, upcoming, held and cancelled calls (cancel one from here), what
 happened lately, and every lead with where they're up to. **What works** compares replies and booked calls per
 100 leads emailed by sector, kind of email, source, lead type, why-now sign, first line (suggested, written
-by hand or none) and where the address came from (the brand's own website, Hunter then seen on their site, an
-imported list, or typed by hand), for all time or the last 90 days. Each split also counts bounces per 100 (a
+by hand or none), where the address came from (the brand's own website, Hunter then seen on their site, an
+imported list, or typed by hand) and whether an email carried a file, for all time or the last 90 days. Each split also counts bounces per 100 (a
 hard bounce, or two soft ones in a month), so a source that brings bad addresses shows. Groups with fewer than
 20 emailed are greyed, as too few to compare yet. Opens aren't counted: the hidden image that counts opens is
 one of the things that sends cold email to Promotions or spam, so replies and booked calls are the signals.
@@ -377,7 +397,7 @@ Google wants the share of your email that Gmail users report as spam kept under 
 | Opt-outs, "not interested" and complaint replies (last 7 days, after 20+ emails) | half the pause level (2.5%) | 5% (Settings → Sending) |
 
 While careful mode is on, the day's limit is halved, follow-ups wait, and first emails only go to leads that have
-their own personal line (when the first email uses `{{personal_line}}`), without the booking link. It lifts by itself once the signs are more
+their own personal line (when the first email uses `{{personal_line}}`), without files and without the booking link. It lifts by itself once the signs are more
 than a week old. A pause waits for you to press Resume. The Overview, Outreach → History and Settings say which brake
 is on and why.
 
@@ -425,7 +445,8 @@ reputation clean.
   marketing phrases ("free", "act now", "% off"…), exclamation marks in the subject, ALL CAPS (in what you write,
   not your signature's lettering), more than two links, utm tracking, very long emails, images and HTML (Builder
   emails). Links are counted the way spam filters see them, the booking link and the signature's included; two
-  in a first email get a note.
+  in a first email get a note. It also warns about files on a first email, files over 5 MB in all, and an email
+  that mentions an attachment without one.
 - Subjects are kept in plain ASCII punctuation, like a typed email.
 - **Every email names Human Studios** (in the email or its signature), as the Spam Act requires. Sending is
   blocked if it doesn't.
@@ -778,7 +799,8 @@ npm test
   spacing, follow-up timing, reply sorting (bounces, out-of-office, unsubscribe, "not interested"), naming
   Human Studios, the Reply-To domain, the same-wording warning, the SPF/DKIM hold, Spamhaus answers, replies calling
   the email spam, the spam-rate levels and careful mode's half limit, reading Postmaster Tools' numbers and errors, the
-  plain-text MIME, Sydney location checks, email extraction and ranking, lead scoring, tokens and encryption.
+  plain-text MIME (and files as attachments after it), the file checks (types by their contents, risky and
+  password-protected PDFs, clean file names), Gmail's upload body for big emails, Sydney location checks, email extraction and ranking, lead scoring, tokens and encryption.
 - **End-to-end tests** against a fake Google (OAuth, Gmail send, history and inbox) and a local SMTP and IMAP
   server standing in for smtp.gmail.com and imap.gmail.com. They run when `TEST_DATABASE_URL` points at a
   throwaway Postgres database whose name contains `test`:
@@ -802,7 +824,9 @@ sending, the pop-up and dismissing it, and disconnecting); cadences (starting fr
 evenly and recorded on each email, calls waiting for you while emails carry on, threaded follow-ups and a new thread,
 pausing and skipping one person, a reply stopping them and counting for the version they got, steps changed while
 people are mid-way, picking a winner, a removed version keeping its results, "Cancel queued" leaving cadences alone,
-and ending, copying and deleting); and the
+and ending, copying and deleting); files on emails (checked when added, sent as attachments over SMTP and through the
+Gmail API, big emails through Gmail's upload address, careful mode holding first emails with files while a version
+without them goes, a file that's gone stopping its email, and deletes refused while a due email names the file); and the
 Sydney business directory being built from a stand-in for Overture's bucket (only the Sydney part downloaded),
 then a search crawling its places and the next search skipping the ones just checked. Finding people runs against a
 stand-in brand website and a stand-in Hunter: the people and LinkedIn links on the site's own pages, Hunter off and on,

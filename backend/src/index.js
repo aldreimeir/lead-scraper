@@ -14,6 +14,7 @@ import gmailRoutes, { gmailPublic } from './routes/gmail.js';
 import settingsRoutes from './routes/settings.js';
 import outreachRoutes from './routes/outreach.js';
 import cadenceRoutes from './routes/cadences.js';
+import attachmentRoutes from './routes/attachments.js';
 import reputationRoutes from './routes/reputation.js';
 import bookingRoutes, { bookingPublic } from './routes/booking.js';
 import adminRoutes from './routes/admin.js';
@@ -128,6 +129,7 @@ export function createApp() {
   app.use('/api', settingsRoutes);
   app.use('/api', outreachRoutes);
   app.use('/api', cadenceRoutes);
+  app.use('/api', attachmentRoutes);
   app.use('/api', reputationRoutes);
   app.use('/api', bookingRoutes);
   app.use('/api', adminRoutes);

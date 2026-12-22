@@ -1,7 +1,7 @@
 // A/B variants of a cadence email step (step_variants). The sender splits people evenly between the
 // variants switched on, counting from when the newest of them was switched on, so a variant added
 // later isn't sent to everyone until it catches up. In careful mode (reputation.js) only variants
-// with the lead's own personal line go out.
+// with the lead's own personal line, and no files, go out. Each variant carries its own files.
 import { query } from '../db.js';
 
 export const VARIANT_LABELS = ['A', 'B', 'C', 'D'];
@@ -12,7 +12,7 @@ export const usesPersonalLine = (v) => PERSONAL_LINE_RE.test(`${v.subject || ''}
 /** The variants of a step that are switched on, A first. */
 export async function liveVariants(stepId, db = { query }) {
   const { rows } = await db.query(
-    `SELECT id, label, subject, body_text, started_at FROM step_variants
+    `SELECT id, label, subject, body_text, attachment_ids, started_at FROM step_variants
      WHERE step_id = $1 AND active AND removed_at IS NULL ORDER BY label, id`,
     [stepId],
   );
@@ -26,7 +26,9 @@ export async function chooseVariant(step, { careful = false, rand = Math.random 
   let pool = variants;
   if (careful) {
     const personal = variants.filter(usesPersonalLine);
-    if (personal.length) pool = personal;
+    const plain = personal.filter((v) => !v.attachment_ids?.length);
+    if (plain.length) pool = plain;
+    else if (personal.length) pool = personal;
   }
   if (pool.length === 1) return pool[0];
   const since = new Date(Math.max(...pool.map((v) => new Date(v.started_at).getTime())));
@@ -48,5 +50,8 @@ export async function chooseVariant(step, { careful = false, rand = Math.random 
 export function stepWithVariant(step, variant) {
   if (!variant) return step;
   const ownSubject = step.step_order === 1 || step.new_thread;
-  return { ...step, subject: ownSubject ? variant.subject : '', body_text: variant.body_text, body_html: '', builder: null };
+  return {
+    ...step, subject: ownSubject ? variant.subject : '', body_text: variant.body_text, body_html: '', builder: null,
+    attachment_ids: variant.attachment_ids || [],
+  };
 }

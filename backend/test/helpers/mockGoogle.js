@@ -4,7 +4,10 @@
 import http from 'node:http';
 
 function parseRaw(raw) {
-  const text = Buffer.from(raw, 'base64url').toString('utf8');
+  return parseEmail(Buffer.from(raw, 'base64url').toString('utf8'));
+}
+
+function parseEmail(text) {
   const split = text.indexOf('\r\n\r\n');
   const head = text.slice(0, split).replace(/\r\n[ \t]+/g, ' ');
   const headers = head.split('\r\n').map((line) => {
@@ -21,7 +24,7 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
     historyId: 1000,
     expireHistory: false,
     messages: new Map(), // id -> { id, threadId, labelIds, headers, text, historyId }
-    sent: [], // parsed outgoing messages
+    sent: [], // parsed outgoing messages, with `via`: 'json' (messages/send) or 'upload' (the upload address)
     revoked: [],
     tokenCalls: [],
     failNextSend: null, // { status, reason, message }
@@ -189,12 +192,15 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
       return json(res, 404, { error: { code: 404, message: `Unknown calendar path ${cal[1]}` } });
     }
 
-    const m = url.pathname.match(/^\/gmail\/v1\/users\/me\/(.*)$/);
+    // The Gmail API, and its upload address (/upload/gmail/v1/...) for sending an email as the email itself.
+    const m = url.pathname.match(/^\/(upload\/)?gmail\/v1\/users\/me\/(.*)$/);
     if (!m) return json(res, 404, { error: { message: 'not found' } });
     const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
     const email = state.accounts[token];
     if (!email) return json(res, 401, { error: { code: 401, message: 'Invalid Credentials', status: 'UNAUTHENTICATED' } });
-    const path = m[1];
+    const upload = Boolean(m[1]);
+    const path = m[2];
+    if (upload && path !== 'messages/send') return json(res, 404, { error: { code: 404, message: `Unknown upload path ${path}` } });
 
     if (path === 'profile') return json(res, 200, { emailAddress: email, historyId: String(state.historyId), messagesTotal: state.messages.size });
     if (path === 'settings/sendAs') return json(res, 200, { sendAs: [{ sendAsEmail: email, displayName: 'Human Studios', isPrimary: true, isDefault: true }] });
@@ -205,14 +211,39 @@ export async function startMockGoogle({ clientId = 'test-client.apps.googleuserc
         state.failNextSend = null;
         return json(res, f.status, { error: { code: f.status, message: f.message, errors: [{ reason: f.reason }] } });
       }
-      const { raw, threadId } = JSON.parse(body || '{}');
-      const parsed = parseRaw(raw);
+      let parsed;
+      let threadId;
+      if (upload) {
+        // Like Google: uploadType=multipart takes multipart/related, the metadata (JSON) first, then the email.
+        const type = String(req.headers['content-type'] || '');
+        const boundary = /^multipart\/related;\s*boundary=([^;\s]+)$/.exec(type)?.[1];
+        if (url.searchParams.get('uploadType') !== 'multipart' || !boundary) {
+          return json(res, 400, { error: { code: 400, message: 'Bad upload', errors: [{ reason: 'badRequest' }] } });
+        }
+        const parts = body.split(`--${boundary}`).slice(1, -1).map((p) => {
+          const i = p.indexOf('\r\n\r\n');
+          return { head: p.slice(0, i).trim(), body: p.slice(i + 4).replace(/\r\n$/, '') };
+        });
+        if (parts.length !== 2 || !/^Content-Type: application\/json/i.test(parts[0].head) || !/^Content-Type: message\/rfc822$/i.test(parts[1].head)) {
+          return json(res, 400, { error: { code: 400, message: 'Bad upload parts', errors: [{ reason: 'badRequest' }] } });
+        }
+        ({ threadId } = JSON.parse(parts[0].body || '{}'));
+        parsed = parseEmail(parts[1].body);
+      } else {
+        // Like Google: a JSON request has a size limit; bigger emails go to the upload address.
+        if (Buffer.byteLength(body) > 5 * 1024 * 1024) {
+          return json(res, 413, { error: { code: 413, message: 'Request payload size exceeds the limit: 5242880 bytes.', errors: [{ reason: 'uploadTooLarge' }] } });
+        }
+        let raw;
+        ({ raw, threadId } = JSON.parse(body || '{}'));
+        parsed = parseRaw(raw);
+      }
       // Gmail replaces the Message-ID on API sends; the app must read the real one back.
       const headers = parsed.headers.filter((h) => h.name.toLowerCase() !== 'message-id');
       const gmailMessageId = `<CAGmail${state.nextId}x@mail.gmail.com>`;
       headers.push({ name: 'Message-ID', value: gmailMessageId });
       const msg = addMessage({ threadId, labelIds: ['SENT'], headers, text: parsed.body });
-      state.sent.push({ ...parsed, id: msg.id, threadId: msg.threadId, gmailMessageId });
+      state.sent.push({ ...parsed, id: msg.id, threadId: msg.threadId, gmailMessageId, via: upload ? 'upload' : 'json', askedThread: threadId || null });
       if (state.dropNextSend) {
         // Gmail has the email, but the answer never reaches the app.
         state.dropNextSend = false;

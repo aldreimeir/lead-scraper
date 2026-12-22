@@ -11,6 +11,7 @@ import {
 import {
   SRC_ICON, srcCellClass, ModeToggle, MergeTag, panelLabel, ReadingPane, PlainEmailBody, InboxCheck, FILL_BG, fmtWhen,
 } from './parts.jsx';
+import { AttachmentPicker, AttachmentStrip, attachmentIds, formatBytes } from './attachments.jsx';
 
 const TIER_LABEL = { luxury: 'Luxury', premium: 'Premium', mid: 'Mid-market', civic: 'Civic' };
 const blockLabels = { text: 'Text', button: 'Button', image: 'Image', divider: 'Divider', spacer: 'Spacer' };
@@ -30,16 +31,18 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
   const [logo, setLogo] = useState(init.logo || DFLT_OUTREACH.logo);
   const [footer, setFooter] = useState(init.footer || DFLT_OUTREACH.footer);
   const [followUp, setFollowUp] = useState({ ...DFLT_OUTREACH.followUp, ...(init.followUp || {}) });
+  // Files on the first email (the follow-up is a short reply in the same thread, without them).
+  const [attachments, setAttachments] = useState(() => (Array.isArray(init.attachments) ? init.attachments : []));
   const bodyRef = useRef(null);
 
   // Auto-save the draft (debounced 600 ms, and once more when leaving the tab).
-  const draft = { subject, rawMode, rawBody, blocks, style, logo, footer, followUp };
+  const draft = { subject, rawMode, rawBody, blocks, style, logo, footer, followUp, attachments };
   const draftRef = useRef(draft);
   draftRef.current = draft;
   useEffect(() => {
     const t = setTimeout(() => saveOutreachDraft(draftRef.current), 600);
     return () => clearTimeout(t);
-  }, [subject, rawMode, rawBody, blocks, style, logo, footer, followUp]);
+  }, [subject, rawMode, rawBody, blocks, style, logo, footer, followUp, attachments]);
   useEffect(() => () => saveOutreachDraft(draftRef.current), []);
 
   function loadTemplate(tmpl) {
@@ -58,6 +61,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
         setRawMode(true);
         setRawBody(tmpl.body || '');
       }
+      setAttachments(tmpl.attachments || []);
       setEditId(null);
     } catch { /* unreadable template: leave the composer as it is */ }
   }
@@ -69,6 +73,7 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     setLogo(DFLT_OUTREACH.logo);
     setFooter(DFLT_OUTREACH.footer);
     setFollowUp(DFLT_OUTREACH.followUp);
+    setAttachments([]);
     setRawMode(true);
     setEditId(null);
     clearOutreachDraft();
@@ -189,7 +194,8 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     body: rawMode ? rawBody : '',
     builder: rawMode ? null : { rawMode: false, subject, blocks, style, logo, footer },
     follow_up: followUp.enabled ? { enabled: true, delay_days: followUp.delay_days, body: followUp.body } : { enabled: false },
-  }), [subject, rawMode, rawBody, blocks, style, logo, footer, followUp]);
+    attachment_ids: attachmentIds(attachments),
+  }), [subject, rawMode, rawBody, blocks, style, logo, footer, followUp, attachments]);
 
   const step = followUp.enabled ? previewStep : 1;
   useEffect(() => {
@@ -226,7 +232,10 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     if (!selectedIds.size) { setErr('Select at least one lead'); return; }
     if (!subject.trim()) { setErr('Add a subject line'); return; }
     const n = selectedIds.size;
-    if (!window.confirm(`Queue ${n} email${n !== 1 ? 's' : ''} from ${fromEmail}?\n\nThey go out one at a time during sending hours. You can cancel any that haven't gone yet from History.${sameWording ? `\n\n⚠ ${sameWording}` : ''}`)) return;
+    const files = attachments.length
+      ? `\n\nEach first email carries ${attachments.length === 1 ? `“${attachments[0].filename}”` : `${attachments.length} files`} (${formatBytes(attachments.reduce((t, f) => t + f.size, 0))}).`
+      : '';
+    if (!window.confirm(`Queue ${n} email${n !== 1 ? 's' : ''} from ${fromEmail}?\n\nThey go out one at a time during sending hours. You can cancel any that haven't gone yet from History.${files}${sameWording ? `\n\n⚠ ${sameWording}` : ''}`)) return;
     setErr(''); setSending(true); setResult(null);
     try {
       const r = await api('/outreach/send', { method: 'POST', body: { lead_ids: selectedList, ...payload() }, ...SLOW });
@@ -245,7 +254,9 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
     setSavingTmpl(true);
     try {
       const builder_json = rawMode ? null : JSON.stringify({ rawMode: false, subject, blocks, style, logo, footer });
-      const saved = await api('/outreach/templates', { method: 'POST', body: { name: tmplName.trim(), subject, body: rawMode ? rawBody : '', builder_json } });
+      const saved = await api('/outreach/templates', {
+        method: 'POST', body: { name: tmplName.trim(), subject, body: rawMode ? rawBody : '', builder_json, attachment_ids: attachmentIds(attachments) },
+      });
       setTemplates((ts) => [saved, ...ts]);
       setTmplName(''); setShowSave(false);
     } catch (ex) { setErr(ex.message); } finally { setSavingTmpl(false); }
@@ -490,6 +501,9 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
             </>
           )}
 
+          {/* Files on the first email */}
+          <AttachmentPicker files={attachments} onChange={setAttachments} />
+
           {/* Follow-up (off by default) */}
           <div className="glass" style={{ padding: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: followUp.enabled ? 10 : 0 }}>
@@ -545,15 +559,22 @@ export default function OutreachSend({ smtp, meta, templates, setTemplates }) {
             onBodyClick={() => setEditId(null)}
           >
             {showServerText
-              ? <PlainEmailBody text={previewErr ? '' : preview?.text} placeholder={previewErr || 'Your email will appear here…'} />
+              ? (
+                <PlainEmailBody text={previewErr ? '' : preview?.text} placeholder={previewErr || 'Your email will appear here…'}>
+                  <AttachmentStrip files={step === 1 ? preview?.attachments : []} />
+                </PlainEmailBody>
+              )
               : (
-                <LiveEmailPreview
-                  blocks={blocks} style={style} logo={logo} footer={footer}
-                  editId={editId}
-                  onSelectBlock={(id) => setEditId(id)}
-                  onUpdateBlock={(upd) => updBlock(upd.id, upd)}
-                  compliance={compliance}
-                />
+                <>
+                  <LiveEmailPreview
+                    blocks={blocks} style={style} logo={logo} footer={footer}
+                    editId={editId}
+                    onSelectBlock={(id) => setEditId(id)}
+                    onUpdateBlock={(upd) => updBlock(upd.id, upd)}
+                    compliance={compliance}
+                  />
+                  {attachments.length > 0 && <div style={{ background: '#fff', padding: '0 24px 24px' }}><AttachmentStrip files={attachments} /></div>}
+                </>
               )}
           </ReadingPane>
           <InboxCheck lint={previewErr ? null : preview?.lint} issues={previewErr ? [] : preview?.template_issues} loading={previewing} error={previewErr} />

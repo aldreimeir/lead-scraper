@@ -145,7 +145,7 @@ export async function noteCareful(careful, { now = new Date() } = {}) {
     lines: [
       ...(careful.reasons || []).map((r) => r.text),
       '',
-      'Until it lifts, the day’s limit is halved, follow-ups wait, and only first emails with the lead’s own personal line go out. The Reputation page shows why and when it lifts.',
+      'Until it lifts, the day’s limit is halved, follow-ups wait, and only first emails with the lead’s own personal line and no files attached go out. The Reputation page shows why and when it lifts.',
     ],
     path: '/reputation',
   }, { now });

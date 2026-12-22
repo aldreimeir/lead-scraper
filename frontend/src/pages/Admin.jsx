@@ -45,6 +45,7 @@ const SEGMENT_TABS = [
   { key: 'why_now', label: 'Why now' },
   { key: 'first_line', label: 'First line' },
   { key: 'address_from', label: 'Address from' },
+  { key: 'files', label: 'Files' },
 ];
 const SIGN_LABEL = {
   new_location: 'New or moved location', new_owner: 'New owners or management', new_name: 'New name or look', holding_page: 'Holding page',
@@ -57,10 +58,12 @@ const FIRST_LINE_LABEL = { drafted: 'Suggested line, chosen', written: 'Written 
 const ADDRESS_FROM_LABEL = {
   website: 'Their own website', hunter: 'Hunter, then seen on their site', import: 'Imported list', other: 'Typed by hand, or older',
 };
+const FILES_LABEL = { files: 'With a file attached', none: 'No files' };
 const SEGMENT_NOTE = {
   why_now: 'A lead with two signs counts under both.',
   first_line: 'Where each lead’s personal line came from, as it is now. A suggested line counts once you choose it in the lead panel.',
   address_from: 'Where each lead’s main email came from, as it is now. Sending pauses itself at 3% bounces, so a source that bounces often is one to use less.',
+  files: 'Whether any email a lead got carried a file (a PDF or a picture). Files on a first email can land it in spam, so this shows whether they earn their place.',
 };
 
 const share = (part, whole) => (whole ? `${Math.round((part / whole) * 1000) / 10}%` : '–');
@@ -72,6 +75,7 @@ function segmentLabel(options, segment, key) {
   if (segment === 'source') return SOURCE_LABEL[key] || (key ? key.replace(/_/g, ' ') : 'Not known');
   if (segment === 'why_now') return SIGN_LABEL[key] || key.replace(/_/g, ' ');
   if (segment === 'address_from') return ADDRESS_FROM_LABEL[key] || key;
+  if (segment === 'files') return FILES_LABEL[key] || key;
   return FIRST_LINE_LABEL[key] || key;
 }
 

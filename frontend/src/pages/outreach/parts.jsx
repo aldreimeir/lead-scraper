@@ -95,16 +95,20 @@ export function linkifyPlain(text, linkStyle = { color: '#1a0dab', textDecoratio
     : <span key={i}>{p}</span>));
 }
 
-/** A plain-text email exactly as Gmail shows it: dark text on white, links underlined. */
-export function PlainEmailBody({ text, placeholder }) {
+/**
+ * A plain-text email exactly as Gmail shows it: dark text on white, links underlined. children go below the
+ * text, inside the email (its attachments: AttachmentStrip).
+ */
+export function PlainEmailBody({ text, placeholder, children }) {
   // Nothing to show yet: a note in Gmail's darker grey (5.7:1 on the preview's background), so "Loading…" and
   // preview errors read.
   if (!text) {
     return <div style={{ padding: 24, fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 14, color: '#5f6368' }}>{placeholder || 'Your email will appear here…'}</div>;
   }
   return (
-    <div style={{ background: '#fff', minHeight: 420, padding: '22px 24px 28px', fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 14, lineHeight: 1.55, color: '#202124', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-      {linkifyPlain(text)}
+    <div style={{ background: '#fff', minHeight: 420, padding: '22px 24px 28px', fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 14, lineHeight: 1.55, color: '#202124', overflowWrap: 'anywhere' }}>
+      <div style={{ whiteSpace: 'pre-wrap' }}>{linkifyPlain(text)}</div>
+      {children}
     </div>
   );
 }

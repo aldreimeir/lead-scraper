@@ -1,6 +1,7 @@
 // Pre-send content checks. Errors block sending; warnings lower the "inbox readiness" score.
 import { listMergeTags } from '../utils/text.js';
 import { hasLink } from './signature.js';
+import { formatBytes, HEAVY_EMAIL_BYTES } from './attachments.js';
 
 // Phrases that spam filters and Gmail's Promotions classifier associate with marketing mail.
 const SPAM_PHRASES = [
@@ -45,10 +46,12 @@ function countWords(s) {
  * judged with the signature that will be added to it; the signature's own capitals aren't the writer's.
  * booking = the "Book a call" link the email gets (Settings → Sender & signature): a template's links
  * are counted with it and the signature's, as spam filters will see them.
+ * attachments = the files it carries ([{ filename, size, content_type }]).
  * Returns { score, level: 'good'|'ok'|'risky', issues: [{ level, code, message }] }.
  */
 export function lintEmail({
   subject = '', text = '', html = '', format = 'plain', isFollowUp = false, missingTags = [], templateMode = false, identity = null, booking = '',
+  attachments = [],
 }) {
   const issues = [];
   const add = (level, code, message) => issues.push({ level, code, message });
@@ -118,6 +121,22 @@ export function lintEmail({
   const words = countWords(ownText);
   if (words > 220) add('warn', 'long', `${words} words. Short emails (50–150 words) get more replies and land in Primary more often.`);
   else if (words > 0 && words < 25 && !isFollowUp) add('info', 'short', 'Very short. Make sure it says who you are and why you’re writing.');
+
+  // ---- Files: attachments from someone new are how most phishing arrives, so filters look hard at them.
+  const files = Array.isArray(attachments) ? attachments : [];
+  if (files.length) {
+    const total = files.reduce((n, f) => n + (Number(f.size) || 0), 0);
+    if (!isFollowUp) {
+      add('warn', 'attachments', `${files.length === 1 ? 'A file' : `${files.length} files`} on a first email. Attachments from someone new are how most phishing arrives, so Gmail and company filters look hard at them and many hold them back. A link to the work on humanstudios.co usually does better, or offer to send the deck.`);
+    } else {
+      add('info', 'attachments_follow_up', `${files.length === 1 ? 'A file is' : `${files.length} files are`} attached. Fine for someone who asked for it; keep it small.`);
+    }
+    if (total > HEAVY_EMAIL_BYTES) {
+      add('warn', 'heavy_attachments', `The files come to ${formatBytes(total)}. Some company mail servers turn away emails over 10 MB, and big emails are slow on a phone: keep them under ${formatBytes(HEAVY_EMAIL_BYTES)} (export the PDF for screen, or save smaller pictures).`);
+    }
+  } else if (/\b(attached|attachments?|enclosed)\b/i.test(ownText)) {
+    add('warn', 'no_attachment', 'The email mentions an attachment, but no file is attached.');
+  }
 
   // ---- Format
   if (format === 'html') {

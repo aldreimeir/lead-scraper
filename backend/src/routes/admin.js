@@ -114,8 +114,9 @@ r.get('/admin/overview', async (_req, res) => {
 // so many days (0: all time). A lead with two signs counts under both. The first line is where the lead's personal line
 // came from as it is now: 'drafted' (the suggestion, chosen), 'written' or 'none'. The address's origin is that of the
 // lead's main email as it is now: 'hunter' (found by Hunter, then seen on their site), 'website' (read on their own
-// site), 'import' (a CSV) or 'other' (typed by hand, or saved before the app kept track).
-export const SEGMENTS = ['vertical', 'email', 'source', 'lead_type', 'why_now', 'first_line', 'address_from'];
+// site), 'import' (a CSV) or 'other' (typed by hand, or saved before the app kept track). Files is whether any email
+// that went to the lead carried a file ('files') or none did ('none').
+export const SEGMENTS = ['vertical', 'email', 'source', 'lead_type', 'why_now', 'first_line', 'address_from', 'files'];
 const ADDRESS_FROM = `CASE
         WHEN EXISTS (SELECT 1 FROM contacts c WHERE c.lead_id = l.id AND LOWER(c.email) = LOWER(l.email) AND c.email_source = 'hunter') THEN 'hunter'
         WHEN COALESCE(l.email_source_url, '') <> '' THEN 'website'
@@ -124,12 +125,13 @@ const ADDRESS_FROM = `CASE
         ELSE 'other' END`;
 const SEGMENT_SQL = `
   WITH e AS (
-    SELECT lead_id, MIN(created_at) AS first_sent, ARRAY_AGG(DISTINCT LOWER(to_email)) AS addresses
+    SELECT lead_id, MIN(created_at) AS first_sent, ARRAY_AGG(DISTINCT LOWER(to_email)) AS addresses,
+      BOOL_OR(jsonb_typeof(attachments) = 'array' AND jsonb_array_length(attachments) > 0) AS with_files
     FROM messages WHERE ${SENT} AND lead_id IS NOT NULL GROUP BY lead_id
   ), o AS (
     SELECT l.id, COALESCE(l.vertical, '') AS vertical, COALESCE(l.email_role, '') AS email, COALESCE(l.source, '') AS source,
       COALESCE(l.lead_type, '') AS lead_type, COALESCE(NULLIF(l.personal_line_source, ''), 'none') AS first_line,
-      ${ADDRESS_FROM} AS address_from,
+      ${ADDRESS_FROM} AS address_from, CASE WHEN e.with_files THEN 'files' ELSE 'none' END AS files,
       CASE WHEN jsonb_typeof(l.why_now) = 'array' THEN l.why_now ELSE '[]'::jsonb END AS why_now,
       (EXISTS (SELECT 1 FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in' AND m.kind IN ('reply', 'negative'))
         OR EXISTS (SELECT 1 FROM messages m WHERE m.lead_id IS NULL AND m.direction = 'in' AND m.kind IN ('reply', 'negative')
@@ -146,7 +148,7 @@ const SEGMENT_SQL = `
       SELECT DISTINCT x->>'key' AS key FROM jsonb_array_elements(o.why_now) x WHERE COALESCE(x->>'key', '') <> ''
     ) s ON TRUE
   )
-  ${['vertical', 'email', 'source', 'lead_type', 'first_line', 'address_from'].map((d) => `
+  ${['vertical', 'email', 'source', 'lead_type', 'first_line', 'address_from', 'files'].map((d) => `
   SELECT '${d}' AS segment, ${d} AS key, COUNT(*)::int AS emailed, COUNT(*) FILTER (WHERE replied)::int AS replied,
     COUNT(*) FILTER (WHERE booked)::int AS booked, COUNT(*) FILTER (WHERE bounced)::int AS bounced FROM o GROUP BY ${d}`).join('\n  UNION ALL')}
   UNION ALL

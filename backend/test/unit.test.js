@@ -2133,8 +2133,10 @@ describe('cadences: steps, versions and A/B results', async () => {
 
   it('gives each person a version’s own words, with a subject only where the email starts a thread', () => {
     const v = { id: 9, subject: 'Version subject', body_text: 'Version words' };
-    assert.deepEqual(stepWithVariant({ step_order: 1, subject: 'old', body_text: 'old', builder: { x: 1 } }, v),
-      { step_order: 1, subject: 'Version subject', body_text: 'Version words', body_html: '', builder: null });
+    assert.deepEqual(stepWithVariant({ step_order: 1, subject: 'old', body_text: 'old', builder: { x: 1 }, attachment_ids: [4] }, v),
+      { step_order: 1, subject: 'Version subject', body_text: 'Version words', body_html: '', builder: null, attachment_ids: [] });
+    assert.deepEqual(stepWithVariant({ step_order: 1, attachment_ids: [] }, { ...v, attachment_ids: [3, 7] }).attachment_ids, [3, 7],
+      'each version carries its own files');
     assert.equal(stepWithVariant({ step_order: 2 }, v).subject, '');
     assert.equal(stepWithVariant({ step_order: 2, new_thread: true }, v).subject, 'Version subject');
     assert.equal(stepWithVariant({ step_order: 1, subject: 's' }, null).subject, 's', 'a step without versions sends as written');
@@ -3038,6 +3040,7 @@ describe('the dashboard', async () => {
       /['`]\/cadences\/test['`]/, /['`]\/outreach\/smtp\/test['`]/, /['`]\/outreach\/smtp['`], \{ method: 'POST'/,
       /['`]\/reputation\/postmaster\/sync['`]/, /['`]\/booking\/calendar\/check['`]/, /['`]\/bookings\/sync['`]/,
       /['`]\/leads\/import['`]/, /['`]\/leads\/bulk-(delete|tag)['`]/, /`\/leads\/\$\{lead\.id\}\/send`/,
+      /['`]\/attachments['`], \{ method: 'POST'/,
     ];
     const seen = new Set();
     const short = [];
@@ -3455,5 +3458,152 @@ describe('agencies and distributors: partners that name luxury clients', async (
     const asDistributor = await evaluateCrawl(wine, importer, { job: job({ verticals: ['wine'], lead_types: ['distributor'] }), checkMx: false });
     assert.equal(asDistributor.lead_type, 'distributor');
     assert.deepEqual(asDistributor.vendors, ['Krug', 'Bollinger']);
+  });
+});
+
+describe('files on outreach emails: PDFs and pictures, judged by what’s in them', async () => {
+  const files = await import('../src/email/attachments.js');
+  const { uploadBody, JSON_SEND_MAX } = await import('../src/email/gmail.js');
+  const zlib = await import('node:zlib');
+  const pdf = (objects = '') => Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n${objects}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`, 'latin1');
+  const refusedWith = (buf) => {
+    try { files.checkFile(buf); } catch (e) { return { status: e.status, message: e.message }; }
+    return null;
+  };
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24)]);
+  const zip = (names) => Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(26), Buffer.from(names, 'latin1')]);
+
+  it('takes PDFs, JPEGs, PNGs, GIFs and WebPs by their first bytes, whatever they’re called', () => {
+    assert.equal(files.checkFile(pdf()).type, 'application/pdf');
+    assert.equal(files.checkFile(JPEG).type, 'image/jpeg');
+    assert.equal(files.checkFile(PNG).type, 'image/png');
+    assert.equal(files.checkFile(Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1')).type, 'image/gif');
+    assert.equal(files.checkFile(Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 ', 'latin1')).type, 'image/webp');
+    // A PDF reader finds "%PDF-" within the first kilobyte; a web page that mentions it is still a web page.
+    assert.equal(files.checkFile(Buffer.concat([Buffer.from('\r\n\r\n'), pdf()])).type, 'application/pdf');
+    assert.match(refusedWith(Buffer.from('<!doctype html><html><body>%PDF-1.4 </body></html>')).message, /phishing trick/);
+  });
+
+  it('turns other files away with what to attach instead', () => {
+    const cases = [
+      [Buffer.from('\0\0\0\x18ftypheic\0\0\0\0', 'latin1'), /HEIC.*JPEG/],
+      [Buffer.from('\0\0\0\x18ftypisom\0\0\0\0', 'latin1'), /Videos.*link/],
+      [zip('[Content_Types].xml word/document.xml'), /Word, PowerPoint and Excel.*PDF/],
+      [zip('Index/Document.iwa'), /Keynote, Pages and Numbers.*PDF/],
+      [zip('photos/1.jpg'), /Zipped files/],
+      [Buffer.from('MZ\x90\0\x03\0\0\0', 'latin1'), /Programs and scripts/],
+      [Buffer.from('#!/bin/sh\necho hi\n'), /Programs and scripts/],
+      [Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>'), /SVG.*PNG/],
+      [Buffer.from('<html><script>alert(1)</script></html>'), /Web pages/],
+      [Buffer.from('8BPS\0\x01', 'latin1'), /Photoshop/],
+      [Buffer.from('II*\0\x08\0\0\0', 'latin1'), /TIFF/],
+      [Buffer.from('Just some words in a text file.'), /can’t be attached\. Attach a PDF, or a JPEG, PNG, GIF or WebP/],
+    ];
+    for (const [buf, why] of cases) {
+      const r = refusedWith(buf);
+      assert.equal(r?.status, 415, `refused: ${buf.subarray(0, 12).toString('latin1')}`);
+      assert.match(r.message, why);
+    }
+    assert.equal(refusedWith(Buffer.alloc(0)).status, 400);
+    const big = refusedWith(Buffer.concat([pdf(), Buffer.alloc(files.MAX_FILE_BYTES)]));
+    assert.equal(big.status, 413);
+    assert.match(big.message, /10 MB.*export the PDF for screen/);
+  });
+
+  it('turns away a PDF with scripts, a launch action, files inside it or a password, even hidden in a compressed object stream', () => {
+    assert.deepEqual(files.pdfRisks(pdf('2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj')), []);
+    // Names a reader takes as the same: "/J#61vaScript" is "/JavaScript".
+    assert.deepEqual(files.pdfRisks(pdf('3 0 obj\n<< /S /J#61vaScript /JS (app.alert(1)) >>\nendobj')).sort(), ['JS', 'JavaScript']);
+    assert.match(refusedWith(pdf('3 0 obj\n<< /S /Launch /F (calc.exe) >>\nendobj')).message, /an action that opens a program/);
+    assert.match(refusedWith(pdf('4 0 obj\n<< /EmbeddedFiles 5 0 R >>\nendobj')).message, /other files inside it/);
+    assert.match(refusedWith(pdf('trailer << /Encrypt 9 0 R >>')).message, /password-protected/);
+    const hidden = zlib.deflateSync(Buffer.from('5 0 << /S /JavaScript /JS (this.print()) >>', 'latin1'));
+    const objStm = Buffer.concat([
+      Buffer.from(`%PDF-1.7\n6 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${hidden.length} >>\nstream\n`, 'latin1'),
+      hidden, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    assert.ok(files.pdfRisks(objStm).includes('JavaScript'), 'a script packed into an object stream is found');
+    assert.match(refusedWith(objStm).message, /scripts/);
+    // Words that merely contain a risky name are fine.
+    assert.deepEqual(files.pdfRisks(pdf('7 0 obj\n<< /Title (JavaScript for designers) /Producer (JSON tools) >>\nendobj')), []);
+  });
+
+  it('sends a file under a clean name that ends in what it really is', () => {
+    assert.equal(files.cleanFilename('C:\\Users\\me\\Desktop\\Studio deck.pdf', 'application/pdf'), 'Studio deck.pdf');
+    assert.equal(files.cleanFilename('invoice\u202efdp.exe', 'application/pdf'), 'invoicefdp.pdf');
+    assert.equal(files.cleanFilename('deck.exe.pdf', 'application/pdf'), 'deck.pdf');
+    assert.equal(files.cleanFilename('logo.ai', 'application/pdf'), 'logo.pdf');
+    assert.equal(files.cleanFilename('shot.png', 'image/jpeg'), 'shot.jpg');
+    assert.equal(files.cleanFilename('photo.JPEG', 'image/jpeg'), 'photo.jpeg');
+    assert.equal(files.cleanFilename('Deck v1.2', 'application/pdf'), 'Deck v1.2.pdf');
+    assert.equal(files.cleanFilename('.pdf', 'application/pdf'), 'Attachment.pdf');
+    assert.equal(files.cleanFilename('Lookbook "SS27": final?.pdf', 'application/pdf'), 'Lookbook SS27 final.pdf');
+    assert.equal(files.cleanFilename('Café Sydney – Menü.pdf', 'application/pdf'), 'Café Sydney – Menü.pdf');
+    assert.equal([...files.cleanFilename(`${'x'.repeat(300)}.pdf`, 'application/pdf')].length, 104);
+  });
+
+  it('reads an email’s files as up to 5 ids, and checks they’re there and fit in one email', () => {
+    assert.deepEqual(files.readAttachmentIds(undefined), { ids: [] });
+    assert.deepEqual(files.readAttachmentIds([3, '7', 3]), { ids: [3, 7] });
+    assert.match(files.readAttachmentIds(['x']).error, /isn’t in the library/);
+    assert.match(files.readAttachmentIds([1, 2, 3, 4, 5, 6]).error, /up to 5 files/);
+    const byId = new Map([[1, { id: 1, size: 6 * 1024 * 1024 }], [2, { id: 2, size: 5 * 1024 * 1024 }]]);
+    assert.deepEqual(files.checkEmailFiles([2], byId).map((f) => f.id), [2]);
+    assert.throws(() => files.checkEmailFiles([1, 9], byId, 'Step 2'), (e) => e.status === 400 && /^Step 2: a file attached here has been deleted/.test(e.message));
+    assert.throws(() => files.checkEmailFiles([1, 2], byId), (e) => e.status === 400 && /11 MB.*up to 10 MB/.test(e.message));
+    assert.deepEqual(files.sentSnapshot([{ id: 4, filename: 'Deck.pdf', size: '1200', content_type: 'application/pdf', content: Buffer.alloc(1) }]),
+      [{ id: 4, name: 'Deck.pdf', size: 1200, type: 'application/pdf' }]);
+  });
+
+  it('keeps an email without files a single text/plain part, and puts files after the words as attachments', async () => {
+    const base = { from: { name: 'Human Studios', address: 'hello@humanstudios.co' }, to: 'press@brand.com', subject: 'The deck', text: 'Hi there,\n\nThe deck, as promised.\n\nBest,' };
+    const plain = (await buildMime({ ...base, attachments: [] })).toString();
+    assert.doesNotMatch(plain, /multipart/i);
+    const raw = (await buildMime({
+      ...base,
+      attachments: [
+        { filename: 'Human Studios – Deck.pdf', content_type: 'application/pdf', content: pdf() },
+        { filename: 'Work.png', content_type: 'image/png', content: PNG },
+      ],
+    })).toString();
+    const head = raw.split('\r\n\r\n')[0].replace(/\r\n[ \t]+/g, ' ');
+    assert.match(head, /^Content-Type: multipart\/mixed; boundary=/m);
+    assert.doesNotMatch(raw, /text\/html|Content-ID|inline/i);
+    const parts = raw.split(/\r\n--[^\r\n]+\r\n/).slice(1).map((p) => p.replace(/\r\n[ \t]+/g, ' '));
+    assert.match(parts[0], /^Content-Type: text\/plain; charset=utf-8/m);
+    assert.match(parts[0], /The deck, as promised\./);
+    assert.match(parts[1], /^Content-Type: application\/pdf; name=/m);
+    assert.match(parts[1], /^Content-Disposition: attachment; filename\*0\*=utf-8''Human%20Studios%20%E2%80%93%20Deck\.pdf/m);
+    assert.match(parts[1], /^Content-Transfer-Encoding: base64$/m);
+    assert.equal(Buffer.from(parts[1].split('\r\n\r\n')[1].replace(/\s+/g, ''), 'base64').toString('latin1').slice(0, 8), '%PDF-1.7');
+    assert.match(parts[2], /^Content-Type: image\/png; name=Work\.png$/m);
+    assert.match(parts[2], /^Content-Disposition: attachment; filename=Work\.png$/m);
+  });
+
+  it('warns about files on a first email, heavy files and an email that mentions a file it doesn’t carry', () => {
+    const text = 'Hi Ana,\n\nI run Human Studios, a branding studio in Sydney. We made the identity for a winery in the Hunter. Worth a chat?\n\nBest,\nHuman Studios';
+    const deck = [{ filename: 'Deck.pdf', size: 900 * 1024, content_type: 'application/pdf' }];
+    const codes = (r) => r.issues.map((i) => `${i.level}:${i.code}`);
+    assert.ok(codes(lintEmail({ subject: 'A thought', text, attachments: deck })).includes('warn:attachments'));
+    assert.ok(codes(lintEmail({ subject: 'A thought', text, isFollowUp: true, attachments: deck })).includes('info:attachments_follow_up'));
+    const heavy = lintEmail({ subject: 'A thought', text, isFollowUp: true, attachments: [{ ...deck[0], size: 6 * 1024 * 1024 }] });
+    assert.ok(codes(heavy).includes('warn:heavy_attachments'));
+    assert.ok(codes(lintEmail({ subject: 'A thought', text: text.replace('Worth a chat?', 'I’ve attached our deck.') })).includes('warn:no_attachment'));
+    assert.ok(!codes(lintEmail({ subject: 'A thought', text })).some((c) => /attach/.test(c)), 'no file, no mention: nothing to say');
+  });
+
+  it('sends a big email to Gmail’s upload address as the email itself, after its thread', () => {
+    const email = Buffer.from('From: hello@humanstudios.co\r\nSubject: Deck\r\n\r\nHi\r\n');
+    const { contentType, body } = uploadBody(email, { threadId: 'thread-9' });
+    const boundary = /^multipart\/related; boundary=(hs_upload_[\w-]+)$/.exec(contentType)?.[1];
+    assert.ok(boundary);
+    const text = body.toString('latin1');
+    assert.ok(text.startsWith(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{"threadId":"thread-9"}\r\n--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`));
+    assert.ok(text.endsWith(`\r\n--${boundary}--\r\n`));
+    assert.ok(body.includes(email), 'the email goes as it is, byte for byte');
+    assert.ok(uploadBody(email).body.toString().includes('\r\n\r\n{}\r\n'), 'a new email has no thread');
+    // Gmail's JSON send takes up to 5 MB, and base64 grows the email by a third.
+    assert.ok(JSON_SEND_MAX * (4 / 3) < 5 * 1024 * 1024);
   });
 });

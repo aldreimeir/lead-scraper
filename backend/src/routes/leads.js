@@ -30,6 +30,7 @@ import { draftFirstLine } from '../email/first-line.js';
 import { queueEnrichment, enrichmentFor, enrichmentCounts } from '../enrich/runner.js';
 import { hunterEnabled, hunterConfigured } from '../enrich/hunter.js';
 import { watchFor } from '../watch/runner.js';
+import { readAttachmentIds, filesFor } from '../email/attachments.js';
 
 const r = Router();
 r.param('id', idParam);
@@ -238,7 +239,7 @@ r.get('/leads/:id', async (req, res) => {
   const lead = await one('SELECT * FROM leads WHERE id = $1', [req.params.id]);
   if (!lead) return res.status(404).json({ message: 'Not found' });
   const [{ rows: messages }, { rows: campaigns }, people, enrichment, settings, watch] = await Promise.all([
-    query(`SELECT id, direction, kind, subject, snippet, to_email, from_email, step_order, campaign_id, created_at
+    query(`SELECT id, direction, kind, subject, snippet, to_email, from_email, step_order, campaign_id, attachments, created_at
            FROM messages WHERE lead_id = $1 ORDER BY created_at DESC LIMIT 100`, [lead.id]),
     query(`SELECT cl.id, cl.status, cl.next_step, cl.next_send_at, cl.error, cl.paused_at, c.id AS campaign_id, c.name, c.status AS campaign_status, c.origin
            FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id WHERE cl.lead_id = $1 ORDER BY cl.added_at DESC`, [lead.id]),
@@ -386,10 +387,13 @@ r.post('/leads/:id/send', async (req, res) => {
   const subject = String(req.body?.subject || '').trim();
   const body = String(req.body?.body_text || '').trim();
   if (!subject || !body) return res.status(400).json({ message: 'Add a subject and a message.' });
-  const step = { step_order: 1, subject, body_text: body };
+  const picked = readAttachmentIds(req.body?.attachment_ids);
+  if (picked.error) return res.status(400).json({ message: picked.error });
+  const files = await filesFor(picked.ids);
+  const step = { step_order: 1, subject, body_text: body, attachment_ids: picked.ids };
   const campaign = { format: 'plain' };
   // Check the words now, so an email that has to wait can't fail later for something fixable here.
-  const { errors } = renderAndCheck({ step, lead, campaign, settings, mailbox, to: lead.email });
+  const { errors } = renderAndCheck({ step, lead, campaign, settings, mailbox, to: lead.email, attachments: files });
   if (errors.length) return res.status(400).json({ message: errors.map((e) => e.message).join(' ') });
 
   const tz = settings.sending.timezone;
@@ -411,14 +415,17 @@ r.post('/leads/:id/send', async (req, res) => {
       const sent = await composeAndSend({
         step, lead, campaign, settings, mailbox, to: lead.email, kind: 'direct',
         // Noted before Gmail has it: if Gmail's answer gets lost, the queue looks in Sent before sending again.
-        beforeDeliver: ({ messageId, subject: sentSubject, text }) => {
-          attempt = { started_at: new Date().toISOString(), message_id: messageId, subject: sentSubject, text: text.slice(0, 20000), variant_id: null };
+        beforeDeliver: ({ messageId, subject: sentSubject, text, attachments }) => {
+          attempt = {
+            started_at: new Date().toISOString(), message_id: messageId, subject: sentSubject, text: text.slice(0, 20000), variant_id: null, attachments,
+          };
         },
       });
       await query(
-        `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
-         VALUES ($1, 'out', 'direct', $2, $3, $4, $5, $6, $7, $8)`,
-        [lead.id, lead.email, mailbox.email, sent.rendered.subject, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+        `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id, attachments)
+         VALUES ($1, 'out', 'direct', $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [lead.id, lead.email, mailbox.email, sent.rendered.subject, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId,
+          sent.attachments.length ? JSON.stringify(sent.attachments) : null],
       );
       await query(`UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, last_contacted_at = NOW() WHERE id = $1`, [lead.id]);
       await spaceNextSend(settings);
@@ -457,14 +464,15 @@ function whenLabel(date, tz) {
  */
 function queueOneOff(lead, step, { sendAttempt = null, notBefore = null } = {}) {
   return tx(async (db) => {
+    await filesFor(step.attachment_ids, db, { lock: true }); // held, so none can be deleted while it's queued
     const c = (await db.query(
       `INSERT INTO campaigns (name, format, status, origin, stop_on_reply, quote_previous, started_at)
        VALUES ($1, 'plain', 'active', 'direct', TRUE, FALSE, NOW()) RETURNING id`,
       [`Email to ${lead.company || lead.email}`.slice(0, 120)],
     )).rows[0];
     await db.query(
-      'INSERT INTO campaign_steps (campaign_id, step_order, delay_days, subject, body_text) VALUES ($1, 1, 0, $2, $3)',
-      [c.id, step.subject, step.body_text],
+      'INSERT INTO campaign_steps (campaign_id, step_order, delay_days, subject, body_text, attachment_ids) VALUES ($1, 1, 0, $2, $3, $4)',
+      [c.id, step.subject, step.body_text, step.attachment_ids || []],
     );
     return (await db.query(
       `INSERT INTO campaign_leads (campaign_id, lead_id, email, send_attempt, next_send_at)

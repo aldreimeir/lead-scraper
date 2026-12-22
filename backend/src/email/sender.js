@@ -24,6 +24,7 @@ import { unsubscribeUrl, loadLinkKey } from './unsubscribe.js';
 import { isSuppressed, addSuppression } from './suppress.js';
 import { domainAcceptsMail } from './verify.js';
 import { chooseVariant, stepWithVariant } from './variants.js';
+import { loadAttachmentFiles, sentSnapshot } from './attachments.js';
 
 export const LOCK_KEY = 72_401; // pg advisory lock: only one sender loop even if two app instances run
 const OUT_KINDS = "('campaign', 'direct')";
@@ -76,16 +77,16 @@ export async function sendStats(settings, now = new Date()) {
   };
 }
 
-// In careful mode only first emails that carry the lead's own personal line go out (in the step, or
-// in one of its A/B variants that's switched on).
+// In careful mode only first emails that carry the lead's own personal line, and no files, go out (the
+// step, or one of its A/B variants that's switched on).
 const PERSONAL_FIRST_EMAIL = `cl.next_step = 1 AND COALESCE(TRIM(l.personal_line), '') <> ''
   AND EXISTS (SELECT 1 FROM campaign_steps s WHERE s.campaign_id = cl.campaign_id AND s.step_order = 1
-    AND (STRPOS(LOWER(s.subject || ' ' || s.body_text || ' ' || s.body_html), 'personal_line') > 0
+    AND ((STRPOS(LOWER(s.subject || ' ' || s.body_text || ' ' || s.body_html), 'personal_line') > 0 AND CARDINALITY(s.attachment_ids) = 0)
       OR EXISTS (SELECT 1 FROM step_variants v WHERE v.step_id = s.id AND v.active AND v.removed_at IS NULL
-        AND STRPOS(LOWER(v.subject || ' ' || v.body_text), 'personal_line') > 0)))`;
+        AND STRPOS(LOWER(v.subject || ' ' || v.body_text), 'personal_line') > 0 AND CARDINALITY(v.attachment_ids) = 0)))`;
 
-// What careful mode lets through: personal first emails, and one-off emails written by hand for a single
-// lead (a lead's "Send now" that had to wait: campaigns with origin 'direct').
+// What careful mode lets through: personal first emails without files, and one-off emails written by hand
+// for a single lead (a lead's "Send now" that had to wait: campaigns with origin 'direct').
 const CAREFUL_OK = `(c.origin = 'direct' OR (${PERSONAL_FIRST_EMAIL}))`;
 
 // The sender's to send: not paused by hand, and not waiting on a cadence task done by hand (a call,
@@ -244,8 +245,11 @@ export function senderIdentity(settings, mailbox) {
   };
 }
 
-/** Renders one email for a lead and runs the content checks (lint.js) on it as it would go out. */
-export function renderAndCheck({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, careful = false }) {
+/**
+ * Renders one email for a lead and runs the content checks (lint.js) on it as it would go out, with the
+ * files it carries (attachments.js: { filename, size, content_type }).
+ */
+export function renderAndCheck({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, careful = false, attachments = [] }) {
   const sender = senderIdentity(settings, mailbox);
   const unsub = (settings.compliance.list_unsubscribe_header || campaign.format === 'html' || step.builder)
     ? unsubscribeUrl(config.unsubscribeBaseUrl, to, campaignLeadId) : null;
@@ -259,20 +263,23 @@ export function renderAndCheck({ step, lead, campaign, settings, mailbox, to, pr
     missingTags: rendered.missing,
     identity: { domain: config.sender.domain, signature: settings.sender.signature },
     booking: rendered.booking?.url,
+    attachments,
   });
   return { sender, unsub, rendered, lint, errors: lint.issues.filter((i) => i.level === 'error') };
 }
 
 /**
- * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered }.
- * Used by the campaign loop, one-off sends and test sends.
+ * Renders + sends one email from hello@ and returns { gmailId, threadId, rfcId, rendered, attachments }, with
+ * the files the step names (step.attachment_ids) attached. Used by the campaign loop, one-off sends and test sends.
  */
 export async function composeAndSend({ step, lead, campaign, settings, mailbox, to, previous, campaignLeadId, kind = 'campaign', threadId, inReplyTo, references, subjectPrefix = '', careful = false, messageId: plannedId, beforeDeliver }) {
   const box = mailbox || await getMailbox();
   await loadLinkKey().catch(() => null); // unsubscribe links are signed with their own key once it's loaded
+  // The files go with it, or it doesn't go (a file deleted from the library stops it: contentError).
+  const files = await loadAttachmentFiles(step.attachment_ids || []);
   const {
     sender, unsub, rendered, lint, errors,
-  } = renderAndCheck({ step, lead, campaign, settings, mailbox: box, to, previous, campaignLeadId, careful });
+  } = renderAndCheck({ step, lead, campaign, settings, mailbox: box, to, previous, campaignLeadId, careful, attachments: files });
   if (errors.length && kind !== 'test') {
     const err = new Error(errors.map((e) => e.message).join(' '));
     err.contentError = true;
@@ -292,12 +299,14 @@ export async function composeAndSend({ step, lead, campaign, settings, mailbox, 
     references,
     messageId,
     listUnsubscribe: settings.compliance.list_unsubscribe_header ? { url: unsub, mailto: sender.email } : null,
+    attachments: files,
   });
-  if (beforeDeliver) await beforeDeliver({ messageId, subject, text: rendered.text });
+  const attachments = sentSnapshot(files);
+  if (beforeDeliver) await beforeDeliver({ messageId, subject, text: rendered.text, attachments });
   const sent = await deliver(raw, { threadId, from: sender.email, to, mailbox: box });
   const rfcId = sent.messageId || messageId;
   // Gmail API sends report Gmail's thread; SMTP sends are threaded by Message-ID, so that's the key.
-  return { gmailId: sent.id, threadId: sent.threadId || null, threadKey: sent.threadId || rfcId, rfcId, rendered, lint };
+  return { gmailId: sent.id, threadId: sent.threadId || null, threadKey: sent.threadId || rfcId, rfcId, rendered, lint, attachments };
 }
 
 /** True when the error shows the email didn't go: Gmail or the mail server answered and refused it. */
@@ -429,7 +438,7 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
       const rfcId = copy.messageId || attempt.message_id;
       const found = {
         gmailId: copy.id || null, threadId: copy.threadId || null, threadKey: copy.threadId || rfcId, rfcId,
-        rendered: { subject: attempt.subject, text: attempt.text || '' },
+        rendered: { subject: attempt.subject, text: attempt.text || '' }, attachments: attempt.attachments || [],
       };
       await recordSent(item, step, lead, mailbox, found, { variantId: attempt.variant_id || null, newThread, settings });
       console.log(`[sender] step ${step.step_order} of “${item.campaign_name}” (lead ${lead.id}) had already gone: found in Sent, recorded without sending again`);
@@ -453,8 +462,10 @@ async function processItem(item, settings, mailbox, { careful = false } = {}) {
       // Note what's about to go before handing it to Gmail, and hold this lead for 30 minutes: if the
       // answer never comes (or the server stops mid-send), the next try finds it in Sent instead of
       // sending it twice.
-      beforeDeliver: async ({ messageId, subject, text }) => {
-        item.send_attempt = { started_at: new Date().toISOString(), message_id: messageId, subject, text: text.slice(0, 20000), variant_id: variant?.id || null };
+      beforeDeliver: async ({ messageId, subject, text, attachments }) => {
+        item.send_attempt = {
+          started_at: new Date().toISOString(), message_id: messageId, subject, text: text.slice(0, 20000), variant_id: variant?.id || null, attachments,
+        };
         await setItem(item.id, { next_send_at: new Date(Date.now() + 30 * 60000), send_attempt: JSON.stringify(item.send_attempt) });
       },
     });
@@ -475,10 +486,11 @@ async function recordSent(item, step, lead, mailbox, sent, { variantId = null, n
   await tx(async (db) => {
     await db.query(
       `INSERT INTO messages (campaign_id, campaign_lead_id, lead_id, step_order, direction, kind, to_email, from_email, subject,
-         snippet, gmail_message_id, gmail_thread_id, rfc_message_id, variant_id, body_text, step_id)
-       VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+         snippet, gmail_message_id, gmail_thread_id, rfc_message_id, variant_id, body_text, step_id, attachments)
+       VALUES ($1, $2, $3, $4, 'out', 'campaign', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
       [item.campaign_id, item.id, lead.id, step.step_order, item.email, mailbox.email, sent.rendered.subject,
-        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId, variantId, sent.rendered.text.slice(0, 20000), step.id],
+        sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId, variantId, sent.rendered.text.slice(0, 20000), step.id,
+        sent.attachments?.length ? JSON.stringify(sent.attachments) : null],
     );
     const next = (await db.query(
       'SELECT step_order, delay_days FROM campaign_steps WHERE campaign_id = $1 AND step_order > $2 ORDER BY step_order LIMIT 1',

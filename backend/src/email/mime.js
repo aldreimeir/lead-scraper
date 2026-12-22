@@ -1,5 +1,7 @@
 // Builds RFC 5322 messages. Plain text = one text/plain part, exactly what a person typing in
-// Gmail produces: no HTML, no images, no tracking pixel, no X-Mailer.
+// Gmail produces: no HTML, no images, no tracking pixel, no X-Mailer. Files chosen for an email
+// (attachments.js) make it multipart/mixed: the text first, then each file as an attachment (never
+// shown inside the text, which would make it an HTML email).
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { randomId } from '../crypto.js';
 
@@ -9,7 +11,7 @@ export function makeMessageId(domain) {
 
 /**
  * opts: { from: {name, address}, to, subject, text, html?, replyTo?, inReplyTo?, references?,
- *         messageId?, listUnsubscribe?: { url?, mailto? } }
+ *         messageId?, listUnsubscribe?: { url?, mailto? }, attachments?: [{ filename, content_type, content }] }
  * Returns a Buffer.
  */
 export async function buildMime(opts) {
@@ -33,6 +35,11 @@ export async function buildMime(opts) {
     ...(opts.references ? { references: opts.references } : {}),
     messageId: opts.messageId || makeMessageId(String(opts.from?.address || 'localhost').split('@')[1]),
     headers,
+    ...(opts.attachments?.length ? {
+      attachments: opts.attachments.map((f) => ({
+        filename: f.filename, content: f.content, contentType: f.content_type, contentDisposition: 'attachment',
+      })),
+    } : {}),
     textEncoding: 'quoted-printable',
     disableFileAccess: true,
     disableUrlAccess: true,

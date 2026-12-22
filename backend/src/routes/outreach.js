@@ -27,6 +27,7 @@ import { effectiveDailyCap, estimateFinish } from '../email/policy.js';
 import { TEMPLATES } from '../email/templates.js';
 import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
 import { LEAD_COLS, RECENT_DAYS, blockReason, parseIds } from '../email/recipients.js';
+import { readAttachmentIds, filesFor, fileDetails } from '../email/attachments.js';
 import { KIND_LABEL } from './cadences.js';
 
 const r = Router();
@@ -174,21 +175,32 @@ r.get('/outreach/meta', async (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Templates (RawLeads shape: { id, name, subject, body, builder_json })
+// Templates (RawLeads shape: { id, name, subject, body, builder_json }, plus the files attached:
+// attachment_ids and their details in attachments)
 // ---------------------------------------------------------------------------
-const templateOut = (t) => ({ ...t, builder_json: t.builder_json ? JSON.stringify(t.builder_json) : null });
+async function templatesOut(rows) {
+  const files = await fileDetails(rows.map((t) => t.attachment_ids || []));
+  return rows.map((t) => ({
+    ...t,
+    builder_json: t.builder_json ? JSON.stringify(t.builder_json) : null,
+    attachment_ids: (t.attachment_ids || []).filter((id) => files.has(id)),
+    attachments: (t.attachment_ids || []).map((id) => files.get(id)).filter(Boolean),
+  }));
+}
 
 function readTemplate(b = {}) {
   const name = String(b.name || '').trim().slice(0, 120);
   const subject = String(b.subject || '').trim().slice(0, 200);
   if (!name || !subject) return { error: 'Give the template a name and a subject.' };
+  const files = readAttachmentIds(b.attachment_ids);
+  if (files.error) return { error: files.error };
   let builder = null;
   if (b.builder_json) {
     builder = cleanBuilder(b.builder_json);
     const raw = typeof b.builder_json === 'string' ? (() => { try { return JSON.parse(b.builder_json); } catch { return null; } })() : b.builder_json;
     if (!builder && !raw?.rawMode) return { error: 'The design couldn’t be read. Try again.' };
   }
-  return { values: { name, subject, body: String(b.body || '').slice(0, 20000), builder } };
+  return { values: { name, subject, body: String(b.body || '').slice(0, 20000), builder, attachment_ids: files.ids } };
 }
 
 // The plain-text starters written for Human Studios' leads (their first emails), each added once: all of them on
@@ -221,28 +233,36 @@ async function seedTemplates() {
 r.get('/outreach/templates', async (_req, res) => {
   await seedTemplates();
   const { rows } = await query('SELECT * FROM outreach_templates ORDER BY updated_at DESC, id DESC');
-  res.json(rows.map(templateOut));
+  res.json(await templatesOut(rows));
 });
 
 r.post('/outreach/templates', async (req, res) => {
   const { values, error } = readTemplate(req.body);
   if (error) return res.status(400).json({ message: error });
-  const row = await one(
-    'INSERT INTO outreach_templates (name, subject, body, builder_json) VALUES ($1, $2, $3, $4) RETURNING *',
-    [values.name, values.subject, values.body, values.builder ? JSON.stringify(values.builder) : null],
-  );
-  res.status(201).json(templateOut(row));
+  // The files are held while the template is saved, so one can't be deleted from the library half-way.
+  const row = await tx(async (db) => {
+    await filesFor(values.attachment_ids, db, { lock: true });
+    return (await db.query(
+      'INSERT INTO outreach_templates (name, subject, body, builder_json, attachment_ids) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+      [values.name, values.subject, values.body, values.builder ? JSON.stringify(values.builder) : null, values.attachment_ids],
+    )).rows[0];
+  });
+  res.status(201).json((await templatesOut([row]))[0]);
 });
 
 r.put('/outreach/templates/:id', async (req, res) => {
   const { values, error } = readTemplate(req.body);
   if (error) return res.status(400).json({ message: error });
-  const row = await one(
-    'UPDATE outreach_templates SET name = $2, subject = $3, body = $4, builder_json = $5, updated_at = NOW() WHERE id = $1 RETURNING *',
-    [req.params.id, values.name, values.subject, values.body, values.builder ? JSON.stringify(values.builder) : null],
-  );
+  const row = await tx(async (db) => {
+    await filesFor(values.attachment_ids, db, { lock: true });
+    return (await db.query(
+      `UPDATE outreach_templates SET name = $2, subject = $3, body = $4, builder_json = $5, attachment_ids = $6, updated_at = NOW()
+       WHERE id = $1 RETURNING *`,
+      [req.params.id, values.name, values.subject, values.body, values.builder ? JSON.stringify(values.builder) : null, values.attachment_ids],
+    )).rows[0];
+  });
   if (!row) return res.status(404).json({ message: 'Not found' });
-  res.json(templateOut(row));
+  res.json((await templatesOut([row]))[0]);
 });
 
 r.delete('/outreach/templates/:id', async (req, res) => {
@@ -312,6 +332,9 @@ r.get('/outreach/recipients', async (req, res) => {
 // ---------------------------------------------------------------------------
 function readEmail(b = {}) {
   const builderInput = b.builder ?? b.builder_json ?? null;
+  // Files go with the first email; the follow-up is a short plain reply in the same thread.
+  const files = readAttachmentIds(b.attachment_ids);
+  if (files.error) return { error: files.error };
   const rawMode = b.mode ? b.mode !== 'builder' : (b.rawMode !== undefined ? Boolean(b.rawMode) : !builderInput);
   const subject = String(b.subject ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
   const steps = [];
@@ -319,7 +342,7 @@ function readEmail(b = {}) {
     const body = String(b.body ?? b.rawBody ?? '').replace(/\r\n/g, '\n').trim().slice(0, 10000);
     if (!subject) return { error: 'Add a subject line.' };
     if (!body) return { error: 'Write the email first.' };
-    steps.push({ step_order: 1, delay_days: 0, subject, body_text: body, body_html: '', builder: null });
+    steps.push({ step_order: 1, delay_days: 0, subject, body_text: body, body_html: '', builder: null, attachment_ids: files.ids });
   } else {
     const builder = cleanBuilder(builderInput);
     if (!builder) return { error: 'The design couldn’t be read. Try again.' };
@@ -333,7 +356,7 @@ function readEmail(b = {}) {
       if (x.type === 'image' && x.src && !safeUrl(x.src, { images: true })) return { error: 'Images need a full https:// link.' };
     }
     builder.subject = subj;
-    steps.push({ step_order: 1, delay_days: 0, subject: subj, body_text: '', body_html: '', builder });
+    steps.push({ step_order: 1, delay_days: 0, subject: subj, body_text: '', body_html: '', builder, attachment_ids: files.ids });
   }
   const fu = b.follow_up || {};
   if (fu.enabled) {
@@ -341,9 +364,22 @@ function readEmail(b = {}) {
     if (!body) return { error: 'Write the follow-up, or switch it off.' };
     const delay = Math.min(30, Math.max(1, Number.parseInt(fu.delay_days, 10) || 3));
     // Follow-ups reply in the same thread, in plain text, with the first email quoted below.
-    steps.push({ step_order: 2, delay_days: delay, subject: '', body_text: body, body_html: '', builder: null });
+    steps.push({ step_order: 2, delay_days: delay, subject: '', body_text: body, body_html: '', builder: null, attachment_ids: [] });
   }
   return { steps, mode: rawMode ? 'plain' : 'builder' };
+}
+
+/** readEmail, then the details of the first email's files (steps[0].files); a file that's gone is an error. */
+async function readEmailWithFiles(b, db) {
+  const read = readEmail(b);
+  if (read.error) return read;
+  try {
+    read.steps[0].files = await filesFor(read.steps[0].attachment_ids, db);
+  } catch (err) {
+    if (err.status === 400) return { error: err.message };
+    throw err;
+  }
+  return read;
 }
 
 const stepText = (s) => (s.builder ? builderTemplates(s.builder).join('\n\n') : s.body_text);
@@ -357,7 +393,7 @@ function lintSteps(steps, settings) {
     // Judge the words as written, merge tags and all.
     const lint = lintEmail({
       subject: s.subject, text: stepText(s), html: '', format: s.builder ? 'html' : 'plain', isFollowUp: s.step_order > 1, templateMode: true, identity,
-      booking: bookingFor(settings?.sender, { firstEmail: s.step_order <= 1 })?.url,
+      booking: bookingFor(settings?.sender, { firstEmail: s.step_order <= 1 })?.url, attachments: s.files || [],
     });
     if (s.builder && renderBuilderEmail(s.builder, {}).images) {
       lint.issues.push({ level: 'warn', code: 'images', message: 'Images in a cold email push it towards Promotions/spam.' });
@@ -378,7 +414,7 @@ async function pickLead(leadId) {
 
 // Exactly what one lead would receive (subject, text, HTML), with the inbox checks.
 r.post('/outreach/preview', async (req, res) => {
-  const { steps, error } = readEmail(req.body || {});
+  const { steps, error } = await readEmailWithFiles(req.body || {});
   if (error) return res.status(400).json({ message: error });
   const stepOrder = Number(req.body?.step) === 2 && steps[1] ? 2 : 1;
   const lead = await pickLead(req.body?.lead_id);
@@ -402,10 +438,12 @@ r.post('/outreach/preview', async (req, res) => {
     missingTags: rendered.missing,
     identity: { domain: config.sender.domain, signature: settings.sender.signature },
     booking: rendered.booking?.url,
+    attachments: step.files || [],
   });
   res.json({
     from: `${sender.name} <${sender.email}>`, to: lead.email, lead: { id: lead.id, business_name: lead.company, sample: !lead.id },
     subject: rendered.subject, text: rendered.text, html: rendered.html, missing: rendered.missing, lint,
+    attachments: step.files || [],
     template_issues: lintSteps(steps, settings),
   });
 });
@@ -415,7 +453,7 @@ r.post('/outreach/send-test', async (req, res) => {
   const b = req.body || {};
   const to = String(b.to_email || b.to || '').trim().toLowerCase();
   if (!EMAIL_RE.test(to)) return res.status(400).json({ message: 'Enter a valid email address to send the test to.' });
-  const { steps, error } = readEmail(b);
+  const { steps, error } = await readEmailWithFiles(b);
   if (error) return res.status(400).json({ message: error });
   const mailbox = await getMailbox();
   if (!mailbox.kind || !mailbox.connected) return res.status(400).json({ message: 'Connect hello@humanstudios.co first: Outreach → Settings.' });
@@ -425,9 +463,10 @@ r.post('/outreach/send-test', async (req, res) => {
   try {
     const sent = await composeAndSend({ step: steps[0], lead, campaign, settings, mailbox, to, kind: 'test', subjectPrefix: '[TEST] ' });
     await query(
-      `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id)
-       VALUES ($1, 'out', 'test', $2, $3, $4, $5, $6, $7, $8)`,
-      [null, to, mailbox.email, `[TEST] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId],
+      `INSERT INTO messages (lead_id, direction, kind, to_email, from_email, subject, snippet, gmail_message_id, gmail_thread_id, rfc_message_id, attachments)
+       VALUES ($1, 'out', 'test', $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [null, to, mailbox.email, `[TEST] ${sent.rendered.subject}`, sent.rendered.text.slice(0, 300), sent.gmailId, sent.threadId, sent.rfcId,
+        sent.attachments.length ? JSON.stringify(sent.attachments) : null],
     );
     res.json({ ok: true, to, as: lead.id ? lead.company : `${SAMPLE_LEAD.company} (sample)`, missing: sent.rendered.missing });
   } catch (err) {
@@ -472,9 +511,12 @@ r.post('/outreach/send', async (req, res) => {
   if (b.template_id && !b.subject && !b.body && !b.builder && !b.builder_json) {
     const t = await one('SELECT * FROM outreach_templates WHERE id = $1', [toId(b.template_id) || 0]);
     if (!t) return res.status(404).json({ message: 'That template no longer exists.' });
-    input = { ...b, subject: t.subject, body: t.body, builder: t.builder_json, mode: t.builder_json ? 'builder' : 'plain' };
+    input = {
+      ...b, subject: t.subject, body: t.body, builder: t.builder_json, mode: t.builder_json ? 'builder' : 'plain',
+      attachment_ids: b.attachment_ids ?? t.attachment_ids,
+    };
   }
-  const { steps, error } = readEmail(input);
+  const { steps, error } = await readEmailWithFiles(input);
   if (error) return res.status(400).json({ message: error });
   const [settings, suppressions] = await Promise.all([getSettings({ fresh: true }), loadSuppressions()]);
   const issues = lintSteps(steps, settings);
@@ -509,27 +551,36 @@ r.post('/outreach/send', async (req, res) => {
   const tz = settings.sending.timezone;
   const subjectName = steps[0].subject.replace(/\{\{\s*([a-z0-9_]+)\s*(\|[^{}]*)?\}\}/gi, '…').replace(/\s+/g, ' ').trim().slice(0, 60);
   const name = String(b.name || '').trim().slice(0, 120) || `${subjectName} · ${sydneyDateLabel(new Date(), tz)}`;
-  const campaign = await tx(async (db) => {
-    const c = (await db.query(
-      `INSERT INTO campaigns (name, format, status, origin, template_id, stop_on_reply, quote_previous, started_at)
-       VALUES ($1, $2, 'active', 'outreach', $3, TRUE, TRUE, NOW()) RETURNING *`,
-      // 'plain' even for a designed first email: that step carries its own HTML, and follow-ups are plain replies.
-      [name, 'plain', toId(b.template_id)],
-    )).rows[0];
-    for (const s of steps) {
-      // eslint-disable-next-line no-await-in-loop
+  let campaign;
+  try {
+    campaign = await tx(async (db) => {
+      // The files are held until the emails are queued, so none can be deleted from the library half-way.
+      await filesFor(steps[0].attachment_ids, db, { lock: true });
+      const c = (await db.query(
+        `INSERT INTO campaigns (name, format, status, origin, template_id, stop_on_reply, quote_previous, started_at)
+         VALUES ($1, $2, 'active', 'outreach', $3, TRUE, TRUE, NOW()) RETURNING *`,
+        // 'plain' even for a designed first email: that step carries its own HTML, and follow-ups are plain replies.
+        [name, 'plain', toId(b.template_id)],
+      )).rows[0];
+      for (const s of steps) {
+        // eslint-disable-next-line no-await-in-loop
+        await db.query(
+          `INSERT INTO campaign_steps (campaign_id, step_order, delay_days, subject, body_text, body_html, builder, attachment_ids)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [c.id, s.step_order, s.delay_days, s.subject, s.body_text, s.body_html, s.builder ? JSON.stringify(s.builder) : null, s.attachment_ids || []],
+        );
+      }
       await db.query(
-        'INSERT INTO campaign_steps (campaign_id, step_order, delay_days, subject, body_text, body_html, builder) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-        [c.id, s.step_order, s.delay_days, s.subject, s.body_text, s.body_html, s.builder ? JSON.stringify(s.builder) : null],
+        `INSERT INTO campaign_leads (campaign_id, lead_id, email)
+         SELECT $1, x.id, x.email FROM UNNEST($2::int[], $3::text[]) AS x(id, email) ON CONFLICT DO NOTHING`,
+        [c.id, take.map((l) => l.id), take.map((l) => l.email)],
       );
-    }
-    await db.query(
-      `INSERT INTO campaign_leads (campaign_id, lead_id, email)
-       SELECT $1, x.id, x.email FROM UNNEST($2::int[], $3::text[]) AS x(id, email) ON CONFLICT DO NOTHING`,
-      [c.id, take.map((l) => l.id), take.map((l) => l.email)],
-    );
-    return c;
-  });
+      return c;
+    });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ message: err.message });
+    throw err;
+  }
 
   const status = await senderStatus();
   const queue = await queueInfo(settings);
@@ -537,10 +588,11 @@ r.post('/outreach/send', async (req, res) => {
   const sameWording = sameWordingWarning(`${steps[0].subject}\n${stepText(steps[0])}`, take);
   if (sameWording) warnings.push(sameWording);
   if (status.careful?.on && !status.paused) {
-    // Careful mode (Reputation page): only first emails that carry the lead's personal line go out.
+    // Careful mode (Reputation page): only first emails that carry the lead's personal line, and no files, go out.
     const usesLine = /\{\{\s*personal_line\b/i.test(`${steps[0].subject}\n${stepText(steps[0])}`);
-    const can = usesLine ? take.filter((l) => String(l.personal_line || '').trim()).length : 0;
-    warnings.unshift(`Careful mode is on (see Reputation), so for now only emails with the lead’s own personal line go out: ${can} of these ${take.length} can go now, and the rest wait until it lifts.`);
+    const hasFiles = steps[0].attachment_ids.length > 0;
+    const can = usesLine && !hasFiles ? take.filter((l) => String(l.personal_line || '').trim()).length : 0;
+    warnings.unshift(`Careful mode is on (see Reputation), so for now only emails with the lead’s own personal line${hasFiles ? ' and no files attached' : ''} go out: ${can} of these ${take.length} can go now, and the rest wait until it lifts.`);
   }
   if (status.authHold) warnings.unshift(`Sending is on hold: ${status.authHold.reason}`);
   if (status.dayOff) warnings.unshift(`No emails go out today: ${status.dayOff}.`);
@@ -605,8 +657,11 @@ r.get('/outreach/history', async (req, res) => {
          cl.first_subject, cl.error, cl.paused_at, c.name AS campaign_name, c.status AS campaign_status, c.format, c.origin, ns.kind AS next_kind,
          l.company, l.first_name, l.suburb, l.city, l.vertical, l.category, l.domain, l.instagram, l.phone, l.address, l.personal_line,
          s1.subject AS step1_subject, s1.builder->>'subject' AS builder_subject, s1.builder IS NOT NULL AS designed,
+         CARDINALITY(s1.attachment_ids) AS step1_files,
          (SELECT COUNT(*)::int FROM campaign_steps s WHERE s.campaign_id = c.id) AS steps,
          (SELECT COUNT(*)::int FROM messages m WHERE m.campaign_lead_id = cl.id AND m.direction = 'out' AND m.kind = 'campaign') AS sent_count,
+         (SELECT COALESCE(SUM(jsonb_array_length(m.attachments)), 0)::int FROM messages m
+            WHERE m.campaign_lead_id = cl.id AND m.direction = 'out' AND m.kind = 'campaign' AND jsonb_typeof(m.attachments) = 'array') AS files_sent,
          (SELECT json_build_object('kind', m.kind, 'snippet', m.snippet, 'at', m.created_at) FROM messages m
             WHERE m.campaign_lead_id = cl.id AND m.direction = 'in' ORDER BY m.created_at DESC LIMIT 1) AS last_in
        FROM campaign_leads cl JOIN campaigns c ON c.id = cl.campaign_id LEFT JOIN leads l ON l.id = cl.lead_id
@@ -669,6 +724,8 @@ r.get('/outreach/history', async (req, res) => {
       to_email: x.email,
       subject: subjectFor(x),
       designed: x.designed,
+      // Files that went with its emails, or (nothing sent yet) that go with the first.
+      files: x.sent_count ? x.files_sent : x.step1_files || 0,
       status,
       detail,
       sent_at: x.last_sent_at,

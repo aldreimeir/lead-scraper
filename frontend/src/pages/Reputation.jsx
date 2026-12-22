@@ -113,7 +113,7 @@ function BrakesCard({ data, onChange }) {
       ? `Half the usual number of emails a day: ${sender.dailyCap} instead of ${sender.usualDailyCap}`
       : 'Half the usual number of emails a day',
     `Follow-ups wait${held.heldFollowUps ? ` (${n(held.heldFollowUps)} due)` : ''}`,
-    `First emails go only to leads with a personal line in the email${held.heldFirstEmails ? ` (${n(held.heldFirstEmails)} waiting without one)` : ''}`,
+    `First emails go only to leads with a personal line in the email, and only without files${held.heldFirstEmails ? ` (${n(held.heldFirstEmails)} waiting)` : ''}`,
   ] : [];
   const resume = () => run('resume', async () => { await post('/sending/resume'); await onChange(); }, { success: 'Sending resumed.' });
   return (

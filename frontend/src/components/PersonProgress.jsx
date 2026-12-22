@@ -9,6 +9,7 @@ import {
   KindIcon, StateBadge, ContactLinks, fmtDay,
 } from '../pages/outreach/cadenceParts.jsx';
 import { fmtWhen, panelLabel } from '../pages/outreach/parts.jsx';
+import { SentFiles } from '../pages/outreach/attachments.jsx';
 
 const IN_LABEL = {
   reply: 'Replied', negative: 'Replied: not interested', unsubscribe: 'Asked to unsubscribe', complaint: 'Called it spam',
@@ -103,6 +104,7 @@ function TimelineItem({ t }) {
             {long && <button type="button" className="link" style={{ display: 'block', marginTop: 4, fontSize: 11, background: 'none', border: 0, padding: 0, cursor: 'pointer' }} onClick={() => setOpen((x) => !x)}>{open ? 'Show less' : 'Show the whole email'}</button>}
           </div>
         )}
+        {t.type === 'email_out' && <SentFiles files={t.attachments} />}
       </div>
     </li>
   );

@@ -1,6 +1,7 @@
-// Outreach → Templates: RawLeads' template list and full-page editor (Builder or plain text).
+// Outreach → Templates: RawLeads' template list and full-page editor (Builder or plain text), and the
+// library of files that emails can carry.
 import { useRef, useState } from 'react';
-import { api } from '../../api.js';
+import { api, get } from '../../api.js';
 import {
   BUILDER_FONTS, DFLT_STYLE, DFLT_OUTREACH, MERGE_TAGS, LiveEmailPreview, ColorInput, BlockEditor, insertAtCaret, mkBlock,
 } from './builder.jsx';
@@ -8,6 +9,7 @@ import {
 // A new design starts from the same quiet, light layout as Send's builder.
 const starterBlocks = () => DFLT_OUTREACH.blocks.map((b) => ({ ...b, id: Math.random().toString(36).slice(2, 10) }));
 import { ModeToggle, ReadingPane, FILL_BG } from './parts.jsx';
+import { AttachmentPicker, AttachmentStrip, FileLibrary, FileMark, attachmentIds } from './attachments.jsx';
 
 function TemplateEditor({ initial, meta, onSave, onCancel }) {
   const initData = (() => { try { return initial?.builder_json ? JSON.parse(initial.builder_json) : null; } catch { return null; } })();
@@ -21,6 +23,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
   const [style, setStyle] = useState({ ...DFLT_STYLE, ...(initData?.style || DFLT_OUTREACH.style) });
   const [logo, setLogo] = useState(initData?.logo || { enabled: false, src: '', alt: 'Logo' });
   const [footer, setFooter] = useState(initData?.footer || { enabled: false, content: 'Human Studios · Sydney' });
+  const [attachments, setAttachments] = useState(initial?.attachments || []);
   const [editingIdx, setEditingIdx] = useState(null);
   const [cardFolderOpen, setCardFolderOpen] = useState(true);
   const [addZone, setAddZone] = useState('inside');
@@ -65,10 +68,11 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
     setErr(''); setLoading(true);
     const body = rawMode ? rawBody : '';
     const builder_json = rawMode ? null : JSON.stringify({ rawMode: false, subject, blocks, style, logo, footer });
+    const attachment_ids = attachmentIds(attachments);
     try {
       const saved = initial?.id
-        ? await api(`/outreach/templates/${initial.id}`, { method: 'PUT', body: { name: tmplName.trim(), subject, body, builder_json } })
-        : await api('/outreach/templates', { method: 'POST', body: { name: tmplName.trim(), subject, body, builder_json } });
+        ? await api(`/outreach/templates/${initial.id}`, { method: 'PUT', body: { name: tmplName.trim(), subject, body, builder_json, attachment_ids } })
+        : await api('/outreach/templates', { method: 'POST', body: { name: tmplName.trim(), subject, body, builder_json, attachment_ids } });
       onSave(saved);
     } catch (e) { setErr(e.message); } finally { setLoading(false); }
   }
@@ -116,6 +120,9 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
             placeholder={'Hi {{first_name|there}},\n\nI’m with Human Studios…'}
             style={{ width: '100%', minHeight: 300, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.6, resize: 'vertical' }} />
           <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>{meta?.booking ? `Your booking line (“${meta.booking.label}: …”) goes above “Best,”; your signature and an opt-out line are added below every email.` : 'Your signature and an opt-out line are added below every email.'}</div>
+          <div style={{ maxWidth: 600, marginTop: 14 }}>
+            <AttachmentPicker files={attachments} onChange={setAttachments} />
+          </div>
         </div>
       ) : (
         <div className="builder-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,540px)', gap: 18, alignItems: 'start' }}>
@@ -304,6 +311,11 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
               </div>
             )}
 
+            {/* Files */}
+            <div style={{ marginBottom: 10 }}>
+              <AttachmentPicker files={attachments} onChange={setAttachments} />
+            </div>
+
             {/* Merge tags */}
             <div style={{ marginTop: 6 }}>
               <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 5 }}>Merge tags — {copied ? `copied ${copied}` : 'click to copy'}</div>
@@ -330,6 +342,7 @@ function TemplateEditor({ initial, meta, onSave, onCancel }) {
                 onUpdateBlock={(upd) => updateBlock(upd)}
                 compliance={compliance}
               />
+              {attachments.length > 0 && <div style={{ background: '#fff', padding: '0 24px 24px' }}><AttachmentStrip files={attachments} /></div>}
             </ReadingPane>
           </div>
         </div>
@@ -354,6 +367,8 @@ function Range({ label, value, max, step, onChange }) {
 export default function OutreachTemplates({ templates, setTemplates, meta }) {
   const [editing, setEditing] = useState(null);
   const [err, setErr] = useState('');
+  // A file renamed or deleted in the library changes the templates that carry it.
+  const reloadTemplates = () => get('/outreach/templates').then(setTemplates).catch(() => {});
 
   async function del(id) {
     if (!window.confirm('Delete this template?')) return;
@@ -397,6 +412,7 @@ export default function OutreachTemplates({ templates, setTemplates, meta }) {
                     {t.builder_json
                       ? <span style={{ fontSize: 10, background: 'rgba(var(--accent-rgb),.08)', color: 'var(--teal)', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>BUILDER</span>
                       : <span style={{ fontSize: 10, background: 'var(--glass)', color: 'var(--muted)', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>PLAIN</span>}
+                    <FileMark count={t.attachments?.length} names={t.attachments?.map((f) => f.filename)} />
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.subject}</div>
                 </div>
@@ -406,6 +422,7 @@ export default function OutreachTemplates({ templates, setTemplates, meta }) {
             ))}
           </div>
         )}
+      <FileLibrary onTemplatesChanged={reloadTemplates} />
     </div>
   );
 }

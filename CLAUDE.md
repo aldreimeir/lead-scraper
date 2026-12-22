@@ -74,6 +74,10 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   `src/email/mailbox.js` is the only way to the mailbox: an app password (SMTP smtp.gmail.com:587 to send,
   IMAP imap.gmail.com:993 to read) by default, or the Gmail API ("Sign in with Google"). `src/routes/outreach.js`
   is the Outreach tab's API; "Send to N leads" fills the paced sender's queue (campaigns with origin 'outreach').
+  Files on emails are in `src/email/attachments.js` (the library in the `attachments` table, API in
+  `src/routes/attachments.js`): an email names them by id (`attachment_ids` on a template, a send's step, a cadence
+  email's version) and each email sent records the files it went with (`messages.attachments`). Through the Gmail API,
+  an email over `JSON_SEND_MAX` (3 MB) goes to Gmail's upload address (`uploadBody` in `gmail.js`).
   The booking page's scheduler is in `src/booking/`: `calendar.js` talks to Google Calendar (the same OAuth client
   as Gmail; purpose 'calendar' in the shared callback in `src/routes/gmail.js`), `slots.js` works out free times,
   `bookings.js` books, moves, cancels and keeps up with changes made in the calendar (it asks Google for busy times
@@ -110,6 +114,8 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   messages). Someone at a task step isn't sendable (`SENDABLE` in `sender.js`), and History's "Cancel queued" leaves
   cadences alone. A/B results count replies, never opens or clicks. `components/PersonProgress.jsx` is one person's
   progress (from History rows, a cadence's People and the lead panel).
+  `pages/outreach/attachments.jsx` is the file picker every composer uses, the preview's attachment strip and the
+  file library (Templates → Files).
   `pages/Reputation.jsx` charts Google Postmaster Tools' spam rate (`src/email/postmaster.js` reads it, with the same
   Google OAuth client as Gmail) and shows the brakes from `src/email/reputation.js`; `components/ReputationAlert.jsx`
   is the warning pop-up on every other page.
@@ -133,6 +139,14 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
 - Email goes out from hello@humanstudios.co only, in plain text by default (a single text/plain part).
   Don't add open or click tracking or link shorteners: they push cold email into Promotions or spam.
   Images and HTML belong only in the opt-in Builder, which always sends a plain-text part too.
+- Files are opt-in, and always attachments after the words (`multipart/mixed`), never inline images or part of the
+  body; an email without files stays a single text/plain part. Only PDFs, JPEGs, PNGs, GIFs and WebPs, judged by
+  their contents (`checkFile`), never by name: PDFs with scripts, launch actions, embedded files or a password are
+  refused, and so is everything else, with what to attach instead. Files live in Postgres, not on the server's disk.
+  Careful mode holds first emails that carry files (and picks a version without them), the inbox check warns about
+  files on a first email, and a file can't be deleted while a cadence that hasn't ended or a send still to reach that
+  step names it (`deleteAttachment`). An email whose file has gone fails; it never goes without it. Gmail's upload send
+  is `retry: false` like the JSON one.
 - Outreach queues, it never blasts: every email goes through the paced sender (Sydney hours, warm-up, caps).
   A lead's one-off "Send now" (`POST /leads/:id/send`) sends at once only when `sendNowBlocker` allows it, under
   the sender's lock; otherwise it's queued as a campaign with origin 'direct', which goes first.

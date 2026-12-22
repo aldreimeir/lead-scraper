@@ -531,3 +531,23 @@ CREATE TABLE IF NOT EXISTS lead_changes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_changes ON lead_changes(lead_id, kind, dedupe);
 CREATE INDEX IF NOT EXISTS idx_lead_changes_seen ON lead_changes(seen_at DESC);
+
+-- Files attached to outreach emails (src/email/attachments.js): PDFs and images, checked by what's in them when
+-- they're added. Kept in the database, not on the server's disk, which a new deploy starts empty. An email names
+-- its files by id (a template, a send's step, a cadence email's version); each email sent records which files went
+-- with it, by name, so a person's timeline still shows them after a file is taken out of the library. The same
+-- file added again under the same name is the same row.
+CREATE TABLE IF NOT EXISTS attachments (
+  id SERIAL PRIMARY KEY,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL, -- application/pdf | image/jpeg | image/png | image/gif | image/webp
+  size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  data BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_attachments_file ON attachments(sha256, filename);
+ALTER TABLE outreach_templates ADD COLUMN IF NOT EXISTS attachment_ids INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE campaign_steps ADD COLUMN IF NOT EXISTS attachment_ids INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE step_variants ADD COLUMN IF NOT EXISTS attachment_ids INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachments JSONB; -- [{ id, name, size, type }]: the files that went with it

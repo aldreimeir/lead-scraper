@@ -7,6 +7,7 @@ import { api, qs } from '../../api.js';
 import { usePoll } from '../../hooks.js';
 import PersonProgress from '../../components/PersonProgress.jsx';
 import { fmtWhen } from './parts.jsx';
+import { FileMark } from './attachments.jsx';
 
 const FILTERS = [
   ['', 'All', 'all'], ['queued', 'Queued', 'queued'], ['sent', 'Sent', 'sent'], ['replied', 'Replied', 'replied'],
@@ -168,6 +169,7 @@ export default function OutreachHistory() {
                     </td>
                     <td style={{ padding: '8px 12px', color: 'var(--text)' }}>
                       {r.subject || '—'}
+                      {r.files > 0 && <>{' '}<FileMark count={r.files} names={[`${r.files} file${r.files === 1 ? '' : 's'} ${r.sent_count ? 'sent' : 'attached'}`]} /></>}
                       {(r.cadence || r.designed || r.sent_count > 1) && (
                         <div style={{ fontSize: 11, color: 'var(--muted)' }}>
                           {[r.cadence && `Cadence: ${r.campaign_name}`, r.designed && 'Designed', r.sent_count > 1 && `${r.sent_count} emails sent`].filter(Boolean).join(' · ')}

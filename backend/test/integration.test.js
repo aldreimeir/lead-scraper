@@ -4199,3 +4199,273 @@ test('agencies and distributors: found only by a search that picks them, kept on
     await close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Files on outreach emails (src/email/attachments.js): PDFs and pictures, checked when they're added,
+// sent as attachments after the words, and kept while an email that's due names them.
+// ---------------------------------------------------------------------------
+test('files on emails: checked when added, sent as attachments over SMTP and the Gmail API, and kept while emails need them', { skip }, async () => {
+  const { db } = mods;
+  const { setState } = mods.settings;
+  await api('POST', '/api/auth/login', { username: 'studio', password: 'correct horse battery' });
+  await api('PUT', '/api/settings', {
+    sending: { days: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '23:59', skip_public_holidays: false, quiet_enabled: false },
+  });
+  // A clean slate: nothing left in the queue from earlier tests, whose emails move out of today's limits.
+  await db.query(`UPDATE campaign_leads SET status = 'cancelled' WHERE status IN ('pending', 'in_progress')`);
+  await db.query(`UPDATE messages SET created_at = created_at - INTERVAL '3 days' WHERE direction = 'out'`);
+  await setState('sender:guard_reset_at', new Date(Date.now() - 1000).toISOString());
+  await api('POST', '/api/sending/resume');
+  await passingDnsChecks();
+  // Careful mode only when this test turns it on: earlier tests' opt-outs move out of the week it looks at.
+  await db.query(`UPDATE suppressions SET created_at = created_at - INTERVAL '8 days' WHERE created_at > NOW() - INTERVAL '8 days'`);
+  await db.query(`DELETE FROM messages WHERE kind = 'complaint'`);
+  assert.ok(!(await api('GET', '/api/sending/status')).data.careful?.on);
+  const { insertLead } = await import('../src/scraper/evaluate.js');
+  const lead = async (n) => {
+    const domain = `filetest${n}.com.au`;
+    const id = await insertLead(db, {
+      company: `Filetest ${n}`, domain, website_url: `https://${domain}/`, vertical: 'fashion', lead_type: 'indie_brand',
+      email: `mia@${domain}`, email_role: 'personal', first_name: 'Mia', quality_score: 70, source: 'overture',
+    });
+    await db.query(`INSERT INTO mx_cache (domain, ok, detail) VALUES ($1, TRUE, 'test') ON CONFLICT (domain) DO UPDATE SET ok = TRUE`, [domain]);
+    return id;
+  };
+  const upload = async (bytes, name) => {
+    const form = new FormData();
+    form.append('file', new Blob([bytes]), name);
+    const res = await fetch(`${base}/api/attachments`, { method: 'POST', headers: { Cookie: cookieHeader() }, body: form });
+    return { status: res.status, data: await res.json() };
+  };
+  const fileAt = (id, q = '') => fetch(`${base}/api/attachments/${id}/file${q}`, { headers: { Cookie: cookieHeader() } });
+  const pdf = (content = '') => Buffer.from(
+    `%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n3 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`,
+    'latin1',
+  );
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('a picture of the work, for the test')]);
+  const deckBytes = pdf('BT /F1 24 Tf 72 720 Td (Human Studios) Tj ET');
+  const sentTo = (n) => db.one(`SELECT attachments FROM messages WHERE direction = 'out' AND to_email = $1 ORDER BY id DESC LIMIT 1`, [`mia@filetest${n}.com.au`]);
+  const PERSONAL_BODY = 'Hi {{first_name|there}},\n\n{{personal_line|I have been following your recent work.}}\n\nI run Human Studios, a creative studio here in Sydney, and had an idea for {{business}} I would love to show you over a coffee.\n\nWould next week suit?\n\n{{sender_first_name|Alex}}';
+
+  try {
+    // 1. Each file is checked by what's in it; one that can't go says what to attach instead, and isn't kept.
+    let lib = (await api('GET', '/api/attachments')).data;
+    assert.deepEqual(lib.files, []);
+    assert.deepEqual(lib.limits, { max_file_bytes: 10 * 1024 * 1024, max_email_bytes: 10 * 1024 * 1024, max_files: 5, heavy_bytes: 5 * 1024 * 1024 });
+    let r = await upload(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), 'logo.svg');
+    assert.equal(r.status, 415);
+    assert.match(r.data.message, /SVG pictures can carry scripts/);
+    r = await upload(pdf('<< /S /JavaScript /JS (app.alert(1)) >>'), 'deck.pdf');
+    assert.equal(r.status, 415);
+    assert.match(r.data.message, /^This PDF has scripts/);
+    r = await upload(Buffer.concat([deckBytes, Buffer.alloc(10 * 1024 * 1024)]), 'huge.pdf');
+    assert.equal(r.status, 413);
+    assert.match(r.data.message, /over 10 MB/);
+    assert.equal((await api('POST', '/api/attachments', { file: 'x' })).status, 400);
+    assert.deepEqual((await api('GET', '/api/attachments')).data.files, [], 'nothing turned away is kept');
+
+    // A PDF named in UTF-8; the same file again is the one already there; a PNG called .jpeg goes as .png.
+    r = await upload(deckBytes, 'Human Studios – Deck.pdf');
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const deck = r.data.file;
+    assert.deepEqual([deck.filename, deck.content_type, deck.kind, deck.size], ['Human Studios – Deck.pdf', 'application/pdf', 'pdf', deckBytes.length]);
+    r = await upload(deckBytes, 'Human Studios – Deck.pdf');
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.data.existing, r.data.file.id], [true, deck.id]);
+    r = await upload(PNG, 'work.jpeg');
+    assert.equal(r.status, 201);
+    const work = r.data.file;
+    assert.deepEqual([work.filename, work.content_type, work.kind], ['work.png', 'image/png', 'image']);
+
+    // The file opens in the browser (a PDF in its viewer, which the app's CSP would block) or downloads, under its name.
+    let res = await fileAt(deck.id);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/pdf');
+    assert.equal(res.headers.get('content-disposition'), 'inline; filename="Human Studios _ Deck.pdf"; filename*=UTF-8\'\'Human%20Studios%20%E2%80%93%20Deck.pdf');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('content-security-policy'), null);
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(deckBytes));
+    res = await fileAt(work.id, '?download=1');
+    assert.match(res.headers.get('content-disposition'), /^attachment; filename="work\.png"/);
+    assert.ok(res.headers.get('content-security-policy'), 'a picture keeps the CSP');
+    assert.equal((await fetch(`${base}/api/attachments/${deck.id}/file`)).status, 401, 'files need a sign-in');
+    r = await api('PATCH', `/api/attachments/${deck.id}`, { filename: 'Studio deck' });
+    assert.equal(r.data.file.filename, 'Studio deck.pdf', 'renamed, it keeps its type’s extension');
+
+    // 2. The preview and the inbox check show the files; the follow-up in the thread goes without them.
+    const [l1, l2, l3, l4, l5, l6] = [await lead(1), await lead(2), await lead(3), await lead(4), await lead(5), await lead(6)];
+    const WITH_FILES = { ...PLAIN, attachment_ids: [deck.id, work.id] };
+    r = await api('POST', '/api/outreach/preview', { ...WITH_FILES, lead_id: l1 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.attachments.map((f) => f.filename), ['Studio deck.pdf', 'work.png']);
+    assert.ok(r.data.lint.issues.some((i) => i.code === 'attachments' && i.level === 'warn'), JSON.stringify(r.data.lint.issues));
+    r = await api('POST', '/api/outreach/preview', { ...WITH_FILES, lead_id: l1, step: 2 });
+    assert.deepEqual(r.data.attachments, []);
+    r = await api('POST', '/api/outreach/send', { ...PLAIN, attachment_ids: [deck.id, 999999], lead_ids: [l1] });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /deleted from the library/);
+    r = await api('POST', '/api/outreach/send', { ...PLAIN, attachment_ids: [1, 2, 3, 4, 5, 6], lead_ids: [l1] });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /up to 5 files/);
+
+    // 3. "Send to N leads" with files: queued, and the deck can't be deleted while the email is due.
+    r = await api('POST', '/api/outreach/send', { ...WITH_FILES, lead_ids: [l1] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.queued, 1);
+    const { rows: steps } = await db.query('SELECT attachment_ids FROM campaign_steps WHERE campaign_id = $1 ORDER BY step_order', [r.data.campaign_id]);
+    assert.deepEqual(steps.map((s) => s.attachment_ids), [[deck.id, work.id], []]);
+    let h = (await api('GET', '/api/outreach/history?status=queued')).data;
+    assert.equal(h.sends.find((x) => x.to_email === 'mia@filetest1.com.au').files, 2);
+    r = await api('DELETE', `/api/attachments/${deck.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /still attached to emails that are due to go/);
+    assert.deepEqual(r.data.used_in.map((u) => [u.kind, u.step]), [['send', 1]]);
+
+    // 4. Over SMTP: one email, the words first, then the files as attachments, exactly as added.
+    assert.equal(await tick(), 'sent');
+    const m = smtp.state.sent.at(-1);
+    assert.deepEqual(m.envelope.to, ['mia@filetest1.com.au']);
+    assert.match(unfold(m, 'Content-Type'), /^multipart\/mixed; boundary=/);
+    assert.match(m.parsed.text, /^Hi Mia,/);
+    assert.equal(m.parsed.html, false);
+    assert.deepEqual(m.parsed.attachments.map((a) => [a.filename, a.contentType, a.contentDisposition, a.size]),
+      [['Studio deck.pdf', 'application/pdf', 'attachment', deckBytes.length], ['work.png', 'image/png', 'attachment', PNG.length]]);
+    assert.ok(m.parsed.attachments[0].content.equals(deckBytes));
+    assert.deepEqual((await sentTo(1)).attachments, [
+      { id: deck.id, name: 'Studio deck.pdf', size: deckBytes.length, type: 'application/pdf' },
+      { id: work.id, name: 'work.png', size: PNG.length, type: 'image/png' },
+    ]);
+    h = (await api('GET', '/api/outreach/history')).data;
+    const row = h.sends.find((x) => x.to_email === 'mia@filetest1.com.au');
+    assert.equal(row.files, 2);
+    const person = (await api('GET', `/api/outreach/people/${row.id}`)).data;
+    assert.deepEqual(person.timeline.find((t) => t.type === 'email_out').attachments.map((f) => f.name), ['Studio deck.pdf', 'work.png']);
+    const panel = (await api('GET', `/api/leads/${l1}`)).data;
+    assert.deepEqual(panel.messages.find((x) => x.direction === 'out').attachments.map((f) => f.name), ['Studio deck.pdf', 'work.png']);
+    lib = (await api('GET', '/api/attachments')).data;
+    assert.deepEqual(lib.files.find((f) => f.id === deck.id).used_in, [], 'sent, and the follow-up has no files: nothing holds the deck now');
+
+    // 5. A template keeps its files.
+    r = await api('POST', '/api/outreach/templates', { name: 'With the picture', subject: 'A picture for {{business}}', body: PLAIN.body, attachment_ids: [work.id] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const tmpl = r.data;
+    assert.deepEqual([tmpl.attachment_ids, tmpl.attachments.map((f) => f.filename)], [[work.id], ['work.png']]);
+
+    // 6. A cadence: version A carries the deck, version B doesn't.
+    r = await api('POST', '/api/cadences', { template: 'brands', name: 'Files cadence' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const cadenceId = r.data.cadence.id;
+    const first = r.data.steps[0];
+    r = await api('PUT', `/api/cadences/${cadenceId}`, {
+      name: 'Files cadence',
+      steps: [{
+        id: first.id, kind: 'email', delay_days: 0,
+        variants: [
+          { id: first.variants[0].id, subject: 'An idea for {{business}}', body_text: PERSONAL_BODY, attachment_ids: [deck.id], active: true },
+          { subject: 'A thought for {{business}}', body_text: PERSONAL_BODY, active: true },
+        ],
+      }],
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.steps[0].variants.map((v) => [v.label, v.attachment_ids]), [['A', [deck.id]], ['B', []]]);
+    assert.equal(r.data.steps[0].variants[0].attachments[0].filename, 'Studio deck.pdf');
+    const previewA = await api('POST', '/api/cadences/preview', { steps: r.data.steps, step_index: 0, variant_index: 0, lead_id: l2 });
+    assert.deepEqual(previewA.data.attachments.map((f) => f.filename), ['Studio deck.pdf']);
+    assert.equal((await api('DELETE', `/api/attachments/${deck.id}`)).status, 409, 'a cadence that hasn’t ended holds its files');
+
+    // Careful mode (someone replied this week calling an email spam): first emails go only without files. The cadence's
+    // person gets version B; an email whose only version carries a picture waits.
+    for (const id of [l2, l3]) assert.equal((await api('PATCH', `/api/leads/${id}`, { personal_line: 'Loved the linen edit in your latest lookbook.' })).status, 200);
+    await db.query(`INSERT INTO messages (direction, kind, from_email, to_email, subject, snippet)
+      VALUES ('in', 'complaint', 'x@complain.test', 'hello@humanstudios.co', 'Re: x', 'this is spam')`);
+    r = await api('POST', `/api/cadences/${cadenceId}/people`, { lead_ids: [l2] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await api('POST', `/api/cadences/${cadenceId}/start`)).status, 200);
+    r = await api('POST', '/api/outreach/send', { ...PLAIN, body: PERSONAL_BODY, follow_up: { enabled: false }, attachment_ids: [work.id], lead_ids: [l3] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.warnings.some((w) => /^Careful mode is on.* and no files attached go out: 0 of these 1 can go now/.test(w)), JSON.stringify(r.data.warnings));
+    const before = smtp.state.sent.length;
+    assert.equal(await tick(), 'sent');
+    assert.equal(await tick(), 'idle', 'the email with a picture waits while careful mode is on');
+    assert.equal(smtp.state.sent.length, before + 1);
+    const b = smtp.state.sent.at(-1);
+    assert.deepEqual(b.envelope.to, ['mia@filetest2.com.au']);
+    assert.equal(b.parsed.subject, 'A thought for Filetest 2', 'version B, the one without files');
+    assert.deepEqual(b.parsed.attachments, []);
+    assert.match(unfold(b, 'Content-Type'), /^text\/plain; charset=utf-8/i, 'without files, one text/plain part');
+    assert.equal((await sentTo(2)).attachments, null);
+    assert.equal((await api('GET', '/api/sending/status')).data.careful.heldFirstEmails, 1);
+    // Careful mode over: the email with the picture goes.
+    await db.query(`DELETE FROM messages WHERE kind = 'complaint'`);
+    assert.equal(await tick(), 'sent');
+    assert.deepEqual(smtp.state.sent.at(-1).envelope.to, ['mia@filetest3.com.au']);
+    assert.deepEqual(smtp.state.sent.at(-1).parsed.attachments.map((a) => a.filename), ['work.png']);
+
+    // 7. Through the Gmail API: a small email as JSON, a big one as the email itself through the upload address.
+    if (!(await api('GET', '/api/gmail/status')).data.clientConfigured) {
+      assert.equal((await api('POST', '/api/gmail/client', { client_id: mock.state.clientId, client_secret: mock.state.clientSecret })).status, 200);
+    }
+    const connect = new URL((await api('POST', '/api/gmail/connect')).data.url);
+    const cb = await api('GET', `/api/gmail/oauth/callback?${new URLSearchParams({ state: connect.searchParams.get('state'), code: 'good-code' })}`);
+    assert.equal(new URL(cb.headers.get('location'), 'https://x').searchParams.get('gmail'), 'connected');
+    await setState('sender:next_send_after', null);
+    r = await api('POST', `/api/leads/${l4}/send`, { subject: 'The picture', body_text: 'Hi Mia,\n\nHere is the picture of the shoot I mentioned.\n\nBest,', attachment_ids: [work.id] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.queued, undefined, 'sent at once');
+    let g = mock.state.sent.at(-1);
+    assert.equal(g.via, 'json');
+    assert.match(header(g, 'Content-Type'), /^multipart\/mixed/);
+    assert.match(g.body.replace(/\r\n[ \t]+/g, ' '), /Content-Disposition: attachment; filename=work\.png/);
+    assert.equal((await sentTo(4)).attachments[0].name, 'work.png');
+
+    const lookbook = pdf('0123456789abcdef\n'.repeat(250000)); // 4.25 MB: too big for Gmail's JSON send once base64'd
+    r = await upload(lookbook, 'Lookbook.pdf');
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const big = r.data.file;
+    await setState('sender:next_send_after', null);
+    r = await api('POST', `/api/leads/${l5}/send`, { subject: 'The lookbook', body_text: 'Hi Mia,\n\nThe lookbook, as promised.\n\nBest,', attachment_ids: [big.id] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    g = mock.state.sent.at(-1);
+    assert.equal(g.via, 'upload');
+    assert.equal(g.askedThread, null);
+    const part = g.body.split(/\r\n--[^\r\n]+\r\n/).find((p) => /filename=Lookbook\.pdf/.test(p.replace(/\r\n[ \t]+/g, ' ')));
+    assert.ok(Buffer.from(part.split('\r\n\r\n')[1].replace(/\s+/g, ''), 'base64').equals(lookbook), 'the file arrives whole');
+    assert.equal((await sentTo(5)).attachments[0].name, 'Lookbook.pdf');
+
+    // 8. A file gone by the time its email is due (taken straight out of the database): the email fails rather than
+    // going without it.
+    r = await api('POST', '/api/outreach/send', { ...PLAIN, follow_up: { enabled: false }, attachment_ids: [big.id], lead_ids: [l6] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    await db.query('DELETE FROM attachments WHERE id = $1', [big.id]);
+    const sentCount = mock.state.sent.length;
+    await tick();
+    assert.equal(mock.state.sent.length, sentCount, 'nothing went');
+    const failed = await db.one('SELECT status, error FROM campaign_leads WHERE campaign_id = $1', [r.data.campaign_id]);
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error, /deleted from the library, so it wasn’t sent/);
+
+    // 9. Deleting: a template only loses the file; a cadence holds it until the cadence ends. Emails sent keep their record.
+    r = await api('DELETE', `/api/attachments/${deck.id}`);
+    assert.equal(r.status, 409);
+    assert.deepEqual(r.data.used_in.map((u) => [u.kind, u.name, u.step, u.version]), [['cadence', 'Files cadence', 1, 'A']]);
+    r = await api('DELETE', `/api/attachments/${work.id}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.removed_from, { templates: 1 });
+    const t2 = (await api('GET', '/api/outreach/templates')).data.find((x) => x.id === tmpl.id);
+    assert.deepEqual([t2.attachment_ids, t2.attachments], [[], []]);
+    assert.equal((await sentTo(4)).attachments[0].name, 'work.png');
+    assert.equal((await api('POST', `/api/cadences/${cadenceId}/end`)).status, 200);
+    assert.equal((await api('DELETE', `/api/attachments/${deck.id}`)).status, 200);
+    assert.deepEqual((await api('GET', '/api/attachments')).data.files, []);
+    assert.equal((await fileAt(deck.id)).status, 404);
+
+    // 10. Admin's "What works" splits the leads emailed by whether an email carried a file.
+    const seg = (await api('GET', '/api/admin/segments')).data.segments.files;
+    assert.ok(seg.find((x) => x.key === 'files')?.emailed >= 4, JSON.stringify(seg));
+    assert.ok(seg.some((x) => x.key === 'none'));
+  } finally {
+    await db.query(`DELETE FROM messages WHERE kind = 'complaint'`);
+    await db.query(`UPDATE campaign_leads SET status = 'cancelled' WHERE status IN ('pending', 'in_progress')`);
+    if ((await api('GET', '/api/gmail/status')).data.connected) await api('POST', '/api/gmail/disconnect');
+  }
+});
