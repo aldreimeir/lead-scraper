@@ -40,10 +40,12 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   (`/admin/segments`) compares replies and booked calls per 100 emailed by it, the sector, the email kind, the source,
   the lead type and the sign.
   The nightly search (`src/jobs/nightly.js`, started by `fireNightly` in `src/jobs/runner.js`, times in the `nightly`
-  settings) copies the latest search started by hand (`origin = 'manual'`, without its hand-added websites) once a
-  night and keeps going until its `deadline_at`: a search with a `deadline_at` has no number of leads to reach
-  (`searchPlan` in `src/scraper/pipeline.js`). A search's `origin`, `deadline_at` and first log lines are set by
-  `enqueueJob`'s options, never copied from another search's row.
+  settings) runs once a night with its own settings (`nightly.search`, chosen with Change on the Find page's Nightly
+  search card and checked by `cleanNightlySearch`: a new search's choices less the number of leads, hand-added
+  websites and the repeat), or, while that's null, copies the latest search started by hand (`origin = 'manual'`,
+  without its hand-added websites). It keeps going until its `deadline_at`: a search with a `deadline_at` has no number
+  of leads to reach (`searchPlan` in `src/scraper/pipeline.js`). A search's `origin`, `deadline_at` and first log lines
+  are set by `enqueueJob`'s options, never copied from another search's row.
   CSV imports go through `src/lead-import.js`: it recognises Apollo exports by their columns, and a row for a business
   that's already a lead merges into it (new people and blank fields only; never notes, personal lines or statuses). Only
   addresses the file marks verified (a status column saying verified, valid or deliverable; a file without one marks
@@ -98,7 +100,9 @@ version. Fix it on your branch and push again. For a conflict, merge `origin/mai
   red, green, gold and blue are kept for status. Don't bring back RawLeads' orange or its instrument-panel effects.
   Helvetica comes from the computer: don't commit Helvetica, Braun Linear or any other font files that aren't openly
   licensed, as this repository is public.
-  Nav: Overview, Find, Leads, Outreach, Reputation, Admin, Settings. `pages/Outreach.jsx` and `pages/outreach/` follow
+  Nav: Overview, Find, Leads, Outreach, Reputation, Admin, Settings. A search's choices (sectors, areas, quality bar…)
+  are in `pages/find/SearchFields.jsx`, shared by the Find page's new search and the nightly search's settings
+  (`pages/find/NightlySearch.jsx`). `pages/Outreach.jsx` and `pages/outreach/` follow
   RawLeads' Outreach tab (Send Emails, Templates, History, Settings with the email setup) closely; keep them that way.
   The Cadences tab between them is this app's own (`pages/outreach/OutreachCadences.jsx`, `CadencePage.jsx`; API in
   `src/routes/cadences.js`): Salesloft-style sequences of email steps, sent by the paced sender, with A/B versions

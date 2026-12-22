@@ -2413,7 +2413,7 @@ test('a search carries on after the server restarts, crashes or is replaced', { 
   }
 });
 
-test('a nightly search runs on the server every night with the latest search’s settings', { skip }, async () => {
+test('a nightly search runs on the server every night, with settings of its own or the latest search’s', { skip }, async () => {
   const http = await import('node:http');
   const runner = await import('../src/jobs/runner.js');
   const { runScrapeJob } = await import('../src/scraper/pipeline.js');
@@ -2432,7 +2432,8 @@ test('a nightly search runs on the server every night with the latest search’s
     // 1. On by default, from 1:30am to 7:00am Sydney time, and the times can be changed.
     const first = (await api('GET', '/api/scrape/nightly')).data.nightly;
     assert.deepEqual([first.enabled, first.start, first.end, first.timezone], [true, '01:30', '07:00', 'Australia/Sydney']);
-    assert.equal(first.copies, null, 'nothing to copy yet');
+    assert.equal(first.search, null, 'no settings of its own yet');
+    assert.equal(first.latest, null, 'and no search to copy yet');
     assert.ok(new Date(first.next.end_at) > new Date(first.next.start_at));
     assert.equal((await api('PUT', '/api/scrape/nightly', { start: '1.30am' })).status, 400);
     assert.equal((await api('PUT', '/api/scrape/nightly', { start: '07:00' })).status, 400, 'it has to end at a different time');
@@ -2487,14 +2488,61 @@ test('a nightly search runs on the server every night with the latest search’s
 
     // 5. The Find page shows what it copies and how the last one went.
     const shown = (await api('GET', '/api/scrape/nightly')).data.nightly;
-    assert.equal(shown.copies.id, latest.id);
-    assert.equal(shown.copies.seed_count, 1);
+    assert.equal(shown.search, null);
+    assert.equal(shown.latest.id, latest.id);
+    assert.equal(shown.latest.seed_count, 1);
+    assert.deepEqual(shown.latest.sources, ['osm'], 'not the websites added by hand');
     assert.equal(shown.last.id, nextNight[0].id);
     const list = (await api('GET', '/api/scrape-jobs')).data.jobs;
     assert.equal(list.find((j) => j.id === tonight.id).origin, 'nightly');
     assert.equal(iso(list.find((j) => j.id === tonight.id).deadline_at), '2026-12-13T20:00:00.000Z');
 
-    // 6. When the night ends: a search still waiting doesn't start, and one a restarting server handed
+    // 6. Settings of its own, chosen on the Find page: a newer search started by hand doesn't change them,
+    //    and it can go back to repeating your latest search.
+    const refused = await api('PUT', '/api/scrape/nightly', { search: { verticals: ['nope'] } });
+    assert.equal(refused.status, 400);
+    assert.match(refused.data.message, /at least one sector/);
+    assert.equal((await api('PUT', '/api/scrape/nightly', { search: 'hotels' })).status, 400);
+    assert.equal((await api('GET', '/api/scrape/nightly')).data.nightly.search, null, 'nothing was saved');
+    const chosen = (await api('PUT', '/api/scrape/nightly', {
+      search: {
+        verticals: ['hotels', 'wine'], lead_types: ['venue'], areas: ['east'], keywords: 'rooftop', sources: ['osm', 'brave', 'gone', 'manual'],
+        min_score: 60, require_email: false, strict_hq: true, find_people: true, target_count: 10, seed_urls: ['https://x.example'],
+      },
+    })).data.nightly;
+    assert.deepEqual(chosen.search, {
+      verticals: ['hotels', 'wine'], lead_types: ['venue'], areas: ['east'], keywords: 'rooftop', sources: ['osm', 'brave'], min_score: 60,
+      require_email: false, strict_hq: true, refresh_only: false, find_people: true,
+    });
+    assert.deepEqual([chosen.enabled, chosen.start, chosen.end, chosen.latest.id], [true, '01:30', '07:00', latest.id], 'the times are kept, and your latest search is still shown');
+    const newer = await insert({ verticals: ['beauty'], at: new Date() });
+    const own = await runner.fireNightly({ now: new Date('2026-12-15T15:00:00Z'), start: false });
+    assert.deepEqual(
+      [own.verticals, own.lead_types, own.areas, own.keywords, own.sources, own.min_score, own.require_email, own.strict_hq, own.refresh_only, own.find_people],
+      [['hotels', 'wine'], ['venue'], ['east'], 'rooftop', ['osm', 'brave'], 60, false, true, false, true],
+      'its own settings, not your newer search',
+    );
+    assert.deepEqual([own.origin, own.seed_urls, own.schedule, own.parent_id, iso(own.deadline_at)], ['nightly', [], null, null, '2026-12-15T20:00:00.000Z']);
+    assert.match(own.log[0].msg, /^Nightly search, with the settings chosen for it on the Find page and no limit on the number of leads: it keeps going until 7:00am/);
+    assert.equal((await mods.settings.getState('nightly', null)).copied_from, null);
+    // Saved whole, so a choice left out is gone; the settings route checks it the same way.
+    const narrowed = await api('PUT', '/api/settings', { nightly: { search: { verticals: ['art'], sources: ['osm'] } } });
+    assert.equal(narrowed.status, 200);
+    assert.deepEqual(narrowed.data.settings.nightly.search, {
+      verticals: ['art'], lead_types: [], areas: [], keywords: '', sources: ['osm'], min_score: 40,
+      require_email: true, strict_hq: false, refresh_only: false, find_people: false,
+    });
+    assert.equal((await api('PUT', '/api/settings', { nightly: { search: { verticals: [] } } })).status, 400);
+    assert.deepEqual((await api('GET', '/api/scrape/nightly')).data.nightly.search.verticals, ['art'], 'a refused change keeps what was saved');
+    const back = (await api('PUT', '/api/scrape/nightly', { search: null })).data.nightly;
+    assert.equal(back.search, null);
+    assert.equal(back.latest.id, newer.id);
+    const repeated = await runner.fireNightly({ now: new Date('2026-12-16T15:00:00Z'), start: false });
+    assert.deepEqual(repeated.verticals, ['beauty'], 'back to repeating your latest search');
+    assert.equal((await mods.settings.getState('nightly', null)).copied_from, newer.id);
+    await db.query('DELETE FROM scrape_jobs WHERE id = ANY($1::int[])', [[own.id, repeated.id, newer.id]]);
+
+    // 7. When the night ends: a search still waiting doesn't start, and one a restarting server handed
     //    back ends with the leads it found. The queue skips them.
     await db.query(`UPDATE scrape_jobs SET deadline_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, [tonight.id]);
     await db.query(
@@ -2515,7 +2563,7 @@ test('a nightly search runs on the server every night with the latest search’s
     assert.ok(ended.finished_at);
     assert.equal((await db.one(`SELECT COUNT(*)::int AS n FROM scrape_jobs WHERE status IN ('queued', 'running')`)).n, 0);
 
-    // 7. A nightly search still searching at the end of the night stops then, not at the usual limit.
+    // 8. A nightly search still searching at the end of the night stops then, not at the usual limit.
     const running = await db.one(
       `INSERT INTO scrape_jobs (verticals, sources, seed_urls, target_count, status, origin, deadline_at, started_at)
        VALUES ('{fashion}', '{manual}', $1, 5, 'running', 'nightly', NOW() + INTERVAL '2 seconds', NOW()) RETURNING *`,
@@ -2531,7 +2579,7 @@ test('a nightly search runs on the server every night with the latest search’s
     assert.ok(stopped.log.some((l) => /^Stopped at \d+:\d\d[ap]m, the end of the night\. Tomorrow night’s search carries on/.test(l.msg)), JSON.stringify(stopped.log));
     assert.ok(held.waiting.length > 0, 'it was waiting on a website when the night ended');
 
-    // 8. Nightly searches used to stop at their number of leads. One that did tonight starts again,
+    // 9. Nightly searches used to stop at their number of leads. One that did tonight starts again,
     //    once, after the update that lets them keep going until the end of the night.
     const { migrateSettings, getState, setState } = mods.settings;
     const rerunMigration = async () => {

@@ -2034,6 +2034,42 @@ describe('the nightly search', async () => {
     assert.deepEqual(nightly.nightlyFields({ ...src, sources: ['manual'] }).sources, [], 'only hand-added websites: the recommended sources');
   });
 
+  it('keeps its own settings to the choices the Find page offers, and needs a sector', () => {
+    const clean = nightly.cleanNightlySearch;
+    assert.equal(clean(null), null, 'none: it repeats your latest search');
+    assert.equal(clean(undefined), null);
+    assert.deepEqual(clean({
+      verticals: ['fashion', 'nope', 'fashion', 'toString', 7], lead_types: ['indie_brand', 'constructor'], areas: ['east', 'mars'],
+      keywords: '  bridal, resort wear  ', sources: ['osm', 'manual', 'overture', 'Bad key!'], min_score: '60', require_email: false,
+      strict_hq: 1, refresh_only: true, find_people: true, target_count: 500, seed_urls: ['https://a.example'], schedule: 'daily',
+    }), {
+      verticals: ['fashion'], lead_types: ['indie_brand'], areas: ['east'], keywords: 'bridal, resort wear', sources: ['osm', 'overture'],
+      min_score: 60, require_email: false, strict_hq: true, refresh_only: true, find_people: true,
+    }, 'no number of leads, websites or repeat: it runs until the end of the night');
+    assert.deepEqual(clean({ verticals: ['wine'] }), {
+      verticals: ['wine'], lead_types: [], areas: [], keywords: '', sources: [], min_score: 40,
+      require_email: true, strict_hq: false, refresh_only: false, find_people: false,
+    }, 'the Find page’s defaults for anything not chosen');
+    assert.deepEqual(clean({ verticals: ['art'], areas: ['all', 'east'] }).areas, [], 'all of Greater Sydney');
+    assert.deepEqual([250, -5, 'lots', 62.6].map((min_score) => clean({ verticals: ['art'], min_score }).min_score), [100, 0, 40, 63]);
+    assert.equal(clean({ verticals: ['art'], keywords: 'x'.repeat(400) }).keywords.length, 300);
+    assert.equal(clean({ verticals: ['art'], keywords: { a: 1 } }).keywords, '');
+    assert.deepEqual(clean({ verticals: ['art'], sources: ['osm', 'gone'] }, { sources: ['osm', 'overture'] }).sources, ['osm'], 'only sources there are');
+    const refused = (value) => assert.throws(() => clean(value, { strict: true }), (err) => err.status === 400, JSON.stringify(value));
+    refused({ verticals: [] });
+    refused({ verticals: ['nope'] });
+    refused({});
+    refused('fashion');
+    refused(['fashion']);
+    assert.equal(clean({ verticals: ['nope'] }), null, 'stored settings with no sector left: none, so it repeats your latest search');
+    assert.equal(clean('fashion'), null);
+    // A nightly search started from its own settings: no websites added by hand, no repeat, no parent.
+    assert.deepEqual(nightly.nightlyFields(clean({ verticals: ['hotels'], sources: ['starter'] })), {
+      verticals: ['hotels'], lead_types: [], areas: [], keywords: '', sources: ['starter'], target_count: undefined, min_score: 40,
+      require_email: true, strict_hq: false, refresh_only: false, find_people: false, seed_urls: [], schedule: null, parent_id: null,
+    });
+  });
+
   it('keeps going until the end of the night, whatever the number of leads', async () => {
     const { searchPlan } = await import('../src/scraper/pipeline.js');
     const now = Date.parse('2026-12-13T15:00:00Z'); // 2am in Sydney
@@ -2049,8 +2085,8 @@ describe('the nightly search', async () => {
     assert.equal(resumed.directoryLimit, 1500);
   });
 
-  it('is on by default, from 1:30am to 7:00am', () => {
-    assert.deepEqual(DEFAULT_SETTINGS.nightly, { enabled: true, start: '01:30', end: '07:00' });
+  it('is on by default, from 1:30am to 7:00am, repeating your latest search until it has settings of its own', () => {
+    assert.deepEqual(DEFAULT_SETTINGS.nightly, { enabled: true, start: '01:30', end: '07:00', search: null });
   });
 });
 

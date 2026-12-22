@@ -7,50 +7,20 @@ import { PageHeader } from '../components/Layout.jsx';
 import JobConsole, { elapsedSeconds, fmtElapsed, jobProgress, leadsAfter } from '../components/JobConsole.jsx';
 import NightlySearch from './find/NightlySearch.jsx';
 import {
-  Badge, Button, Callout, Card, Chip, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, MiniStat, Progress, Range, Segmented, Select,
-  Status, Textarea, Toggle, cx, useAction, useScrollRegion,
+  AreaPicker, ContactToggles, DEFAULT_FORM, FindPeopleToggle, KeywordsField, LeadTypePicker, MoreOptions, QualityField, RefreshToggle,
+  SectorPicker, SourcesField,
+} from './find/SearchFields.jsx';
+import {
+  Badge, Button, Callout, Card, ConfirmButton, Empty, ErrorNote, Field, Input, Loading, MiniStat, Progress, Range, Select,
+  Status, Textarea, cx, useAction, useScrollRegion,
 } from '../components/ui.jsx';
 import { IconChevron, IconRefresh, IconSearch, IconStop, IconUsers } from '../components/Icons.jsx';
 import { ROLE_LABEL, fmtClock, fmtDate, n, timeAgo, SOURCE_LABEL } from '../format.js';
-
-const QUALITY = [
-  ['0', 'Any'],
-  ['40', 'Good +'],
-  ['60', 'Strong'],
-  ['75', 'Best'],
-];
-const QUALITY_HINT = {
-  0: 'Keeps everything that passes the Sydney and sector checks.',
-  40: 'Recommended. Drops thin sites and weak contact details.',
-  60: 'Only brands with clear quality signals and a good inbox.',
-  75: 'Only the strongest matches: price point, press and a direct email.',
-};
-
-const DEFAULT_FORM = {
-  verticals: ['fashion', 'leather', 'beauty', 'fragrance', 'luxury', 'furniture'],
-  lead_types: [],
-  areas: ['all'],
-  target_count: 50,
-  min_score: 40,
-  require_email: true,
-  strict_hq: false,
-  refresh_only: false,
-  find_people: false,
-  keywords: '',
-  seed_urls: '',
-  sources: [],
-  sources_v: 2,
-  schedule: '',
-};
 
 const JOB_TONE = { running: 'run', queued: 'queue', done: 'done', failed: 'err', cancelled: 'warn' };
 const JOB_LABEL = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Stopped' };
 // A search handed back while the server restarts shows as paused until the next server carries it on.
 const jobLabel = (j) => (j.status === 'queued' && j.paused_reason ? 'Paused' : JOB_LABEL[j.status] || j.status);
-
-function toggleIn(list, key) {
-  return list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
-}
 
 function SearchForm({ options, onStarted }) {
   const [form, setForm] = useLocalStorage('hs.find.form', DEFAULT_FORM);
@@ -92,68 +62,10 @@ function SearchForm({ options, onStarted }) {
       )}
     >
       <div className="space-y-7">
-        <div>
-          <div className="flabel">Sectors</div>
-          <div className="opt-grid">
-            {options.verticals.map((v) => {
-              const on = form.verticals.includes(v.key);
-              return (
-                <button
-                  key={v.key}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => set({ verticals: toggleIn(form.verticals, v.key) })}
-                  className={cx('opt-key', on && 'active')}
-                >
-                  <span className="k-label"><span className="k-lamp" />{v.label}</span>
-                  <span className="k-hint">{v.hint}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="filter-section">
-          <div className="flabel">Type of lead <span className="normal-case tracking-normal text-faint">· leave empty for all but agencies and distributors</span></div>
-          <div className="pill-group">
-            {options.leadTypes.map((t) => (
-              <Chip key={t.key} active={form.lead_types.includes(t.key)} title={t.hint} onClick={() => set({ lead_types: toggleIn(form.lead_types, t.key) })}>{t.label}</Chip>
-            ))}
-          </div>
-        </div>
-
-        <div className="filter-section">
-          <div className="flabel">Timing</div>
-          <Toggle
-            checked={Boolean(form.refresh_only)}
-            onChange={(v) => set({ refresh_only: v })}
-            label="Only brands due for a refresh"
-            hint={form.refresh_only
-              ? 'On: keeps only businesses whose website shows it’s time for new branding. Searches take longer and find fewer leads.'
-              : 'Off: keeps every good lead. Signs that a brand is due for a refresh are still noted on each lead.'}
-          />
-          <p className="fhint">Signs we look for on their own website: a holding page, a site that isn’t secure or built for phones, an old copyright line, new owners, a new name, an anniversary this year or next, or a new location opening.</p>
-        </div>
-
-        <div className="filter-section">
-          <div className="flabel">Where in Sydney</div>
-          <div className="pill-group">
-            {options.areas.map((a) => (
-              <Chip
-                key={a.key}
-                active={form.areas.includes(a.key)}
-                onClick={() => {
-                  if (a.key === 'all') return set({ areas: ['all'] });
-                  const next = toggleIn(form.areas.filter((x) => x !== 'all'), a.key);
-                  return set({ areas: next.length ? next : ['all'] });
-                }}
-              >
-                {a.label}
-              </Chip>
-            ))}
-          </div>
-          <p className="fhint">Only businesses you can meet in Sydney are kept. Brands from elsewhere with no Sydney presence are filtered out.</p>
-        </div>
+        <SectorPicker options={options} form={form} set={set} />
+        <LeadTypePicker options={options} form={form} set={set} />
+        <RefreshToggle form={form} set={set} />
+        <AreaPicker options={options} form={form} set={set} />
 
         <div className="filter-section grid gap-6 sm:grid-cols-2">
           <Field label={`How many leads · ${form.target_count}`} hint="Up to 500. The search stops when it reaches this many verified leads.">
@@ -162,71 +74,26 @@ function SearchForm({ options, onStarted }) {
               <Input type="number" min="1" max="500" value={form.target_count} onChange={(e) => set({ target_count: Math.min(500, Number(e.target.value) || 1) })} className="w-20 text-center" aria-label="Number of leads" />
             </div>
           </Field>
-          <Field label="Quality bar" hint={QUALITY_HINT[form.min_score] || QUALITY_HINT[40]}>
-            <Segmented block options={QUALITY} value={String(form.min_score)} onChange={(v) => set({ min_score: Number(v) })} />
+          <QualityField form={form} set={set} />
+        </div>
+
+        <ContactToggles form={form} set={set} />
+        <FindPeopleToggle form={form} set={set} />
+
+        <MoreOptions open={advanced} onToggle={() => setAdvanced(!advanced)}>
+          <KeywordsField form={form} set={set} />
+          <Field label="Websites you already know" hint="One per line. They go through exactly the same checks.">
+            <Textarea rows={3} value={form.seed_urls} onChange={(e) => set({ seed_urls: e.target.value })} placeholder={'https://example.com.au\nexamplelabel.com'} />
           </Field>
-        </div>
-
-        <div className="filter-section grid gap-5 sm:grid-cols-2">
-          <Toggle checked={form.require_email} onChange={(v) => set({ require_email: v })} label="Only leads with an email" hint="Off: also keeps brands with just a contact form." />
-          <Toggle checked={form.strict_hq} onChange={(v) => set({ strict_hq: v })} label="Sydney head office only" hint="Off: brands with a Sydney flagship or studio count too." />
-        </div>
-
-        <div className="filter-section">
-          <Toggle
-            checked={Boolean(form.find_people)}
-            onChange={(v) => set({ find_people: v })}
-            label="Also find people"
-            hint={form.find_people
-              ? 'On: once the search is over, each new lead’s team, about, contact and press pages are read again for the people there, and Hunter is asked when it’s on (Settings → Data sources).'
-              : 'Off: the people named on the pages a search reads are still saved on each lead. You can find more later from the Leads page.'}
-          />
-        </div>
-
-        <div className="filter-section">
-          <button type="button" onClick={() => setAdvanced(!advanced)} className="flex items-center gap-2 bg-transparent text-[12px] font-bold uppercase tracking-[.1em] text-cream-300 hover:text-cream-100" aria-expanded={advanced}>
-            <IconChevron size={15} className={cx('transition-transform', advanced && 'rotate-90')} /> More options
-          </button>
-          {advanced && (
-            <div className="mt-5 space-y-5">
-              <Field label="Keywords" hint="Optional. Narrows web and map searches, e.g. “bridal”, “sustainable”, “menswear”, “skincare clinic”.">
-                <Input value={form.keywords} onChange={(e) => set({ keywords: e.target.value })} placeholder="e.g. resort wear, bridal" />
-              </Field>
-              <Field label="Websites you already know" hint="One per line. They go through exactly the same checks.">
-                <Textarea rows={3} value={form.seed_urls} onChange={(e) => set({ seed_urls: e.target.value })} placeholder={'https://example.com.au\nexamplelabel.com'} />
-              </Field>
-              <div>
-                <div className="flabel">Sources</div>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {sources.map((s) => {
-                    const on = form.sources.length ? form.sources.includes(s.key) : s.defaultOn;
-                    return (
-                      <Toggle
-                        key={s.key}
-                        checked={s.available && on}
-                        disabled={!s.available}
-                        onChange={() => {
-                          const current = form.sources.length ? form.sources : sources.filter((x) => x.defaultOn && x.available).map((x) => x.key);
-                          set({ sources: toggleIn(current, s.key) });
-                        }}
-                        label={s.label}
-                        hint={s.available ? null : `Needs ${s.needsKey}`}
-                      />
-                    );
-                  })}
-                </div>
-                {form.sources.length > 0 && <button type="button" className="link mt-3 bg-transparent text-xs" onClick={() => set({ sources: [] })}>Reset to recommended sources</button>}
-              </div>
-              <Field label="Repeat" hint="Re-runs the same search automatically and only adds leads you don’t have yet.">
-                <Select value={form.schedule || ''} onChange={(e) => set({ schedule: e.target.value })} className="sm:w-60">
-                  <option value="">Just once</option>
-                  <option value="daily">Every day</option>
-                  <option value="weekly">Every week</option>
-                </Select>
-              </Field>
-            </div>
-          )}
-        </div>
+          <SourcesField options={options} form={form} set={set} />
+          <Field label="Repeat" hint="Re-runs the same search automatically and only adds leads you don’t have yet.">
+            <Select value={form.schedule || ''} onChange={(e) => set({ schedule: e.target.value })} className="sm:w-60">
+              <option value="">Just once</option>
+              <option value="daily">Every day</option>
+              <option value="weekly">Every week</option>
+            </Select>
+          </Field>
+        </MoreOptions>
 
         {missingKeys.length > 0 && (
           <Callout tone="signal" title="Optional: add a search key for even more">
@@ -433,6 +300,8 @@ export default function FindLeads() {
   const [busy, run] = useAction();
   const jobs = data?.jobs || [];
   const live = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
+  // The newest search started by hand: the one the nightly search repeats while it has no settings of its own.
+  const latestManualId = jobs.find((j) => j.origin === 'manual' && !j.parent_id)?.id;
   const refresh = useCallback(async () => { await reload({ quiet: true }); refreshNav?.(); }, [reload, refreshNav]);
   usePoll(() => reload({ quiet: true }), 2500, live.length > 0);
 
@@ -477,6 +346,7 @@ export default function FindLeads() {
         <div className="min-w-0 space-y-6 xl:col-span-2">
           <NightlySearch
             options={options}
+            latestId={latestManualId}
             onOpen={(id) => { setExpanded(id); scrollToId?.('searches'); }}
             onLive={(id) => { if (!jobs.some((j) => j.id === id)) refresh(); }}
           />

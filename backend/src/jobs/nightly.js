@@ -1,8 +1,12 @@
 // The nightly search: every night, between two times (1:30am to 7am Sydney time unless changed on the
-// Find page), the server runs the most recent search started by hand again, with the same settings, and
-// stops it at the end of the window. It runs on the server, so nobody's computer needs to be on.
+// Find page), the server runs a search and stops it at the end of the window. It looks for what was chosen
+// for it on the Find page (settings.nightly.search), or, until something is, repeats the most recent search
+// started by hand with the same settings. It runs on the server, so nobody's computer needs to be on.
 // These are the pure parts (time passed in); runner.js starts the search and pipeline.js stops it.
 import { zonedParts, zonedTimeToUtc } from '../email/policy.js';
+import { VERTICALS, LEAD_TYPES } from '../scraper/taxonomy.js';
+import { AREAS } from '../scraper/sydney.js';
+import { httpError, intInRange } from '../utils/input.js';
 
 export const DEFAULT_TZ = 'Australia/Sydney';
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -60,12 +64,50 @@ export function clockText(hhmm) {
 const COPIED = ['verticals', 'lead_types', 'areas', 'keywords', 'sources', 'target_count', 'min_score', 'require_email', 'strict_hq', 'refresh_only', 'find_people'];
 
 /**
- * The settings a nightly search copies from the search it repeats. Websites added by hand were a
- * one-off list, so they aren't checked again every night; with nothing else picked, the
+ * The settings of a nightly search, from the search it repeats or from its own settings. Websites added
+ * by hand were a one-off list, so they aren't checked again every night; with nothing else picked, the
  * recommended sources are used.
  */
 export function nightlyFields(src) {
   const out = Object.fromEntries(COPIED.map((k) => [k, src[k]]));
   out.sources = (src.sources || []).filter((s) => s !== 'manual');
   return { ...out, seed_urls: [], schedule: null, parent_id: null };
+}
+
+// The keys of `list` that `allowed` accepts, each once, in their order.
+const keysIn = (list, allowed) => [...new Set((Array.isArray(list) ? list : []).filter((k) => typeof k === 'string' && allowed(k)))];
+
+/**
+ * The nightly search's own settings as they're saved (settings.nightly.search): the Find page's choices
+ * less the number of leads (it keeps going until the end of the night), websites added by hand and the
+ * repeat. Null means it has none and repeats the most recent search started by hand. Sectors, lead types,
+ * areas and sources it doesn't know are dropped ("all of Greater Sydney" is no area picked); `sources`, the
+ * keys there are, when the caller knows them. With no sector left, saving is refused (`strict`) and
+ * stored settings read as none.
+ */
+export function cleanNightlySearch(value, { strict = false, sources = null } = {}) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    if (strict) throw httpError(400, 'Send what the nightly search looks for as a set of choices, or null to repeat your latest search.');
+    return null;
+  }
+  const verticals = keysIn(value.verticals, (k) => Object.hasOwn(VERTICALS, k));
+  if (!verticals.length) {
+    if (strict) throw httpError(400, 'Choose at least one sector for the nightly search.');
+    return null;
+  }
+  const areas = keysIn(value.areas, (k) => Object.hasOwn(AREAS, k));
+  const knownSource = (k) => (sources ? sources.includes(k) : /^[a-z][a-z0-9_]{0,39}$/.test(k));
+  return {
+    verticals,
+    lead_types: keysIn(value.lead_types, (k) => Object.hasOwn(LEAD_TYPES, k)),
+    areas: areas.includes('all') ? [] : areas,
+    keywords: typeof value.keywords === 'string' ? value.keywords.trim().slice(0, 300) : '',
+    sources: keysIn(value.sources, (k) => k !== 'manual' && knownSource(k)),
+    min_score: intInRange(value.min_score, { min: 0, max: 100, fallback: 40 }),
+    require_email: value.require_email !== false,
+    strict_hq: Boolean(value.strict_hq),
+    refresh_only: Boolean(value.refresh_only),
+    find_people: Boolean(value.find_people),
+  };
 }

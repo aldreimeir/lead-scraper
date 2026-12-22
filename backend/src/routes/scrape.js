@@ -7,7 +7,7 @@ import { sourceStatus } from '../scraper/discovery.js';
 import { directoryStatus, rebuildDirectory } from '../scraper/directory.js';
 import { REJECT_LABELS } from '../scraper/pipeline.js';
 import { enqueueJob, cancelJob, LATEST_MANUAL_SEARCH } from '../jobs/runner.js';
-import { DEFAULT_TZ, nightlyWindow } from '../jobs/nightly.js';
+import { DEFAULT_TZ, nightlyWindow, cleanNightlySearch } from '../jobs/nightly.js';
 import { normalizeWebsite } from '../scraper/filters.js';
 import { getSettings, getState, updateSettings } from '../settings.js';
 
@@ -38,13 +38,14 @@ r.post('/scrape/directory/refresh', async (_req, res) => {
   res.status(202).json({ directory: await directoryStatus() });
 });
 
-// The nightly search: its times, the search it copies, when it next starts and how the last one went.
+// The nightly search: its times, what it looks for (its own settings, or the most recent search started by
+// hand that it repeats until it has some), when it next starts and how the last one went.
 async function nightlyStatus() {
   const settings = await getSettings({ fresh: true });
-  const { enabled, start, end } = settings.nightly;
+  const { enabled, start, end, search } = settings.nightly;
   const timeZone = settings.sending?.timezone || DEFAULT_TZ;
   const w = nightlyWindow(new Date(), { start, end, timeZone });
-  const [state, copies, last] = await Promise.all([
+  const [state, latest, last] = await Promise.all([
     getState('nightly', null),
     one(LATEST_MANUAL_SEARCH),
     one(`SELECT id, status, stage, paused_reason, qualified, target_count, crawled, created_at, started_at, finished_at, deadline_at
@@ -61,20 +62,24 @@ async function nightlyStatus() {
     open: w.open,
     started_tonight: startedTonight,
     next: { start_at: next.startAt, end_at: next.endAt, open: next.open },
-    copies: copies ? {
-      id: copies.id,
-      verticals: copies.verticals,
-      lead_types: copies.lead_types,
-      areas: copies.areas,
-      keywords: copies.keywords,
-      target_count: copies.target_count,
-      min_score: copies.min_score,
-      require_email: copies.require_email,
-      strict_hq: copies.strict_hq,
-      refresh_only: copies.refresh_only,
-      find_people: copies.find_people,
-      seed_count: copies.seed_urls?.length || 0,
-      created_at: copies.created_at,
+    // Its own settings, chosen on the Find page; null while it repeats your latest search.
+    search: search || null,
+    // The most recent search started by hand: what it repeats while it has no settings of its own.
+    latest: latest ? {
+      id: latest.id,
+      verticals: latest.verticals,
+      lead_types: latest.lead_types,
+      areas: latest.areas,
+      keywords: latest.keywords,
+      sources: (latest.sources || []).filter((s) => s !== 'manual'),
+      target_count: latest.target_count,
+      min_score: latest.min_score,
+      require_email: latest.require_email,
+      strict_hq: latest.strict_hq,
+      refresh_only: latest.refresh_only,
+      find_people: latest.find_people,
+      seed_count: latest.seed_urls?.length || 0,
+      created_at: latest.created_at,
     } : null,
     last: last || null,
   };
@@ -89,6 +94,8 @@ r.put('/scrape/nightly', async (req, res) => {
   const patch = {};
   if ('enabled' in b) patch.enabled = Boolean(b.enabled);
   for (const k of ['start', 'end']) if (k in b) patch[k] = String(b[k] ?? '');
+  // What it looks for, or null to go back to repeating your latest search. Saved whole; it applies from the next night.
+  if ('search' in b) patch.search = cleanNightlySearch(b.search, { strict: true, sources: sourceStatus().map((s) => s.key) });
   await updateSettings({ nightly: patch });
   res.json({ nightly: await nightlyStatus() });
 });

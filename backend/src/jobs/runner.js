@@ -10,6 +10,7 @@ import { WORKER_ID, LEASE_STALE_SECONDS, MAX_CRASHES, describeInterruption } fro
 import { DEFAULT_TZ, nightlyWindow, nightlyFields, clockLabel, whenLabel } from './nightly.js';
 import { raiseAlert } from '../alerts.js';
 import { VERTICALS } from '../scraper/taxonomy.js';
+import { SOURCES } from '../scraper/discovery.js';
 
 const SCHEDULE_MS = { daily: 86400000, weekly: 7 * 86400000 };
 const CLAIM_LOCK = 72_402; // pg advisory lock: two servers never claim at the same moment
@@ -239,16 +240,17 @@ export async function closeExpired() {
   }
 }
 
-// The search a nightly search copies: the most recent one started by hand from the Find page (a
-// "Run again" counts), not a nightly search or a daily/weekly re-run.
+// The search a nightly search copies while it has no settings of its own: the most recent one started by
+// hand from the Find page (a "Run again" counts), not a nightly search or a daily/weekly re-run.
 export const LATEST_MANUAL_SEARCH = `SELECT * FROM scrape_jobs WHERE origin = 'manual' AND parent_id IS NULL
   ORDER BY created_at DESC, id DESC LIMIT 1`;
 
 /**
- * Starts the night's search once its window opens (settings.nightly): a copy of the most recent search
- * started by hand, which stops at the end of the window. Once a night, however many servers check
- * (two run for a moment during a deploy) and however often. A server that comes up late in the window
- * starts it then; a night the server is down all through is skipped. Returns the new search, or null.
+ * Starts the night's search once its window opens (settings.nightly), which stops at the end of the
+ * window: a search with the settings chosen for it on the Find page (nightly.search), or, until any are,
+ * a copy of the most recent search started by hand. Once a night, however many servers check (two run
+ * for a moment during a deploy) and however often. A server that comes up late in the window starts it
+ * then; a night the server is down all through is skipped. Returns the new search, or null.
  */
 export async function fireNightly({ now = new Date(), start = true } = {}) {
   const settings = await getSettings();
@@ -262,17 +264,25 @@ export async function fireNightly({ now = new Date(), start = true } = {}) {
     if (!lock.rows[0].ok) return null; // another server is starting it right now
     const state = (await db.query(`SELECT value FROM settings WHERE key = 'state:nightly'`)).rows[0]?.value;
     if (state?.key === w.key) return null; // tonight's search has been started
-    const src = (await db.query(LATEST_MANUAL_SEARCH)).rows[0];
-    if (!src) return null; // no search to copy yet
-    const msg = `Nightly search, with the same settings as your search from ${whenLabel(src.created_at, timeZone)} but no limit on `
-      + `the number of leads: it keeps going until ${clockLabel(w.endAt, timeZone)}, or until every place it can reach has been checked.`;
-    const { rows } = await db.query(INSERT_JOB, jobParams(nightlyFields(src), {
+    const until = `no limit on the number of leads: it keeps going until ${clockLabel(w.endAt, timeZone)}, or until every place it can reach has been checked.`;
+    let src = null;
+    let msg;
+    if (nightly.search) {
+      msg = `Nightly search, with the settings chosen for it on the Find page and ${until}`;
+    } else {
+      src = (await db.query(LATEST_MANUAL_SEARCH)).rows[0];
+      if (!src) return null; // nothing chosen and no search to copy yet
+      msg = `Nightly search, with the same settings as your search from ${whenLabel(src.created_at, timeZone)} but ${until}`;
+    }
+    const fields = nightlyFields(nightly.search || src);
+    fields.sources = fields.sources.filter((k) => Object.hasOwn(SOURCES, k)); // a source that's gone would leave it none
+    const { rows } = await db.query(INSERT_JOB, jobParams(fields, {
       origin: 'nightly', deadlineAt: w.endAt, log: [{ t: now.toISOString(), level: 'info', msg }],
     }));
     await db.query(
       `INSERT INTO settings (key, value, updated_at) VALUES ('state:nightly', $1::jsonb, NOW())
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-      [JSON.stringify({ key: w.key, job_id: rows[0].id, copied_from: src.id })],
+      [JSON.stringify({ key: w.key, job_id: rows[0].id, copied_from: src?.id ?? null })],
     );
     return rows[0];
   });

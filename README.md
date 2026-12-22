@@ -147,16 +147,21 @@ The lead finder borrows ideas from [ddeonmadeit/Helix-Estimator-Emails](https://
   The search log says what happened ("The app was updated to a new version…", "The server ran out of
   memory…"). A search that takes the server down three times in a row is stopped, with its leads kept. When
   memory gets tight, a search checks fewer websites at once instead.
-- **Searches every night.** Between 1:30am and 7am Sydney time the server runs your most recent search again,
-  with the same settings, so new leads are waiting in the morning and your computer can be off. It copies the
-  latest search started from the Find page (a **Run again** counts), except the websites you added by hand,
-  which aren't checked again every night. The number of leads in that search doesn't stop it: it keeps finding
-  leads until 7am, or until every place it can reach has been checked, and it starts once a night however often
-  the server restarts. Its bar on the Find page shows how much of the night it has used. If the
-  server comes up late in the night, it starts then; if another search is still running at 7am, that night's
-  is skipped. The **Nightly search** card on the Find page switches it on or off (it's on), changes the times,
-  and shows the search it repeats and how the last one went; nightly searches are tagged **Nightly** in the
-  list. On Railway, leave Serverless (app sleeping) switched off, or the server may be asleep at 1:30am.
+- **Searches every night.** Between 1:30am and 7am Sydney time the server runs a search, so new leads are
+  waiting in the morning and your computer can be off. **Change** on the **Nightly search** card (Find page)
+  sets what it looks for, with the same choices as a new search: sectors, type of lead, areas, the quality bar,
+  keywords, sources, and the switches for brands due for a refresh, leads with an email, a Sydney head office
+  and finding people. Those settings stay as they are whatever you search for during the day, and apply from the
+  next night (a search already running carries on as it started). Until you choose any, it repeats your most
+  recent search with the same settings: the latest search started from the Find page (a **Run again** counts),
+  except the websites you added by hand, which aren't checked again every night. **Repeat my latest search
+  instead**, in the same window, goes back to that. It has no number of leads: it keeps finding leads until 7am,
+  or until every place it can reach has been checked, and it starts once a night however often the server
+  restarts. Its bar on the Find page shows how much of the night it has used. If the server comes up late in the
+  night, it starts then; if another search is still running at 7am, that night's is skipped. The card also
+  switches it on or off (it's on), changes the times and shows how the last one went; nightly searches are
+  tagged **Nightly** in the list. On Railway, leave Serverless (app sleeping) switched off, or the server may be
+  asleep at 1:30am.
 - **Polite.** A site that answers "too many requests" is paused (honouring its Retry-After) and asked
   once more; one that keeps refusing is left alone for ten minutes instead of being hammered.
 - **Spam Act aware.** Sites that say they don't want unsolicited email are always skipped (this can't be

@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { dropSignoffName, dropSignoffNameInDesign } from './email/signature.js';
 import { cleanSeasons, DEFAULT_SEASONS, timingPoints, timingSignal } from './scraper/timing.js';
 import { cleanFirstLines, DEFAULT_FIRST_LINES } from './email/first-line.js';
+import { cleanNightlySearch } from './jobs/nightly.js';
 
 // The signature before the Human Studios layout. Kept to recognise one nobody changed.
 const OLD_DEFAULT_SIGNATURE = 'Human Studios\nCreative & brand studio, Sydney\nhumanstudios.co';
@@ -82,11 +83,14 @@ export const DEFAULT_SETTINGS = {
     hunter_verify_monthly_limit: 50,
   },
   // The nightly search (src/jobs/nightly.js): between these times (the sending time zone, Sydney) the
-  // server runs the most recent search started by hand again, and stops it at the end time.
+  // server runs a search, and stops it at the end time. `search` is what it looks for, chosen on the Find
+  // page (sectors, lead types, areas, keywords, sources, quality bar and switches; cleanNightlySearch).
+  // Null: it repeats the most recent search started by hand, so a new search changes it.
   nightly: {
     enabled: true,
     start: '01:30',
     end: '07:00',
+    search: null,
   },
   // Change tracking (src/watch/): each saved lead's own website read again every `every_days` days, to date what
   // makes now a good time to write (a new marketing lead, job ads, a new collection, store or website).
@@ -296,6 +300,7 @@ function enforceRules(s) {
   if (!Array.isArray(s.booking.busy_calendars)) s.booking.busy_calendars = [];
   for (const k of ['start', 'end']) if (!CLOCK_RE.test(String(s.nightly[k]))) s.nightly[k] = DEFAULT_SETTINGS.nightly[k];
   if (s.nightly.start === s.nightly.end) Object.assign(s.nightly, { start: DEFAULT_SETTINGS.nightly.start, end: DEFAULT_SETTINGS.nightly.end });
+  s.nightly.search = cleanNightlySearch(s.nightly.search);
   s.seasons = cleanSeasons(s.seasons);
   s.first_lines = cleanFirstLines(s.first_lines);
   return s;
@@ -422,6 +427,7 @@ function clampPatch(section, patch) {
     for (const t of ['start', 'end']) {
       if (t in out && !CLOCK_RE.test(String(out[t]))) throw badRequest('Enter the nightly search times as hours and minutes, like 01:30.');
     }
+    if ('search' in out) out.search = cleanNightlySearch(out.search, { strict: true });
   }
   if (section === 'sending') {
     for (const t of ['start_time', 'end_time']) {
@@ -447,9 +453,10 @@ export async function updateSettings(patch) {
   for (const [section, value] of Object.entries(patch || {})) {
     if (!(section in DEFAULT_SETTINGS) || !isObj(value)) continue;
     // The first lines are saved whole: a sector whose line was emptied uses the general line, not the old one.
+    const clean = section === 'first_lines' ? null : clampPatch(section, value);
     const next = section === 'first_lines'
       ? cleanFirstLines({ ...current.first_lines, ...value }, { strict: true })
-      : deepMerge(current[section], clampPatch(section, value));
+      : deepMerge(current[section], clean);
     if (section === 'sending') {
       if (next.max_delay_sec < next.min_delay_sec) next.max_delay_sec = next.min_delay_sec;
       if (!next.days?.length) next.days = DEFAULT_SETTINGS.sending.days;
@@ -467,6 +474,8 @@ export async function updateSettings(patch) {
     if (section === 'nightly' && next.start === next.end) {
       throw badRequest('The nightly search needs an end time that’s different from its start time.');
     }
+    // What the nightly search looks for is saved whole: a choice left out is gone, not kept from before.
+    if (section === 'nightly' && 'search' in clean) next.search = clean.search;
     // eslint-disable-next-line no-await-in-loop
     await query(
       `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
